@@ -117,9 +117,10 @@ namespace varan {
 		}
 	}
 
-	void UMachineConfig::register_part(const std::string& name, CConfigPartApplier applier) {
+	void UMachineConfig::register_part(const std::string& name, CConfigPartApplier applier, EPartAbsence absence) {
 		std::lock_guard lock(m_mutex);
 		m_parts.emplace_back(name, std::move(applier));
+		if (absence == EPartAbsence::RESET) m_reset_parts.insert(name);
 	}
 
 	std::string UMachineConfig::revision() const {
@@ -254,9 +255,11 @@ namespace varan {
 		}
 		std::vector<std::pair<std::string, CConfigPartApplier>> handlers;
 		json::object previous;
+		std::set<std::string> resets;
 		{
 			std::lock_guard lock(m_mutex);
 			handlers = m_parts;
+			resets = m_reset_parts;
 			if (const auto* p = m_applied.if_contains("parts"); p && p->is_object()) previous = p->as_object();
 		}
 		for (const auto& [name, _] : parts) {
@@ -269,10 +272,12 @@ namespace varan {
 		}
 		for (const auto& [name, applier] : handlers) {
 			const auto* part = parts.if_contains(name);
-			if (!part) continue;
+			const auto* before = previous.if_contains(name);
+			// Пропавшая часть: модуль с EPartAbsence::RESET получает null, остальные не трогаются
+			if (!part && (!before || !resets.count(name))) continue;
 			// Часть, совпадающая с применённой, не трогается
-			if (const auto* before = previous.if_contains(name); before && *before == *part) continue;
-			auto error = applier(*part);
+			if (part && before && *before == *part) continue;
+			auto error = applier(part ? *part : json::value(nullptr));
 			if (!error.empty()) {
 				result.error = "part <" + name + ">: " + error;
 				m_logger.error("revision " + std::string(revision->as_string()) + ": " + result.error);

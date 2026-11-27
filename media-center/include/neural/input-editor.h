@@ -31,6 +31,7 @@ namespace neural {
 		UInputEditor(
 			const std::string& ip_address,
 			const std::string& port,
+			std::shared_ptr<const webrtc::UIceServers> ice_servers,
 			birdview::UEGLContextManager* context,
 			FFrameStorage<IFrame>* storage,
 			std::shared_ptr<UNeuralLoader> loader,
@@ -71,6 +72,7 @@ namespace neural {
 		FFrameStorage<IFrame>* m_storage;
 		std::shared_ptr<UNeuralLoader> m_loader;
 		ULogger::ELoggerLevel m_level;
+		std::shared_ptr<const webrtc::UIceServers> m_ice_servers;
 		std::string m_name{ "neural-editor" };
 
 		mutable std::mutex m_session_mutex;

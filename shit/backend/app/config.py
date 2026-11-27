@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # Секрет подписи токенов входа: свой на каждой машине, создаётся при первом старте
     AUTH_SECRET_FILE: str = "/data/auth-secret"
 
+    # Удалённый доступ: настройки машины и список ICE от сервера (его пишет агент)
+    REMOTE_SETTINGS_FILE: str = "/data/remote.json"
+    REMOTE_ICE_FILE: str = "/data/remote-ice.json"
+
     # Конфигурация машины: профили, паспорта и их файлы по sha256
     CONFIG_DB: str = "/data/config.db"
     CONFIG_ASSETS_DIR: str = "/data/assets"

@@ -7,6 +7,7 @@
 #include "core/image-handler.h"
 #include "core/websocket-handler.h"
 #include "logger.h"
+#include "webrtc/ice-servers.h"
 #include "json-calibration.h"
 #include "json-projection.h"
 
@@ -25,6 +26,7 @@ namespace calibration {
 		UCalibrator(
 			const std::string& ip_address,
 			const std::string& port,
+			std::shared_ptr<const webrtc::UIceServers> ice_servers,
 			birdview::UEGLContextManager* context,
 			FFrameStorage<IFrame>* storage,
 			ULogger::ELoggerLevel level = ULogger::ELoggerLevel::TRACE
@@ -188,6 +190,8 @@ namespace calibration {
 
 		UJsonCalibrationConfiguration m_calibration_config;
 		UJsonProjectionConfiguration  m_projection_config;
+		// Список ICE от мастера для потока калибровки
+		std::shared_ptr<const webrtc::UIceServers> m_ice_servers;
 
 	// часть класса для проецирования в канвас
 	private:

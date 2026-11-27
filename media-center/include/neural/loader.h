@@ -37,6 +37,7 @@ namespace neural {
 		UNeuralLoader(
 			const std::string& ip_address,
 			const std::string& port,
+			std::shared_ptr<const webrtc::UIceServers> ice_servers,
 			birdview::UEGLContextManager* context,
 			FFrameStorage<IFrame>* storage,
 			std::filesystem::path config_path,
@@ -165,6 +166,8 @@ namespace neural {
 
 		std::string m_ip;
 		std::string m_port;
+		// Список ICE от мастера: слоты отдают его своим потокам полотна
+		std::shared_ptr<const webrtc::UIceServers> m_ice_servers;
 		birdview::UEGLContextManager* m_context;
 		FFrameStorage<IFrame>* m_storage;
 		ULogger::ELoggerLevel m_level;

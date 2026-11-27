@@ -34,6 +34,7 @@ namespace neural {
 	UInputEditor::UInputEditor(
 		const std::string& ip_address,
 		const std::string& port,
+		std::shared_ptr<const webrtc::UIceServers> ice_servers,
 		birdview::UEGLContextManager* context,
 		FFrameStorage<IFrame>* storage,
 		std::shared_ptr<UNeuralLoader> loader,
@@ -43,6 +44,7 @@ namespace neural {
 		, m_storage(storage)
 		, m_loader(std::move(loader))
 		, m_level(level)
+		, m_ice_servers(std::move(ice_servers))
 	{
 	}
 
@@ -225,7 +227,7 @@ namespace neural {
 	bool UInputEditor::open_session(const FVideoStream& stream, int width, int height, int fps, std::string& err) {
 		try {
 			m_streamer = std::make_unique<UVirtualCamera>(
-				EDITOR_STREAM_ID, FWebSocketOptions{ m_ip_adress, m_port }, m_level);
+				EDITOR_STREAM_ID, FWebSocketOptions{ m_ip_adress, m_port, m_ice_servers }, m_level);
 			if (!m_streamer->set_parameters(width, height, fps)) throw std::runtime_error("set_parameters failed");
 			if (!m_streamer->initialize()) throw std::runtime_error("initialize failed");
 			if (!m_streamer->start()) throw std::runtime_error("start failed");

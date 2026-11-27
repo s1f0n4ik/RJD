@@ -871,6 +871,7 @@ void UCameraPipeline::on_rtsp_pad_added(GstElement*, GstPad* pad, gpointer user_
 bool UCameraPipeline::create_webrtc_session(
     const std::string& client_id,
     const std::string& session_id,
+    const std::vector<varan::webrtc::FIceServer>&,
     std::string& description,
     int& code
 ) {

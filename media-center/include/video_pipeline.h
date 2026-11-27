@@ -167,6 +167,7 @@ public:
 	virtual bool create_webrtc_session(
 		const std::string& client_id,
 		const std::string& session_id,
+		const std::vector<varan::webrtc::FIceServer>& ice_servers,
 		std::string& description,
 		int& code
 	);
@@ -382,6 +383,7 @@ public:
 	virtual bool create_webrtc_session(
 		const std::string& client_id,
 		const std::string& session_id,
+		const std::vector<varan::webrtc::FIceServer>& ice_servers,
 		std::string& description,
 		int& code
 	) override;
@@ -512,6 +514,7 @@ public:
 	virtual bool create_webrtc_session(
 		const std::string& client_id,
 		const std::string& session_id,
+		const std::vector<varan::webrtc::FIceServer>& ice_servers,
 		std::string& description,
 		int& code
 	) override;

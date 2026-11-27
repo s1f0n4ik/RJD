@@ -17,6 +17,7 @@
 #include "neural/tracker/tracker-interface.h"
 #include "gateway/frame.h"
 #include "detection/client.h"
+#include "webrtc/ice-servers.h"
 
 #include <atomic>
 #include <chrono>
@@ -46,6 +47,7 @@ namespace neural {
             FFrameStorage<IFrame>* storage,
             std::atomic<std::int64_t>* track_ids,
             FCameraSenderProvider sender_provider,
+            std::shared_ptr<const webrtc::UIceServers> ice_servers,
             gateway::FGatewayTimeProvider time_provider = {},
             detection::UDetectionClient* master = nullptr,
             ULogger::ELoggerLevel level = ULogger::ELoggerLevel::DEBUG
@@ -189,6 +191,8 @@ namespace neural {
         std::string m_stream_name;
         std::string m_stream_ip;
         std::string m_stream_port;
+        // Список ICE от мастера для видеосессий полотна
+        std::shared_ptr<const webrtc::UIceServers> m_ice_servers;
         bool m_streaming_enabled = false;
 
         std::atomic<int> m_stream_width{ 0 };

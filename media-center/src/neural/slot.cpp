@@ -32,6 +32,7 @@ namespace neural {
         FFrameStorage<IFrame>* storage,
         std::atomic<std::int64_t>* track_ids,
         FCameraSenderProvider sender_provider,
+        std::shared_ptr<const webrtc::UIceServers> ice_servers,
         gateway::FGatewayTimeProvider time_provider,
         detection::UDetectionClient* master,
         ULogger::ELoggerLevel level)
@@ -61,6 +62,7 @@ namespace neural {
             m_stream_ip = core_config.streaming->ip;
             m_stream_port = core_config.streaming->port;
         }
+        m_ice_servers = std::move(ice_servers);
     }
 
     USlot::~USlot() {
@@ -156,7 +158,7 @@ namespace neural {
 
         try {
             m_streamer = std::make_unique<UVirtualCamera>(
-                m_stream_id, FWebSocketOptions{ m_stream_ip, m_stream_port }, m_logger.get_level());
+                m_stream_id, FWebSocketOptions{ m_stream_ip, m_stream_port, m_ice_servers }, m_logger.get_level());
             if (!m_streamer->set_parameters(width, height, 10))
                 throw std::runtime_error("set_parameters failed");
             if (!m_streamer->initialize())

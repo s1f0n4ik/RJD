@@ -11,6 +11,7 @@ namespace calibration {
 	UCalibrator::UCalibrator(
 		const std::string& ip_address,
 		const std::string& port,
+		std::shared_ptr<const webrtc::UIceServers> ice_servers,
 		birdview::UEGLContextManager* context,
 		FFrameStorage<IFrame>* storage,
 		ULogger::ELoggerLevel level
@@ -21,6 +22,7 @@ namespace calibration {
 		, m_logger(m_name, ULogger::ELoggerLevel::TRACE)
 		, m_calibration_config(&m_logger)
 		, m_projection_config(&m_logger)
+		, m_ice_servers(std::move(ice_servers))
 	{
 	}
 
@@ -932,7 +934,7 @@ namespace calibration {
 
 		m_streamer = std::make_unique<neural::UVirtualCamera>(
 			constants::CALIBRATION_STREAM_ID,
-			FWebSocketOptions{ m_ip_adress, m_port }
+			FWebSocketOptions{ m_ip_adress, m_port, m_ice_servers }
 		);
 		if (!m_streamer) {
 			error = "NV12 encoder pipeline didn't create";

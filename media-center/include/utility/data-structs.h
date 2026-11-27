@@ -7,10 +7,14 @@
 #include <optional>
 #include <string>
 #include <filesystem>
+#include <memory>
 
 #include "utility/rtsp-url.h"
 
 namespace varan {
+namespace webrtc {
+	class UIceServers;
+}
 namespace nvr {
 	// Перечисления
 
@@ -254,6 +258,8 @@ namespace nvr {
 	struct FWebSocketOptions {
 		std::string ip_adress;
 		std::string port;
+		// Список ICE от мастера для видеосессий владельца; nullptr — адреса по умолчанию
+		std::shared_ptr<const webrtc::UIceServers> ice_servers;
 	};
 }// namespace nvr
 }// namespace varan

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,13 +31,19 @@ namespace varan {
 		std::vector<std::string> missing_assets;
 	};
 
+	// Что делает модуль, когда его часть пропала из нового пакета
+	enum class EPartAbsence {
+		KEEP,   // часть остаётся как была
+		RESET   // applier получает null: модуль возвращается к умолчанию
+	};
+
 	// Конфигурация платы, присланная мастером пакетом с ревизией
 	class UMachineConfig {
 	public:
 		explicit UMachineConfig(ULogger::ELoggerLevel level = ULogger::ELoggerLevel::INFO);
 
 		// Части применяются в порядке регистрации
-		void register_part(const std::string& name, CConfigPartApplier applier);
+		void register_part(const std::string& name, CConfigPartApplier applier, EPartAbsence absence = EPartAbsence::KEEP);
 
 		std::string revision() const;
 		boost::json::object applied() const;
@@ -56,6 +63,7 @@ namespace varan {
 	private:
 		mutable std::mutex m_mutex;
 		std::vector<std::pair<std::string, CConfigPartApplier>> m_parts;
+		std::set<std::string> m_reset_parts;
 		boost::json::object m_applied;
 		boost::json::object m_hold;
 		ULogger m_logger;

@@ -9,6 +9,7 @@ from app.routers import loaders, status, streams, auth, layouts, devices, device
 from app.routers import time as time_router
 from app.routers import tests as tests_router
 from app.routers import system_update as system_update_router
+from app.routers import remote as remote_router
 from app.services import access, system_update
 from app.services.auth import load_secret
 from app.services.websocket_manager import manager, websocket_endpoint
@@ -81,6 +82,7 @@ app.include_router(neural_config.router, prefix="/api", tags=["NeuralConfig"])
 app.include_router(surround.router, prefix="/api", tags=["Surround"])
 app.include_router(tests_router.router, prefix="/api")
 app.include_router(system_update_router.router, prefix="/api", tags=["SystemUpdate"])
+app.include_router(remote_router.router, prefix="/api", tags=["Remote"])
 app.include_router(device_proxy.router, tags=["DeviceProxy"])
 app.include_router(auth.router, prefix="/auth", tags=["Auth"])
 app.include_router(streams.router, tags=["Streams"])

@@ -166,10 +166,11 @@ bool UNV12EncodingPipeline::teardown_prefix() {
 bool UNV12EncodingPipeline::create_webrtc_session(
 	const std::string& client_id,
 	const std::string& session_id,
+	const std::vector<varan::webrtc::FIceServer>& ice_servers,
 	std::string& description,
 	int& code
 ) {
-	if (!UCameraPipeline::create_webrtc_session(client_id, session_id, description, code)) {
+	if (!UCameraPipeline::create_webrtc_session(client_id, session_id, ice_servers, description, code)) {
 		return false;
 	}
 
@@ -187,6 +188,7 @@ bool UNV12EncodingPipeline::create_webrtc_session(
 		m_tees[std::string(VIRTUAL_TEE)],
 		m_send_callback,
 		remove_callback,
+		ice_servers,
 		m_logger.get()
 	);
 

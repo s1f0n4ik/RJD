@@ -498,7 +498,11 @@ namespace neural {
 
 				if (type == SIG_TYPE_CONNECT) {
 					session_id = make_session_id();
-					ret = web_stream->create_webrtc_session(client_id, session_id, description, code);
+					// Список ICE на момент подключения: его смена открытые сессии не трогает
+					const auto ice_servers = m_socket_options.ice_servers
+						? m_socket_options.ice_servers->snapshot()
+						: std::vector<varan::webrtc::FIceServer>{};
+					ret = web_stream->create_webrtc_session(client_id, session_id, ice_servers, description, code);
 					if (ret) {
 						m_sessions[session_id] = web_stream;
 					}

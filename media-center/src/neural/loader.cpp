@@ -18,6 +18,7 @@ namespace neural {
     UNeuralLoader::UNeuralLoader(
         const std::string& ip_address,
         const std::string& port,
+        std::shared_ptr<const webrtc::UIceServers> ice_servers,
         birdview::UEGLContextManager* context,
         FFrameStorage<IFrame>* storage,
         std::filesystem::path config_path,
@@ -26,6 +27,7 @@ namespace neural {
         std::shared_ptr<detection::UDetectionClient> master,
         ULogger::ELoggerLevel level)
         : m_ip(ip_address), m_port(port)
+        , m_ice_servers(std::move(ice_servers))
         , m_context(context), m_storage(storage), m_level(level)
         , m_config_path(std::move(config_path))
         , m_streams_path(varan::paths().neural.streams)
@@ -471,6 +473,7 @@ namespace neural {
             m_storage,
             &m_track_ids,
             m_sender_provider,
+            m_ice_servers,
             std::move(time_provider),
             m_master.get(),
             m_level

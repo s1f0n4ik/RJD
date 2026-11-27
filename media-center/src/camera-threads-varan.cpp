@@ -28,6 +28,7 @@
 #include "gateway/client.h"
 #include "main-server/rest_server.h"
 #include "bird-view/linker.h"
+#include "webrtc/ice-servers.h"
 #include "bird-view/egl-context.h"
 #include "neural/loader.h"
 #include "neural/input-editor.h"
@@ -180,6 +181,10 @@ int main(int argc, char* argv[])
 
 	auto socket_options = varan::nvr::FWebSocketOptions(config.signaling_ip, std::to_string(config.signaling_port));
 
+	// Список ICE от мастера: один на процесс, его читают все владельцы видеосессий
+	auto ice_servers = std::make_shared<varan::webrtc::UIceServers>();
+	socket_options.ice_servers = ice_servers;
+
 	// Контекст и хранилище для OpenGL
 	auto gl_storage = std::make_shared<FFrameStorage<IFrame>>(&main_logger);
 	auto main_context = std::make_shared<varan::birdview::UEGLContextManager>();
@@ -191,7 +196,7 @@ int main(int argc, char* argv[])
 	if (config.modules.birdview) {
 		linker_360 = std::make_shared<varan::birdview::ULinker>(socket_options, main_context.get(), gl_storage.get(), 25, ULogger::ELoggerLevel::TRACE);
 
-		calibrator = std::make_shared<varan::calibration::UCalibrator>(socket_options.ip_adress, socket_options.port, main_context.get(), gl_storage.get());
+		calibrator = std::make_shared<varan::calibration::UCalibrator>(socket_options.ip_adress, socket_options.port, ice_servers, main_context.get(), gl_storage.get());
 	}
 
 	// Нейронный загрузчик - только при neural
@@ -203,7 +208,7 @@ int main(int argc, char* argv[])
 				config.detection_ip, config.detection_port, device_info);
 		}
 		loader = std::make_shared<varan::neural::UNeuralLoader>(
-			socket_options.ip_adress, socket_options.port,
+			socket_options.ip_adress, socket_options.port, ice_servers,
 			main_context.get(),
 			gl_storage.get(),
 			varan::paths().neural.config,
@@ -252,7 +257,7 @@ int main(int argc, char* argv[])
 	std::shared_ptr<varan::neural::UInputEditor> input_editor;
 	if (loader) {
 		input_editor = std::make_shared<varan::neural::UInputEditor>(
-			socket_options.ip_adress, socket_options.port, main_context.get(), gl_storage.get(), loader);
+			socket_options.ip_adress, socket_options.port, ice_servers, main_context.get(), gl_storage.get(), loader);
 	}
 
 	// Конфигурация от мастера: части регистрируют модули, применение — через REST
@@ -272,6 +277,16 @@ int main(int argc, char* argv[])
 		machine_config->register_part("surround", [linker_360](const boost::json::value& part) {
 			return linker_360->apply_config(part);
 		});
+	}
+	// Мастер не присылает часть, когда список не задан: пропажа — возврат к адресам по умолчанию
+	machine_config->register_part("webrtc", [ice_servers](const boost::json::value& part) {
+		return ice_servers->apply(part);
+	}, varan::EPartAbsence::RESET);
+	// Список ICE живёт в памяти: после перезапуска он берётся из применённого пакета
+	if (const auto applied = machine_config->applied(); const auto* parts = applied.if_contains("parts")) {
+		if (const auto* part = parts->is_object() ? parts->as_object().if_contains("webrtc") : nullptr) {
+			if (const auto error = ice_servers->apply(*part); !error.empty()) main_logger.error("webrtc: " + error);
+		}
 	}
 
 	if (machine_config->allows_start("cameras")) {

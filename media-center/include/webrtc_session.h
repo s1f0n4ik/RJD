@@ -2,12 +2,14 @@
 
 #include <string>
 #include <functional>
+#include <vector>
 
 #include <gst/gst.h>
 #include <gst/webrtc/webrtc.h>
 #include <boost/json.hpp>
 
 #include "logger.h"
+#include "webrtc/ice-servers.h"
 
 class UWebRTCSession {
 
@@ -26,6 +28,7 @@ public:
 		GstElement* tee, 
 		CSendMessage send_callback, 
 		CRemoveSession remove_callback, 
+		std::vector<varan::webrtc::FIceServer> ice_servers,
 		ULogger* logger
 	);
 
@@ -84,6 +87,9 @@ private:
 	CSendMessage m_send_callback;
 	CRemoveSession m_remove_callback;
 
+	// Список ICE от мастера на момент подключения; пустой — адреса по умолчанию
+	std::vector<varan::webrtc::FIceServer> m_ice_servers;
+
 	ULogger* m_logger = nullptr;
 
 	bool m_is_valid;
@@ -107,6 +113,9 @@ private:
 	static void on_connection_state_notify(GObject* object, GParamSpec*, gpointer user_data);
 
 	static void on_ice_state_changed(GObject* obj, GParamSpec*, gpointer user_data);
+
+	// STUN и TURN из списка мастера вместо адресов по умолчанию
+	void add_ice_servers();
 
 	void start_offer_timeout();
 

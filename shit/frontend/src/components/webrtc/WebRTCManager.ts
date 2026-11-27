@@ -42,6 +42,26 @@ const ICE_SERVERS: RTCIceServer[] = [
     },
 ];
 
+// Список ICE от мастера: берётся один раз; пустой или недоступный — ICE_SERVERS
+let iceConfig: RTCConfiguration = { iceServers: ICE_SERVERS };
+let iceRequest: Promise<void> | null = null;
+
+function loadIceConfig(): void {
+    if (iceRequest) return;
+    iceRequest = fetch('/api/remote/ice')
+        .then(response => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+        .then((body: { ice_servers?: RTCIceServer[]; relay_only?: boolean }) => {
+            const servers = Array.isArray(body.ice_servers) && body.ice_servers.length ? body.ice_servers : ICE_SERVERS;
+            // Удалённый вход: прямые пути до платы из чужой сети не работают, только ретранслятор
+            iceConfig = { iceServers: servers, ...(body.relay_only ? { iceTransportPolicy: 'relay' as const } : {}) };
+        })
+        .catch(error => {
+            console.warn('[RTCManager] ICE list unavailable, using defaults:', error);
+            // Следующий плеер попробует снова
+            iceRequest = null;
+        });
+}
+
 export class WebRTCManager {
     private readonly handlers: RTCHandlers;
 
@@ -52,6 +72,7 @@ export class WebRTCManager {
 
     constructor(handlers: RTCHandlers) {
         this.handlers = handlers;
+        loadIceConfig();
     }
 
     // ─── Публичный API ──────────────────────────────────────────────────────
@@ -75,7 +96,7 @@ export class WebRTCManager {
         console.log('[RTCManager] Creating RTCPeerConnection');
         this.handlers.onStatusChange?.('connecting');
 
-        const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        const pc = new RTCPeerConnection(iceConfig);
         this.pc = pc;
 
         pc.addTransceiver('video', { direction: 'recvonly' });

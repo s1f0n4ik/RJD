@@ -6,6 +6,7 @@ from typing import Any, Callable, Optional
 import httpx
 
 from app.config import settings
+from app.services import remote_settings
 from app.services.config_store import ConfigStore, digest, get_store
 from app.services.devices import registry
 
@@ -77,11 +78,18 @@ def _surround_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[di
     }
 
 
+# Список ICE из настроек удалённого доступа, один на все платы; без списка части нет и ревизия прежняя
+def _webrtc_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[dict]:
+    servers = remote_settings.ice_servers()
+    return {"ice_servers": servers} if servers else None
+
+
 # Части пакета платы по порядку применения: имя → сборщик из тел действующей конфигурации и места
 PART_BUILDERS: dict[str, Callable[[dict[str, dict[str, Any]], str], Any]] = {
     "cameras": _cameras_part,
     "neural": _neural_part,
     "surround": _surround_part,
+    "webrtc": _webrtc_part,
 }
 # Пауза перед повтором той же ревизии после ошибки
 RETRY_AFTER_S = 60.0

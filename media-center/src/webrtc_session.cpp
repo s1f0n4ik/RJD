@@ -16,6 +16,7 @@ UWebRTCSession::UWebRTCSession(
 	GstElement* tee,
 	CSendMessage send_callback,
 	CRemoveSession remove_callback,
+	std::vector<varan::webrtc::FIceServer> ice_servers,
 	ULogger* logger
 )
 	: m_client_id(client)
@@ -25,6 +26,7 @@ UWebRTCSession::UWebRTCSession(
 	, m_tee(tee)
 	, m_send_callback(std::move(send_callback))
 	, m_remove_callback(std::move(remove_callback))
+	, m_ice_servers(std::move(ice_servers))
 	, m_logger(logger)
 	, m_is_valid(false)
 {
@@ -36,6 +38,26 @@ UWebRTCSession::UWebRTCSession(
 		<< "\n\tClient: " << client << "\n\t"
 		<< "\n\tCamera: " << camera << "\n\t";
 	m_logger->info(oss.str());
+}
+
+void UWebRTCSession::add_ice_servers() {
+	// webrtcbin держит один STUN — свойство stun-server; TURN добавляется каждый
+	bool stun_set = false;
+	for (const auto& server : m_ice_servers) {
+		if (!server.turn) {
+			if (stun_set) {
+				if (m_logger) m_logger->warn("add_ice_servers(): webrtcbin takes one STUN server, ignored " + server.label);
+				continue;
+			}
+			g_object_set(m_webrtcbin, "stun-server", server.uri.c_str(), nullptr);
+			stun_set = true;
+			if (m_logger) m_logger->debug("added stun server " + server.label);
+			continue;
+		}
+		gboolean added = FALSE;
+		g_signal_emit_by_name(m_webrtcbin, "add-turn-server", server.uri.c_str(), &added);
+		if (m_logger) m_logger->debug("added turn server " + server.label + ": " + (added ? "success" : "failed"));
+	}
 }
 
 bool UWebRTCSession::create_branch(const std::string& codec) {
@@ -99,28 +121,38 @@ bool UWebRTCSession::create_branch(const std::string& codec) {
 	g_object_set(m_webrtcbin,
 		"latency", 0,
 		"bundle-policy", GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE,
-		"stun-server", "stun://91.151.186.105:3478",  // свой STUN основной
 		nullptr
 	);
 
-	// Свой TURN — основной
-	gboolean ret_turn = FALSE;
-	g_signal_emit_by_name(
-		m_webrtcbin,
-		"add-turn-server",
-		"turn://niac:VniiTest@91.151.186.105:3478?transport=udp",
-		&ret_turn
-	);
-	if (m_logger) m_logger->debug(std::string("added turn server 91.151.186.105:3478: ") + (ret_turn ? "success" : "failed"));
+	// Список от мастера заменяет адреса по умолчанию целиком
+	if (!m_ice_servers.empty()) {
+		add_ice_servers();
+	}
+	else {
+		g_object_set(m_webrtcbin,
+			"stun-server", "stun://91.151.186.105:3478",  // свой STUN основной
+			nullptr
+		);
 
-	// Внутренний TURN — запасной (если 172.25.78.169 доступен в локалке)
-	g_signal_emit_by_name(
-		m_webrtcbin,
-		"add-turn-server",
-		"turn://niac:VniiTest@172.25.78.169:3478?transport=udp",
-		&ret_turn
-	);
-	if (m_logger) m_logger->debug(std::string("added turn server 172.25.78.169:3478: ") + (ret_turn ? "success" : "failed"));
+		// Свой TURN — основной
+		gboolean ret_turn = FALSE;
+		g_signal_emit_by_name(
+			m_webrtcbin,
+			"add-turn-server",
+			"turn://niac:VniiTest@91.151.186.105:3478?transport=udp",
+			&ret_turn
+		);
+		if (m_logger) m_logger->debug(std::string("added turn server 91.151.186.105:3478: ") + (ret_turn ? "success" : "failed"));
+
+		// Внутренний TURN — запасной (если 172.25.78.169 доступен в локалке)
+		g_signal_emit_by_name(
+			m_webrtcbin,
+			"add-turn-server",
+			"turn://niac:VniiTest@172.25.78.169:3478?transport=udp",
+			&ret_turn
+		);
+		if (m_logger) m_logger->debug(std::string("added turn server 172.25.78.169:3478: ") + (ret_turn ? "success" : "failed"));
+	}
 
 	// Без UPnP: libnice не пробрасывает порты на роутере и не заводит объект IGD на сессию
 	GstWebRTCICE* ice = nullptr;

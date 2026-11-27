@@ -1496,12 +1496,13 @@ bool UCameraStreamPipeline::destroy_branch(FPipelineBranch& branch)
 bool UCameraStreamPipeline::create_webrtc_session(
 	const std::string& client_id,
 	const std::string& session_id,
+	const std::vector<varan::webrtc::FIceServer>& ice_servers,
 	std::string& description,
 	int& code
 )
 {
 	std::string client = client_id;
-	if (!UCameraPipeline::create_webrtc_session(client, session_id, description, code)) {
+	if (!UCameraPipeline::create_webrtc_session(client, session_id, ice_servers, description, code)) {
 		return false;
 	}
 
@@ -1519,6 +1520,7 @@ bool UCameraStreamPipeline::create_webrtc_session(
 				return this->close_webrtc_session(session, description, close_code);
 			}
 		),
+		ice_servers,
 		m_logger.get()
 	);
 

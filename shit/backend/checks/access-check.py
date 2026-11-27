@@ -105,6 +105,7 @@ HTTP_CASES = [
     (Access.PUBLIC, "GET", "/api/layouts", {}),
     (Access.PUBLIC, "GET", "/api/configurations/link", {}),
     (Access.PUBLIC, "GET", "/api/update/lock", {}),
+    (Access.PUBLIC, "GET", "/api/remote/ice", {}),
     (Access.LAN_FREE, "POST", "/api/layouts", {"json": {}}),
     (Access.LAN_FREE, "DELETE", "/api/layouts/check?context=none", {}),
     (Access.ADMIN, "GET", "/api/devices/routing", {}),
