@@ -67,11 +67,12 @@ _ANY = None
 
 # Пути вне маршрутов FastAPI: (методы или любой, шаблон, класс); решает первое совпадение, иначе администратор
 _PATH_RULES = [
-    (_READ, r"/d/[^/]+/mc/(camera|streams|system/info|linker/status|linker/view-mode|neural/status|neural/summary|neural/configurations|neural/classes|neural/superclasses)", Access.PUBLIC),
+    (_READ, r"/d/[^/]+/mc/(camera|streams|system/info|linker/status|linker/view-mode|neural/status|neural/summary|neural/configurations|neural/classes|neural/superclasses|calibration/links)", Access.PUBLIC),
     ({"POST"}, r"/d/[^/]+/mc/linker/view-mode", Access.LAN_FREE),
     (_ANY, r"/d/[^/]+/storage/api/recordings/(jobs|merge|archive)(/.*)?", Access.ADMIN),
     (_READ, r"/d/[^/]+/storage/api/archive/(day|days|range|segments|shape|state|frame|file/[^/]+)", Access.PUBLIC),
     (_READ, r"/d/[^/]+/storage/api/recordings(/disk|/[^/]+|/(download|stream)/[^/]+/[^/]+)?", Access.PUBLIC),
+    (_READ, r"/d/[^/]+/storage/api/storage/pool", Access.PUBLIC),
     (_ANY, r"/d/[^/]+/signaling/.*", Access.PUBLIC),
     (_READ, r"/api/journal/(detections|detections/[^/]+|head|summary|settings|jobs|jobs/[^/]+/(download|progress)|frame/[^/]+\.jpg|image/[^/]+\.jpg|tiles/\d+/\d+/\d+\.pbf|map/style\.json|map/sprite/[^/]+|map/glyphs/[^/]+/[^/]+\.pbf)", Access.PUBLIC),
     ({"PATCH"}, r"/api/journal/detections/[^/]+/verdict", Access.PUBLIC),

@@ -116,11 +116,14 @@ HTTP_CASES = [
     (Access.LAN_FREE, "POST", "/d/dev1/mc/linker/view-mode", {"json": {}}),
     (Access.ADMIN, "POST", "/d/dev1/mc/camera", {"json": {}}),
     (Access.ADMIN, "GET", "/d/dev1/mc/config", {}),
+    (Access.PUBLIC, "GET", "/d/dev1/mc/calibration/links", {}),
+    (Access.ADMIN, "POST", "/d/dev1/mc/calibration/links", {"json": {}}),
     (Access.PUBLIC, "GET", "/d/dev1/storage/api/archive/day?date=2026-11-25", {}),
     (Access.PUBLIC, "GET", "/d/dev1/storage/api/recordings/cam1", {}),
     (Access.ADMIN, "GET", "/d/dev1/storage/api/recordings/jobs", {}),
     (Access.ADMIN, "GET", "/d/dev1/storage/api/archive/zip", {}),
-    (Access.ADMIN, "GET", "/d/dev1/storage/api/storage/pool", {}),
+    (Access.PUBLIC, "GET", "/d/dev1/storage/api/storage/pool", {}),
+    (Access.ADMIN, "PUT", "/d/dev1/storage/api/storage/order", {"json": {}}),
 ]
 
 # Службы вне FastAPI через auth_request nginx: исходный метод и адрес
