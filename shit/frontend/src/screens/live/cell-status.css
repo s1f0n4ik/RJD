@@ -23,13 +23,13 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: clamp(8px, 5cqmin, 16px);
+    gap: clamp(7px, 4.25cqmin, 13.6px);
     padding: 0 6%;
 }
 
 /* Кольцо — габарит всего значка: диск и значок центруются внутри него, поэтому не разъезжаются */
 .cs-core {
-    --ring: clamp(48px, 22cqmin, 84px);
+    --ring: clamp(41px, 18.7cqmin, 71.4px);
     position: relative;
     flex: 0 0 auto;
     width: var(--ring);
@@ -113,7 +113,7 @@
     max-width: 380px;
     height: 1.7em;
     overflow: hidden;
-    font-size: clamp(11px, 4.6cqmin, 16px);
+    font-size: clamp(11px, 3.9cqmin, 13.6px);
     color: var(--fg);
 }
 
@@ -163,12 +163,12 @@
     padding: 24px 12px 9px;
     background: linear-gradient(to top, rgba(0, 0, 0, .68), transparent);
     color: var(--fg);
-    font-size: 12.5px;
+    font-size: 11px;
     pointer-events: none;
     animation: overlay-in var(--t-mid) var(--ease-out);
 }
 
-.cs-note-ico { flex: 0 0 auto; width: 15px; height: 15px; color: var(--tc); }
+.cs-note-ico { flex: 0 0 auto; width: 12.75px; height: 12.75px; color: var(--tc); }
 .cs-note-ico svg { width: 100%; height: 100%; display: block; }
 .cs-note-line { display: grid; min-width: 0; overflow: hidden; }
 .cs-note-line .cs-s-line { position: static; grid-area: 1 / 1; text-align: left; line-height: 1.6em; }
