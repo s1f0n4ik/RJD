@@ -57,6 +57,8 @@ interface Shared {
     onError: (index: number) => void;
     diffs: PassportDifference[];
     passport: PassportActions;
+    // Убрать место только этой машины вместе с его привязкой
+    onRemovePlace: (key: string) => void;
     devices: Device[];
     open: Set<SectionId>;
     onToggle: (id: SectionId) => void;
@@ -181,7 +183,7 @@ function Places(shared: Shared) {
     const deviceName = (id: string) => devices.find((device) => device.id === id)?.name || id;
     const moved = places.filter(([key]) => {
         const entry = workspace.entities.binding?.[key];
-        return !!entry && entry.state !== 'profile';
+        return !workspace.base.place?.[key] || (!!entry && entry.state !== 'profile');
     }).length;
     return (
         <Section
@@ -204,13 +206,20 @@ function Places(shared: Shared) {
                 const id = String(definition.binding?.[key]?.device_id ?? '');
                 const device = devices.find((item) => item.id === id);
                 const entry = workspace.entities.binding?.[key];
-                const changed = !!entry && entry.state !== 'profile';
+                const added = !workspace.base.place?.[key];
+                const changed = added || (!!entry && entry.state !== 'profile');
                 const was = String(workspace.base.binding?.[key]?.device_id ?? '');
+                const used =
+                    ['camera', 'video_stream', 'neural_slot', 'calibration', 'correction_link', 'preset', 'projection'].some((kind) =>
+                        Object.values(definition[kind] ?? {}).some((body) => body.place === key),
+                    ) || !!definition.surround_output?.[key];
                 return (
                     <div className={`lb-row pf-place${changed ? ' is-mod' : ''}`} key={key} id={targetId('binding', key)}>
                         <span className="lb-name">
                             <b>{place.name || key}</b>
-                            <span>место профиля: {placeModules(place.modules ?? []) || 'без модулей'}</span>
+                            <span>
+                                {added ? 'добавлено на машине' : 'место профиля'}: {placeModules(place.modules ?? []) || 'без модулей'}
+                            </span>
                         </span>
                         <span className="pf-place-to">
                             <Icon name="chev" size={14} />
@@ -224,7 +233,20 @@ function Places(shared: Shared) {
                                 <b className="pf-muted">не привязано</b>
                             )}
                         </span>
-                        {changed ? (
+                        {added ? (
+                            <span className="pf-mod-act">
+                                <span className="pf-mod">только на этой машине</span>
+                                <button
+                                    className="btn btn--sm btn--ghost"
+                                    disabled={!!shared.passport.lock || used}
+                                    data-tip={used ? 'На месте есть камеры или модули: сначала уберите их' : 'Убрать место'}
+                                    aria-label="Убрать место"
+                                    onClick={() => shared.onRemovePlace(key)}
+                                >
+                                    <Icon name="undo" size={14} />
+                                </button>
+                            </span>
+                        ) : changed ? (
                             <span className="pf-mod-act">
                                 <span className="pf-mod">по профилю «{was ? deviceName(was) : 'не привязано'}»</span>
                                 <button
@@ -869,6 +891,7 @@ export function ProfileOverview({
     errors,
     diffs,
     passport,
+    onRemovePlace,
     devices,
     open,
     onToggle,
@@ -882,6 +905,7 @@ export function ProfileOverview({
     errors: BrokenItem[];
     diffs: PassportDifference[];
     passport: PassportActions;
+    onRemovePlace: (key: string) => void;
     devices: Device[];
     open: Set<SectionId>;
     onToggle: (id: SectionId) => void;
@@ -889,7 +913,7 @@ export function ProfileOverview({
     notices: ReactNode;
     onError: (index: number) => void;
 }) {
-    const shared: Shared = { workspace, definition, errors, onError, diffs, passport, devices, open, onToggle };
+    const shared: Shared = { workspace, definition, errors, onError, diffs, passport, onRemovePlace, devices, open, onToggle };
     const hasSurround = !!Object.keys(definition.projection ?? {}).length || !!Object.keys(definition.calibration ?? {}).length || !!Object.keys(definition.preset ?? {}).length;
     return (
         <div className="pf-ov">

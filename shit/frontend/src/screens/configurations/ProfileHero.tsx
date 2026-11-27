@@ -1,8 +1,9 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '../../app/Icons';
 import { Select } from '../../app/Select';
 import type { Device } from '../../services/devices';
-import { useEditMode } from './edit-mode';
+import { reducedMotion } from '../../app/motion';
+import { grow, shrink, useEditMode } from './edit-mode';
 import { savedAt, timezoneLabel, versionNumber, type Profile, type Source } from './library-api';
 import { KIND_TITLE, machineImage, machineKind, type MachineKind } from './machine-kind';
 import { MenuPop } from './MenuPop';
@@ -12,6 +13,17 @@ export interface HeroPlace {
     name: string;
     modules: string[];
     device: string;
+    // Место только этой машины: в профиле его нет
+    added: boolean;
+    // На месте есть камеры, потоки или схемы: убрать его нельзя
+    used: boolean;
+}
+
+// Правка мест: привязки, новые и изменённые места машины, убранные места машины
+export interface PlacesChange {
+    bindings: Record<string, string>;
+    places: { key: string; name: string; modules: string[] }[];
+    removed: string[];
 }
 
 export interface HeroModule {
@@ -32,6 +44,7 @@ export interface HeroActions {
 }
 
 const MODULE_LABELS: Record<string, string> = { neural: 'Тех. зрение', birdview: '360' };
+const PLACE_KINDS = ['birdview', 'neural'];
 export const placeModules = (modules: string[]) => modules.map((module) => MODULE_LABELS[module] ?? module).join(', ');
 // Пояса для карточки: UTC+2…UTC+11 и текущий, если он вне списка
 const ZONES = Array.from({ length: 10 }, (_, index) => (index + 2) * 60);
@@ -120,7 +133,7 @@ function MachineCard({ identity, settings, lock, onSave }: {
                     <span>Часовой пояс</span>
                     <button ref={zoneRef} className="pf-mc-in pf-mc-sel num" disabled={!edit.live} onClick={() => setZones((open) => !open)}>
                         {timezoneLabel(value.tz)}
-                        <Icon name="chev" size={12} className="pf-caret" />
+                        <Icon name="chev" size={12} className="ico pf-caret" />
                     </button>
                     {zones && edit.live && (
                         <MenuPop anchor={zoneRef} className="pf-pop--zones" onClose={() => setZones(false)}>
@@ -157,28 +170,61 @@ function DeviceValue({ device, id }: { device?: Device; id: string }) {
     );
 }
 
-// Места и устройства: просмотр списком; правка — устройство у каждого места
+// Места и устройства: просмотр списком; правка — устройство у каждого места, места только этой машины добавляются и убираются
 function PlacesBlock({ places, devices, lock, onSave }: {
     places: HeroPlace[];
     devices: Device[];
     lock: string;
-    onSave: (bindings: Record<string, string>) => Promise<boolean>;
+    onSave: (change: PlacesChange) => Promise<boolean>;
 }) {
     const root = useRef<HTMLDivElement>(null);
     const edit = useEditMode(root);
-    const [draft, setDraft] = useState<Record<string, string>>({});
+    const [rows, setRows] = useState<(HeroPlace & { fresh?: boolean })[]>([]);
     const [saving, setSaving] = useState(false);
-    const deviceOf = (key: string, fallback: string) => (edit.editing ? draft[key] ?? fallback : fallback);
+    // Новая строка раздвигает соседей после отрисовки
+    const grown = useRef('');
+    useLayoutEffect(() => {
+        if (!grown.current) return;
+        const row = root.current?.querySelector<HTMLElement>(`[data-place="${grown.current}"]`);
+        grown.current = '';
+        if (!row) return;
+        if (!reducedMotion()) grow(row, 6);
+        row.querySelector('input')?.focus();
+    });
+    const list = edit.editing ? rows : places;
+    const bad = rows.some((row) => row.added && !row.name.trim());
+    const patch = (key: string, value: Partial<HeroPlace>) => setRows((previous) => previous.map((row) => (row.key === key ? { ...row, ...value } : row)));
+    const add = () => {
+        const taken = new Set([...places, ...rows].map((row) => row.key));
+        let key = `machine-${Date.now().toString(36)}`;
+        while (taken.has(key)) key += '-1';
+        grown.current = key;
+        setRows((previous) => [...previous, { key, name: '', modules: [], device: '', added: true, used: false, fresh: true }]);
+    };
+    const drop = (key: string, element: HTMLElement | null) => {
+        const remove = () => setRows((previous) => previous.filter((row) => row.key !== key));
+        if (!element || reducedMotion()) remove();
+        else void shrink(element, 6).finished.then(remove);
+    };
     const save = async () => {
-        const changed = Object.fromEntries(Object.entries(draft).filter(([key, id]) => places.find((place) => place.key === key)?.device !== id));
-        if (!Object.keys(changed).length) {
+        const before = new Map(places.map((place) => [place.key, place]));
+        const change: PlacesChange = { bindings: {}, places: [], removed: places.filter((place) => place.added && !rows.some((row) => row.key === place.key)).map((place) => place.key) };
+        for (const row of rows) {
+            const was = before.get(row.key);
+            if (row.added && (!was || was.name !== row.name.trim() || was.modules.join() !== row.modules.join()))
+                change.places.push({ key: row.key, name: row.name.trim(), modules: row.modules });
+            if (!was || was.device !== row.device) change.bindings[row.key] = row.device;
+        }
+        if (!change.places.length && !change.removed.length && !Object.keys(change.bindings).length) {
             edit.leave();
             return;
         }
         setSaving(true);
-        const done = await onSave(changed);
+        const done = await onSave(change);
         setSaving(false);
-        if (done) edit.leave();
+        if (!done) return;
+        setRows((previous) => previous.map((row) => ({ ...row, fresh: false })));
+        edit.leave();
     };
     return (
         <div ref={root} className={`pf-h-sec pf-pl${edit.live ? ' is-edit' : ''}`}>
@@ -186,10 +232,11 @@ function PlacesBlock({ places, devices, lock, onSave }: {
                 <span className="pf-h-sec-t">Места и устройства</span>
                 {edit.editing ? (
                     <span className="pf-mc-act" data-edit-fade>
+                        {bad && <span className="pf-mc-err">У места нет названия</span>}
                         <button className="btn btn--sm" disabled={saving || !edit.live} onClick={() => edit.leave()}>
                             Отмена
                         </button>
-                        <button className="btn btn--sm btn--save" disabled={saving || !edit.live} onClick={() => void save()}>
+                        <button className="btn btn--sm btn--save" disabled={saving || bad || !edit.live} onClick={() => void save()}>
                             {saving ? 'Сохранение…' : 'Сохранить'}
                         </button>
                     </span>
@@ -197,9 +244,9 @@ function PlacesBlock({ places, devices, lock, onSave }: {
                     <button
                         className="btn btn--sm btn--ghost pf-mc-edit"
                         data-view-fade
-                        disabled={!!lock || !places.length}
+                        disabled={!!lock}
                         onClick={() => {
-                            setDraft({});
+                            setRows(places.map((place) => ({ ...place, modules: [...place.modules] })));
                             edit.enter();
                         }}
                     >
@@ -209,38 +256,93 @@ function PlacesBlock({ places, devices, lock, onSave }: {
                 )}
             </div>
             <div className="pf-pl-list">
-                {places.map((place) => {
-                    const id = deviceOf(place.key, place.device);
-                    const device = devices.find((item) => item.id === id);
+                {list.map((place) => {
+                    const device = devices.find((item) => item.id === place.device);
+                    const busy = new Map(list.filter((other) => other.key !== place.key && other.device).map((other) => [other.device, other.name || 'новое место']));
+                    const own = edit.editing && place.added;
                     return (
-                        <div className="pf-dev" key={place.key}>
+                        <div className={`pf-dev${place.added ? ' is-added' : ''}`} key={place.key} data-place={place.key} data-edit-drop={edit.mode === 'leave' && 'fresh' in place && place.fresh ? '' : undefined}>
                             <div className="pf-dev-l">
-                                <b>{place.name || place.key}</b>
-                                <span>{placeModules(place.modules) || 'без модулей'}</span>
+                                {own ? (
+                                    <input
+                                        className="pf-pl-name"
+                                        value={place.name}
+                                        placeholder="Название места"
+                                        maxLength={64}
+                                        readOnly={!edit.live}
+                                        onChange={(event) => patch(place.key, { name: event.target.value })}
+                                    />
+                                ) : (
+                                    <b>{place.name || place.key}</b>
+                                )}
+                                {own ? (
+                                    <span className="pf-pl-mods">
+                                        {PLACE_KINDS.map((module) => (
+                                            <button
+                                                key={module}
+                                                className={`pf-pl-mod${place.modules.includes(module) ? ' is-on' : ''}`}
+                                                aria-pressed={place.modules.includes(module)}
+                                                disabled={!edit.live}
+                                                onClick={() =>
+                                                    patch(place.key, {
+                                                        modules: place.modules.includes(module)
+                                                            ? place.modules.filter((item) => item !== module)
+                                                            : PLACE_KINDS.filter((item) => item === module || place.modules.includes(item)),
+                                                    })
+                                                }
+                                            >
+                                                {MODULE_LABELS[module]}
+                                            </button>
+                                        ))}
+                                    </span>
+                                ) : (
+                                    <span>{place.added && !edit.editing ? 'только на этой машине: ' : ''}{placeModules(place.modules) || 'без модулей'}</span>
+                                )}
                             </div>
                             <Icon name="chev" size={14} />
                             <Select
                                 className="pf-dev-sel"
-                                value={id}
+                                value={place.device}
                                 disabled={!edit.live}
-                                display={<span className="pf-dev-v"><DeviceValue device={device} id={id} /></span>}
+                                display={<span className="pf-dev-v"><DeviceValue device={device} id={place.device} /></span>}
                                 options={[
                                     ...devices.map((item) => ({
                                         value: item.id,
                                         label: item.name || item.id,
-                                        hint: item.ip,
+                                        hint: busy.has(item.id) ? `занято: ${busy.get(item.id)}` : item.ip,
+                                        disabled: busy.has(item.id),
                                         dot: item.status === 'online' ? ('ok' as const) : undefined,
                                     })),
-                                    ...(id && !device ? [{ value: id, label: id, hint: 'нет в реестре', muted: true }] : []),
+                                    ...(place.device && !device ? [{ value: place.device, label: place.device, hint: 'нет в реестре', muted: true }] : []),
                                     { value: '', label: 'Не привязывать' },
                                 ]}
-                                onChange={(value) => setDraft((previous) => ({ ...previous, [place.key]: value }))}
+                                onChange={(value) => patch(place.key, { device: value })}
                             />
+                            {own ? (
+                                <button
+                                    className="icon-btn pf-pl-del"
+                                    data-edit-fade
+                                    aria-label="Убрать место"
+                                    data-tip={place.used ? 'На месте есть камеры или модули: сначала уберите их' : 'Убрать место'}
+                                    disabled={place.used || !edit.live}
+                                    onClick={(event) => drop(place.key, event.currentTarget.closest<HTMLElement>('.pf-dev'))}
+                                >
+                                    <Icon name="x" size={14} />
+                                </button>
+                            ) : (
+                                <span />
+                            )}
                         </div>
                     );
                 })}
-                {!places.length && <div className="pf-pl-none">Места не заданы в профиле</div>}
+                {!list.length && <div className="pf-pl-none">Места не заданы</div>}
             </div>
+            {edit.editing && (
+                <button className="pf-pl-add" data-edit-grow disabled={!edit.live} onClick={add}>
+                    <Icon name="plus" size={14} />
+                    Добавить место
+                </button>
+            )}
         </div>
     );
 }
@@ -266,7 +368,7 @@ function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
             <button ref={anchor} className="pf-h-switch" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
                 <Icon name="kit" size={14} />
                 <span>{empty ? 'Выбрать профиль' : 'Сменить профиль'}</span>
-                <Icon name="chev" size={12} className="pf-caret" />
+                <Icon name="chev" size={12} className="ico pf-caret" />
             </button>
             {open && (
                 <MenuPop anchor={anchor} align="end" className="pf-pop--wide" onClose={() => setOpen(false)}>
@@ -289,7 +391,7 @@ function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
                                             {KIND_TITLE[kind]} v{versionNumber(profile)}
                                         </span>
                                     </span>
-                                    {profile.active && <Icon name="check" size={15} className="pf-pop-ic" />}
+                                    {profile.active && <Icon name="check" size={15} className="ico pf-pop-ic" />}
                                 </button>
                                 {admin && !profile.active && (
                                     <button
@@ -397,7 +499,7 @@ export interface HeroProps {
     differences: number;
     conflicts: number;
     onSaveCard: (identity: Source, settings: Source) => Promise<boolean>;
-    onSavePlaces: (bindings: Record<string, string>) => Promise<boolean>;
+    onSavePlaces: (change: PlacesChange) => Promise<boolean>;
     actions: HeroActions;
 }
 

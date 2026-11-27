@@ -166,4 +166,24 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         response = save([{"kind": "machine", "key": "identity", "body": {"name": "Сохранено, ожидает применения"}}])
         assert response.status_code == 200 and response.json()["application_error"] == sync.error
         assert store.effective()["entities"]["machine"]["identity"]["body"]["name"] == "Сохранено, ожидает применения"
+        sync.error = None
+        listed = {item["id"]: item for item in client.get("/api/config/profiles").json()["profiles"]}
+        assert listed["profile-a"]["integration"] == "rsm-2000" and listed["profile-b"]["integration"] == "iskra"
+        rear = {"name": "Задний пост", "modules": ["neural"]}
+        assert save([{"kind": "place", "key": "main", "body": rear}]).status_code == 422
+        assert save([{"kind": "place", "key": "rear", "body": {"name": " ", "modules": []}}]).status_code == 422
+        assert save([{"kind": "place", "key": "rear", "body": {"name": "Задний пост", "modules": ["record"]}}]).status_code == 422
+        assert save([{"kind": "place", "key": "Задний", "body": rear}]).status_code == 422
+        assert save([{"kind": "place", "key": "rear", "body": rear}, {"kind": "binding", "key": "rear", "body": {"device_id": "fixture-rear"}}]).status_code == 200
+        added = workspace()["entities"]
+        assert added["place"]["rear"]["state"] == "added" and added["binding"]["rear"]["body"]["device_id"] == "fixture-rear"
+        assert save([{"kind": "place", "key": "rear", "reset": True}, {"kind": "binding", "key": "rear", "reset": True}]).status_code == 200
+        assert ("place", "rear") not in store.passport("profile-a") and ("binding", "rear") not in store.passport("profile-a")
+        assert save([{"kind": "place", "key": "rear", "body": rear}, {"kind": "binding", "key": "rear", "body": {"device_id": "fixture-rear"}}]).status_code == 200
+        snapshot = workspace()
+        response = client.post("/api/config/profiles/profile-a/passport/reset", json={"context": snapshot["context"], "revision": snapshot["revision"]})
+        assert response.status_code == 200, response.text
+        assert {"kind": "binding", "key": "rear"} in response.json()["removed"]
+        assert ("binding", "rear") not in store.passport("profile-a") and ("binding", "main") in store.passport("profile-a")
+        assert not [item for item in workspace()["broken"] if item["kind"] == "binding"]
 print("library-workspace-check: OK")

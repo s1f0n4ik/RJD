@@ -28,6 +28,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# Модули, которые можно дать месту только этой машины
+PLACE_MODULES = ("neural", "birdview")
 
 
 class EntityRef(BaseModel):
@@ -205,6 +207,14 @@ def _validate_passport_change(change: PassportChange, current: dict) -> None:
     elif change.kind == "binding":
         if not isinstance(body.get("device_id"), str):
             raise HTTPException(422, "Binding requires device_id")
+    elif change.kind == "place":
+        if not PROFILE_ID_RE.match(change.key):
+            raise HTTPException(422, "Place key must be lowercase latin letters, digits, - or _")
+        name, modules = body.get("name"), body.get("modules")
+        if not isinstance(name, str) or not name.strip() or len(name) > 64:
+            raise HTTPException(422, "Place name must be a non-empty string up to 64 characters")
+        if not isinstance(modules, list) or len(set(map(str, modules))) != len(modules) or any(module not in PLACE_MODULES for module in modules):
+            raise HTTPException(422, "Place modules must be a subset of neural and birdview")
     elif change.kind != "rules":
         raise HTTPException(422, "Entity is edited in its module")
 
@@ -224,6 +234,9 @@ async def save_passport(profile_id: str, request: SavePassport):
                 raise HTTPException(422, "Duplicate entity change")
             seen.add(ref)
             current = snapshot["entities"].get(change.kind, {}).get(change.key, {}).get("body", {})
+            # Паспорт добавляет места только этой машины; места профиля правятся в профиле
+            if change.kind == "place" and not change.reset and change.key in snapshot["base"].get("place", {}):
+                raise HTTPException(422, "Profile places are edited in the profile")
             _validate_passport_change(change, current)
             if change.kind == "rules" and not change.reset:
                 if change.key not in snapshot["entities"].get("integration", {}):

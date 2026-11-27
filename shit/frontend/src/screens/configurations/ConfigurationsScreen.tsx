@@ -12,7 +12,7 @@ import { sameJson } from '../../utils/same-json';
 import { configurationsApi, dictionariesOf, isIskraTable, isKztTable } from './api';
 import { DictionariesPanel, IskraTablePanel, KztTablePanel, RsmTablePanel, settingsError, tableUsage } from './TablePanels';
 import { ProfileOverview } from './ProfileOverview';
-import { ProfileHero, type HeroModule, type HeroPlace } from './ProfileHero';
+import { ProfileHero, type HeroModule, type HeroPlace, type PlacesChange } from './ProfileHero';
 import type { PassportActions } from './PassportDiffs';
 import { machineKind } from './machine-kind';
 import { ErrorsDrawer } from './ErrorsDrawer';
@@ -543,11 +543,20 @@ export default function ConfigurationsScreen() {
         { icon: 'gate', name: 'АС КРСПС', on: !!integrationId && !!entity(effective, 'integration', integrationId) },
         { icon: 'bus', name: 'Modbus', on: !!gatewayModules.modbus && gatewayModules.modbus.enabled !== false },
     ];
+    // Места, на которых что-то стоит: убрать такое место нельзя, пока сущности ссылаются на него
+    const usedPlaces = new Set([
+        ...Object.keys(effective.surround_output ?? {}),
+        ...['camera', 'video_stream', 'neural_slot', 'calibration', 'correction_link', 'preset', 'projection'].flatMap((kind) =>
+            Object.values(effective[kind] ?? {}).map((body) => String(body.place ?? '')),
+        ),
+    ]);
     const heroPlaces: HeroPlace[] = placeList.map(([key, place]) => ({
         key,
         name: place.name,
         modules: place.modules ?? [],
         device: String(effective.binding?.[key]?.device_id ?? ''),
+        added: !workspace?.base.place?.[key],
+        used: usedPlaces.has(key),
     }));
     const layoutList = entries<ProfileLayout>(effective, 'layout');
     const firstGrid = layoutList[0] ? layoutFromSaved(layoutList[0][1]).grid : null;
@@ -564,10 +573,17 @@ export default function ConfigurationsScreen() {
         ].filter((change) => !sameJson(change.body, effective.machine?.[change.key] ?? {}));
         return list.length ? commit(list, 'Карточка машины сохранена') : Promise.resolve(true);
     };
-    const savePlaces = (bindings: Record<string, string>) =>
+    const savePlaces = ({ bindings, places, removed }: PlacesChange) =>
         commit(
-            Object.entries(bindings).map(([key, device_id]) => ({ kind: 'binding', key, body: { ...(effective.binding?.[key] ?? {}), device_id } })),
-            'Привязки устройств сохранены',
+            [
+                ...places.map(({ key, name, modules }) => ({ kind: 'place', key, body: { name, modules } })),
+                ...Object.entries(bindings).map(([key, device_id]) => ({ kind: 'binding', key, body: { ...(effective.binding?.[key] ?? {}), device_id } })),
+                ...removed.flatMap((key) => [
+                    { kind: 'place', key, reset: true },
+                    { kind: 'binding', key, reset: true },
+                ]),
+            ],
+            'Места и устройства сохранены',
         );
 
     const stepIndex = transition ? Math.max(0, STEPS.indexOf(transition.phase as (typeof STEPS)[number])) : 0;
@@ -802,6 +818,15 @@ export default function ConfigurationsScreen() {
                         errors={broken}
                         diffs={differences}
                         passport={passport}
+                        onRemovePlace={(key) =>
+                            void commit(
+                                [
+                                    { kind: 'place', key, reset: true },
+                                    { kind: 'binding', key, reset: true },
+                                ],
+                                'Место убрано',
+                            )
+                        }
                         devices={devices}
                         open={open}
                         onToggle={(id) =>

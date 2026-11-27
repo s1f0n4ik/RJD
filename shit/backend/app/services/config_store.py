@@ -389,7 +389,16 @@ class ConfigStore:
                 f"SELECT kind, key FROM passport WHERE profile_id=? AND {keep}", (profile_id, *PASSPORT_ONLY)
             ).fetchall()
             db.execute(f"DELETE FROM passport WHERE profile_id=? AND {keep}", (profile_id, *PASSPORT_ONLY))
-        return [{"kind": r["kind"], "key": r["key"]} for r in rows]
+            # Привязка места, которого нет в профиле, уходит вместе с ним
+            places = {r["key"] for r in db.execute(
+                "SELECT key FROM entities WHERE version_id=? AND kind='place'", (self.profile(profile_id)["version_id"],)
+            ).fetchall()}
+            orphans = [r for r in db.execute(
+                "SELECT kind, key FROM passport WHERE profile_id=? AND kind='binding'", (profile_id,)
+            ).fetchall() if r["key"] not in places]
+            for r in orphans:
+                db.execute("DELETE FROM passport WHERE profile_id=? AND kind='binding' AND key=?", (profile_id, r["key"]))
+        return [{"kind": r["kind"], "key": r["key"]} for r in [*rows, *orphans]]
 
     def promote(self, profile_id: str, kind: str, key: str) -> dict:
         if kind in PASSPORT_ONLY:
