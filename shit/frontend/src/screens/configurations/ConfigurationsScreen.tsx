@@ -49,7 +49,7 @@ import { CONFIG_SECTIONS, isConfigSection } from './sections';
 import './configurations.css';
 import './library.css';
 
-const keepsDraft = (path: string) => /^(?:\/app)?\/configurations(?:\/|$)/.test(path);
+const keepsDraft = (path: string) => /^(?:\/app)?\/profiles(?:\/|$)/.test(path);
 const PHASES = {
     stopping: 'Остановка модулей',
     loading: 'Загрузка конфигурации',
@@ -82,7 +82,7 @@ function ConfigurationFailure({
     return (
         <div className="notice lb-failure" role="alert" aria-labelledby="lb-failure-title">
             <Icon name="warn" className="ico" />
-            <h2 id="lb-failure-title">{profileName ? 'Не удалось загрузить профиль' : 'Конфигурации недоступны'}</h2>
+            <h2 id="lb-failure-title">{profileName ? 'Не удалось загрузить профиль' : 'Профили недоступны'}</h2>
             <p>{message}</p>
             <button className="btn btn--acc" onClick={onRetry}>
                 Повторить
@@ -439,7 +439,7 @@ export default function ConfigurationsScreen() {
         setErrorIndex(index);
         setDrawer(false);
         setJump(index);
-        if (section !== 'overview') navigate('/configurations/overview');
+        if (section !== 'overview') navigate('/profiles/overview');
     };
     useEffect(() => {
         if (jump === null || section !== 'overview' || !workspace) return;
@@ -463,7 +463,7 @@ export default function ConfigurationsScreen() {
     if (!isConfigSection(section))
         return (
             <Navigate
-                to={section === 'dict' || section === 'table' ? '/configurations/mapping' : '/configurations/overview'}
+                to={section === 'dict' || section === 'table' ? '/profiles/mapping' : '/profiles/overview'}
                 replace
             />
         );
@@ -544,7 +544,7 @@ export default function ConfigurationsScreen() {
             value: differences.length,
             sub: differences.length ? 'Отличия от профиля' : 'Совпадает с профилем',
             tone: '',
-            onClick: () => navigate('/configurations/passport'),
+            onClick: () => navigate('/profiles/passport'),
         },
         ...(conflicts
             ? [
@@ -554,7 +554,7 @@ export default function ConfigurationsScreen() {
                       value: conflicts,
                       sub: 'Профиль изменил переопределённое',
                       tone: 'warn' as const,
-                      onClick: () => navigate('/configurations/passport'),
+                      onClick: () => navigate('/profiles/passport'),
                   },
               ]
             : []),
@@ -678,7 +678,7 @@ export default function ConfigurationsScreen() {
                         <NavLink
                             className={({ isActive: on }) => `sub${on ? ' is-on' : ''}`}
                             key={item.id}
-                            to={`/configurations/${item.id}`}
+                            to={`/profiles/${item.id}`}
                         >
                             {item.label}
                         </NavLink>

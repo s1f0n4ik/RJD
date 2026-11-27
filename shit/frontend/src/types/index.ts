@@ -184,6 +184,8 @@ export interface SystemState {
   linker?: LinkerSnapshot | null;
   // Модули устройств по действующему профилю: id устройства → модули; null — профиля нет, поля нет у старого бэкенда
   active_modules?: Record<string, string[]> | null;
+  // Действующий профиль; null — профиль не выбран, поля нет у старого бэкенда
+  active_profile?: { id: string; name: string } | null;
 }
 
 // Сводка вывода 360 как её шлёт бэкенд

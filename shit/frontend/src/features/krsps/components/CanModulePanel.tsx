@@ -378,7 +378,7 @@ const BusNowCard: React.FC<{
             <div className="cb-warn-box">
               <Icon name="warn" size={15} />
               У {shownGaps === 1 ? 'одного обнаружения' : `${shownGaps} обнаружений`} камера без номера в таблице соответствий: в байт 4 уходит 0.
-              <button type="button" tabIndex={gaps ? undefined : -1} onClick={() => navigate('/configurations/table')}>Таблица соответствий</button>
+              <button type="button" tabIndex={gaps ? undefined : -1} onClick={() => navigate('/profiles/table')}>Таблица соответствий</button>
             </div>
           </div>
         </div>

@@ -208,7 +208,7 @@ export default function KrspsScreen() {
     return (
         <section className="screen mod-screen">
             {failed && <div className="banner is-err" role="status"><Icon name="warn" size={15} />Не удалось обновить состояние шлюза. Показаны последние данные.</div>}
-            {status.repairing && <div className="notice" role="status"><p>Модули остановлены. Изменения сохраняются в паспорт без применения.</p><button className="btn" onClick={() => navigate('/configurations/link')}>К восстановлению</button></div>}
+            {status.repairing && <div className="notice" role="status"><p>Модули остановлены. Изменения сохраняются в паспорт без применения.</p><button className="btn" onClick={() => navigate('/profiles/link')}>К восстановлению</button></div>}
             <div className="mod">
                 <div className="mod-body">
                     <PanelBoundary resetKey={section}>

@@ -21,6 +21,8 @@ interface SystemContextValue {
     linker: LinkerSnapshot | null | undefined;
     // Модули устройств по действующему профилю; null/undefined — профиля нет либо бэкенд старый
     activeModules: Record<string, string[]> | null | undefined;
+    // Действующий профиль; null — профиль не выбран, undefined — неизвестно
+    activeProfile: { id: string; name: string } | null | undefined;
     // Внеочередное чтение реестра: после правки устройства ждать следующего сообщения незачем
     refreshDevices: () => Promise<void>;
 }
@@ -34,6 +36,7 @@ const SystemContext = createContext<SystemContextValue>({
     gateway: undefined,
     linker: undefined,
     activeModules: undefined,
+    activeProfile: undefined,
     refreshDevices: async () => {},
 });
 
@@ -89,9 +92,10 @@ export function SystemProvider({ children }: { children: React.ReactNode }) {
             gateway: state.gateway,
             linker: state.linker,
             activeModules: state.active_modules,
+            activeProfile: state.active_profile,
             refreshDevices,
         }),
-        [connected, lost, state.cameras, state.neural, state.gateway, state.linker, state.active_modules, devices, refreshDevices],
+        [connected, lost, state.cameras, state.neural, state.gateway, state.linker, state.active_modules, state.active_profile, devices, refreshDevices],
     );
 
     return <SystemContext.Provider value={value}>{children}</SystemContext.Provider>;

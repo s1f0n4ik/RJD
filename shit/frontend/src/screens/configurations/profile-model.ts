@@ -43,8 +43,9 @@ export const FIELD_LABELS: Record<string, string> = {
     type: 'Тип трекера',
     tz_offset_min: 'Часовой пояс, мин',
     name: 'Название',
-    series: 'Серия / модель',
-    serial: 'Заводской номер',
+    series: 'Тип машины',
+    serial: 'Номер машины',
+    imei: 'IMEI КРСПС',
     inventory: 'Инвентарный номер',
     location: 'Место эксплуатации',
     device_id: 'Устройство',
@@ -167,7 +168,7 @@ const MODULE_OF: Record<string, { label: string; to: string }> = {
     surround_output: { label: 'Система 360', to: '/surround' },
     layout: { label: 'Отображение', to: '/live' },
     integration: { label: 'АС КРСПС', to: '/krsps' },
-    binding: { label: 'Паспорт машины', to: '/configurations/passport' },
+    binding: { label: 'Паспорт машины', to: '/profiles/passport' },
 };
 
 function fieldLabel(field: string): string {

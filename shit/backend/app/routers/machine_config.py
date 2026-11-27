@@ -153,6 +153,8 @@ def _validate_passport_change(change: PassportChange, current: dict) -> None:
         elif change.key == "identity":
             if any(not isinstance(value, str) or len(value) > 256 for value in body.values()):
                 raise HTTPException(422, "Machine identity fields must be strings up to 256 characters")
+            if body.get("imei") and not re.fullmatch(r"\d{15}", body["imei"]):
+                raise HTTPException(422, "Machine IMEI must be 15 digits")
         else:
             raise HTTPException(422, "Unknown machine entity")
     elif change.kind == "camera":

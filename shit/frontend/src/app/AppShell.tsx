@@ -2,7 +2,7 @@ import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Icon, IconSprite } from './Icons';
 import { crumbsFor } from './nav';
-import { canOpen, useNav } from './role';
+import { canOpen, needsProfile, useNav } from './role';
 import { DownloadsPill } from './DownloadsPill';
 import { UpdatePill } from './UpdatePill';
 import { useSystem } from './SystemContext';
@@ -28,7 +28,7 @@ interface AppShellProps {
 export function AppShell({ username, role, onLogout }: AppShellProps) {
     const [narrow, setNarrow] = useState(false);
     const { unixMs, source } = useDeviceClock();
-    const { connected, cameras, devices, gateway } = useSystem();
+    const { connected, cameras, devices, gateway, activeProfile } = useSystem();
     const { pathname } = useLocation();
     const surround = useSurroundStatus();
 
@@ -91,6 +91,8 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
 
     // Закрытый для роли адрес — на главную; проверка одна на все экраны
     if (!canOpen(pathname, role)) return <Navigate to="/" replace />;
+    // Без профиля его разделы закрыты: адрес ведёт к выбору профиля
+    if (activeProfile === null && needsProfile(pathname)) return <Navigate to={canOpen('/profiles', role) ? '/profiles' : '/'} replace />;
 
     const railItem = (item: (typeof nav)[number]) => (
         <div key={item.to} style={{ display: 'contents' }}>

@@ -223,6 +223,7 @@ export function ProfilePassport({
     const [editing, setEditing] = useState<{ kind: string; key: string } | null>(null);
     const saved = effectiveDefinition(workspace);
     const identity = draft.machine?.identity ?? {};
+    const imei = String(identity.imei ?? '');
     const settings = draft.machine?.settings ?? {};
     const offset = Number(settings.tz_offset_min ?? 180);
     const timezoneOptions = [...new Set([offset, ...Array.from({ length: 105 }, (_, index) => index * 15 - 720)])]
@@ -322,17 +323,29 @@ export function ProfilePassport({
             <div className="lb-passport-grid">
                 <Card title="Карточка машины" icon="kit" hint={`${workspace.profile.name} / v${workspace.version.number}`}>
                     <div className="lb-machine-fields">
-                        {['name', 'series', 'serial', 'inventory', 'location'].map((key) => (
+                        {['series', 'serial'].map((key) => (
                             <label className="lb-passport-field" key={key}>
                                 <span>{FIELD_LABELS[key]}</span>
                                 <input
                                     className="inp inp--text inp--wide"
                                     maxLength={256}
-                                    value={String(identity[key] ?? (key === 'name' ? workspace.profile.name : ''))}
+                                    value={String(identity[key] ?? '')}
                                     onChange={(event) => update('machine', 'identity', { ...identity, [key]: event.target.value })}
                                 />
                             </label>
                         ))}
+                        <label className="lb-passport-field">
+                            <span>{FIELD_LABELS.imei}</span>
+                            <input
+                                className={`inp inp--text inp--wide num${imei && imei.length !== 15 ? ' is-err' : ''}`}
+                                inputMode="numeric"
+                                maxLength={15}
+                                placeholder="15 цифр"
+                                aria-invalid={Boolean(imei) && imei.length !== 15}
+                                value={imei}
+                                onChange={(event) => update('machine', 'identity', { ...identity, imei: event.target.value.replace(/\D/g, '') })}
+                            />
+                        </label>
                         <label className="lb-passport-field">
                             <span>Часовой пояс</span>
                             <Select

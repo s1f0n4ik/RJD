@@ -108,6 +108,17 @@ def _active_modules() -> Optional[Dict[str, List[str]]]:
         return None
 
 
+# Действующий профиль: id и имя; None — профиль не выбран
+def _active_profile() -> Optional[dict]:
+    from app.services.config_store import get_store
+
+    store = get_store()
+    profile_id = store.active_profile()
+    if not profile_id:
+        return None
+    return {"id": profile_id, "name": store.profile(profile_id)["name"]}
+
+
 async def _linker_summary() -> Optional[dict]:
     from app.services.devices import registry
 
@@ -163,6 +174,8 @@ class ConnectionManager:
         self._update_task: asyncio.Task | None = None
         self._slow: Dict[str, Any] = {"neural": None, "gateway": None, "linker": None, "active_modules": None}
         self._slow_at = 0.0
+        # Действующий профиль для состояния; пусто, пока не прочитан
+        self._profile: Dict[str, Any] = {}
         # Отпечаток последнего разосланного состояния: без изменений шлётся только пульс
         self._last_digest = ""
 
@@ -193,11 +206,18 @@ class ConnectionManager:
         else:
             cameras = await fetch_cameras()
 
+        # Действующий профиль читается каждый такт; при ошибке чтения остаётся прежнее значение
+        try:
+            self._profile = {"active_profile": _active_profile()}
+        except Exception as e:
+            logger.debug(f"Active profile failed: {e}")
+
         return {
             "cameras": cameras,
             "devices": registry.snapshot(),
             "routing": registry.get_routing(),
             **self._slow,
+            **self._profile,
         }
 
     async def send_initial_state(self, websocket: WebSocket):

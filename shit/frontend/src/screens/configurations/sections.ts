@@ -1,4 +1,4 @@
-// Подразделы «Конфигураций»; id — сегмент маршрута /configurations/<id>
+// Подразделы «Профилей»; id — сегмент маршрута /profiles/<id>
 export const CONFIG_SECTIONS = [
     { id: 'overview', label: 'Обзор' },
     { id: 'passport', label: 'Паспорт машины' },
