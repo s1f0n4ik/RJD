@@ -21,7 +21,7 @@ import { signalingWsUrl } from '../../services/devices';
 import { wsUrl } from '../../utils/constants';
 import { isProbeCamera } from '../../utils/probeFilter';
 import type { CPPCamera, VirtualStream } from '../../types';
-import { Wall, type WallLoad } from '../live/Wall';
+import { Wall, type WallControl, type WallLoad } from '../live/Wall';
 import { cameraToWallSource, useOfflineSince, virtualToWallSource, type WallSource } from '../live/sources';
 import { Since } from '../live/CellOverlays';
 import { emptyLayout, layoutFromSaved, PRESETS, type LayoutState } from '../live/model';
@@ -77,6 +77,9 @@ export default function TranslationScreen() {
     const [armed, setArmed] = useState<string | null>(null);
 
     const switchSeq = useRef(0);
+    // Управление стеной: перед сменой отображения она замораживает кадры и размывается
+    const wallControl = useRef<WallControl | null>(null);
+    const holding = useRef(false);
     const initialized = useRef<string | null>(null);
 
     // ─── Источники ──────────────────────────────────────────────
@@ -135,6 +138,25 @@ export default function TranslationScreen() {
         localStorage.setItem(lastLayoutKey(profileId), saved.name);
         window.history.replaceState(null, '', `/translation/${encodeURIComponent(saved.name)}`);
     }, [profileId]);
+
+    // Выбор отображения пользователем: кадры замирают под лёгким блюром, затем отображение
+    // меняется, и пока оно собирается, блюр висит. На телефоне стены нет — меняем сразу
+    const selectLayout = useCallback(async (saved: SavedLayout) => {
+        const control = wallControl.current;
+        if (!control) {
+            applyLayout(saved);
+            return;
+        }
+        if (holding.current || (!fallback && saved.name === layout.name)) return;
+
+        holding.current = true;
+        try {
+            await control.hold();
+        } finally {
+            holding.current = false;
+        }
+        applyLayout(saved);
+    }, [applyLayout, fallback, layout.name]);
 
     // Свернуть шторку и снять выбор источника заодно
     const closeDrawer = useCallback(() => {
@@ -266,7 +288,7 @@ export default function TranslationScreen() {
                             options={layouts.map(item => ({ value: item.name, label: item.name }))}
                             onChange={value => {
                                 const next = layouts.find(item => item.name === value);
-                                if (next) applyLayout(next);
+                                if (next) void selectLayout(next);
                             }}
                         />
                     </div>
@@ -359,7 +381,7 @@ export default function TranslationScreen() {
                                 key={item.name}
                                 className={`row-item${!fallback && item.name === layout.name ? ' is-sel' : ''}`}
                                 disabled={switching}
-                                onClick={() => applyLayout(item)}
+                                onClick={() => void selectLayout(item)}
                             >
                                 <span className="chip-col" style={{ background: 'var(--acc)' }} />
                                 <span className="nm">{item.name}</span>
@@ -408,6 +430,7 @@ export default function TranslationScreen() {
                         sources={sources}
                         switchKey={switchKey}
                         reloadKey={reloadKey}
+                        controlRef={wallControl}
                         signalingUrlOf={signalingUrlOf}
                         deviceTimeMs={unixMs}
                         editable
