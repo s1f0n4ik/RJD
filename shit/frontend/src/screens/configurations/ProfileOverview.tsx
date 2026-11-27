@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Icon } from '../../app/Icons';
+import type { Device } from '../../services/devices';
 import { buildGeometry, type Rect } from '../../features/birdview/components/linker/plan-geometry';
 import type { LinkerExportDetail } from '../../features/birdview/api/linker';
 import { layoutFromSaved, presetOf } from '../live/model';
@@ -22,14 +23,17 @@ import {
 } from './library-api';
 import {
     PROFILE_SECTIONS,
+    SECTION_OF,
     passportWas,
     printable,
     targetId,
     type BrokenItem,
+    type PassportDifference,
     type SectionId,
 } from './profile-model';
-import { scrollInside } from './scroll';
 import { tableCameraCount } from './api';
+import { PassportDiffList, type PassportActions } from './PassportDiffs';
+import { placeModules } from './ProfileHero';
 
 const num = (value: unknown) => String(value).replace('.', ',');
 const errorWord = (count: number) =>
@@ -51,7 +55,16 @@ interface Shared {
     errors: BrokenItem[];
     // Открыть шторку ошибок на выбранной записи
     onError: (index: number) => void;
+    diffs: PassportDifference[];
+    passport: PassportActions;
+    devices: Device[];
+    open: Set<SectionId>;
+    onToggle: (id: SectionId) => void;
 }
+
+const plural = (count: number, one: string, few: string, many: string) =>
+    count % 10 === 1 && count % 100 !== 11 ? one : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? few : many;
+const counted = (count: number, one: string, few: string, many: string) => `${count} ${plural(count, one, few, many)}`;
 
 // Индекс записи об ошибке для сущности (и ссылки на неё, если указана)
 function errorIndex(errors: BrokenItem[], kind: string, key: string, ref?: string): number {
@@ -85,47 +98,153 @@ function Val({ shared, kind, id, path, mono, children }: { shared: Shared; kind:
 
 function Newer({ shared, kind, id }: { shared: Shared; kind: string; id: string }) {
     return shared.workspace.entities[kind]?.[id]?.profile_newer ? (
-        <span className="tag is-warn" data-tip="Профиль обновлён после правки паспорта. Решение — на вкладке «Паспорт машины»">
+        <span className="tag is-warn" data-tip="Профиль обновлён после правки паспорта. Решение — в отличиях этого раздела">
             Профиль обновлён
         </span>
     ) : null;
 }
 
+// Раздел свёрнут по умолчанию: в строке — сводка, отличия от профиля и ошибки ссылок
 function Section({
     id,
     shared,
-    count,
-    hint,
+    summary,
+    mods,
     children,
 }: {
     id: SectionId;
     shared: Shared;
-    count: number;
-    hint: string;
+    summary: string;
+    // Отличий, показанных самим разделом; без числа — из списка отличий паспорта
+    mods?: number;
     children: ReactNode;
 }) {
     const meta = PROFILE_SECTIONS.find((section) => section.id === id)!;
     const own = shared.errors.map((item, index) => ({ item, index })).filter(({ item }) => item.section === id);
+    const refs = shared.diffs.filter((item) => SECTION_OF[item.kind] === id && item.kind !== 'machine' && item.kind !== 'place');
+    const changed = mods ?? refs.length;
+    const open = shared.open.has(id);
+    const toggle = () => shared.onToggle(id);
     return (
-        <section id={`lb-${id}`} className="card lb-card">
-            <div className="card-h">
-                <Icon name={meta.icon} size={18} />
-                <h3>{meta.name}</h3>
-                <span className="lb-n">{count}</span>
-                <span className="lb-hint-r">
+        <section id={`lb-${id}`} className={`pf-acc-item${open ? ' is-open' : ''}`}>
+            <div
+                className="pf-acc-h"
+                role="button"
+                tabIndex={0}
+                aria-expanded={open}
+                onClick={toggle}
+                onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        toggle();
+                    }
+                }}
+            >
+                <span className="pf-acc-chev">
+                    <Icon name="chev" size={14} />
+                </span>
+                <Icon name={meta.icon} size={17} />
+                <b>{meta.name}</b>
+                <span className="pf-acc-sum">{summary}</span>
+                <span className="pf-acc-tags">
                     {!!own.length && (
-                        <button className="lb-errchip" onClick={() => shared.onError(own[0].index)}>
+                        <button
+                            className="lb-errchip"
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                shared.onError(own[0].index);
+                            }}
+                        >
                             <Icon name="warn" size={13} />
                             <span>
                                 {own.length} {errorWord(own.length)} ссылок
                             </span>
                         </button>
                     )}
-                    {hint}
+                    {changed > 0 && <span className="pf-acc-mod">изменено {changed}</span>}
                 </span>
             </div>
-            {children}
+            <div className="pf-acc-b">
+                <div className="pf-acc-in">
+                    {refs.length > 0 && <PassportDiffList workspace={shared.workspace} refs={refs} actions={shared.passport} />}
+                    {children}
+                </div>
+            </div>
         </section>
+    );
+}
+
+// Места профиля и машины: устройство у каждого места; привязка не по профилю — с возвратом
+function Places(shared: Shared) {
+    const { definition, workspace, devices } = shared;
+    const places = entries<Place>(definition, 'place');
+    const deviceName = (id: string) => devices.find((device) => device.id === id)?.name || id;
+    const moved = places.filter(([key]) => {
+        const entry = workspace.entities.binding?.[key];
+        return !!entry && entry.state !== 'profile';
+    }).length;
+    return (
+        <Section
+            id="places"
+            shared={shared}
+            mods={moved}
+            summary={`${counted(places.length, 'место', 'места', 'мест')}: ${places
+                .map(([key, place]) => {
+                    const id = String(definition.binding?.[key]?.device_id ?? '');
+                    return `${place.name || key} → ${id ? deviceName(id) : 'не привязано'}`;
+                })
+                .join(', ')}`}
+        >
+            <div className="lb-row pf-place is-head">
+                <span>Место</span>
+                <span>Устройство</span>
+                <span />
+            </div>
+            {places.map(([key, place]) => {
+                const id = String(definition.binding?.[key]?.device_id ?? '');
+                const device = devices.find((item) => item.id === id);
+                const entry = workspace.entities.binding?.[key];
+                const changed = !!entry && entry.state !== 'profile';
+                const was = String(workspace.base.binding?.[key]?.device_id ?? '');
+                return (
+                    <div className={`lb-row pf-place${changed ? ' is-mod' : ''}`} key={key} id={targetId('binding', key)}>
+                        <span className="lb-name">
+                            <b>{place.name || key}</b>
+                            <span>место профиля: {placeModules(place.modules ?? []) || 'без модулей'}</span>
+                        </span>
+                        <span className="pf-place-to">
+                            <Icon name="chev" size={14} />
+                            {id ? (
+                                <>
+                                    <span className={`dot${device?.status === 'online' ? ' ok' : ''}`} />
+                                    <b>{device?.name || id}</b>
+                                    <span className="num">{device?.ip ?? 'нет в реестре'}</span>
+                                </>
+                            ) : (
+                                <b className="pf-muted">не привязано</b>
+                            )}
+                        </span>
+                        {changed ? (
+                            <span className="pf-mod-act">
+                                <span className="pf-mod">по профилю «{was ? deviceName(was) : 'не привязано'}»</span>
+                                <button
+                                    className="btn btn--sm btn--ghost"
+                                    disabled={!!shared.passport.lock}
+                                    data-tip="Вернуть как в профиле"
+                                    aria-label="Вернуть как в профиле"
+                                    onClick={() => shared.passport.onReset('binding', key)}
+                                >
+                                    <Icon name="undo" size={14} />
+                                </button>
+                            </span>
+                        ) : (
+                            <span />
+                        )}
+                    </div>
+                );
+            })}
+            {!places.length && <div className="lb-empty">Места не заданы в профиле</div>}
+        </Section>
     );
 }
 
@@ -175,8 +294,19 @@ function Cameras(shared: Shared) {
             return next;
         });
     const cameras = entries<CameraSource>(definition, 'camera');
+    const purposeCount = (purpose: NonNullable<CameraSource['streams'][string]['purposes']>[number]) =>
+        cameras.filter(([, source]) => Object.values(source.streams ?? {}).some((stream) => stream.purposes?.includes(purpose))).length;
+    const extra = [
+        [purposeCount('birdview'), 'на 360'],
+        [purposeCount('record'), 'с записью'],
+        [purposeCount('neural'), 'с тех. зрением'],
+    ].filter(([count]) => count) as [number, string][];
     return (
-        <Section id="cameras" shared={shared} count={cameras.length} hint="Нажмите на строку, чтобы увидеть потоки · оранжевым выделено изменённое паспортом">
+        <Section
+            id="cameras"
+            shared={shared}
+            summary={[counted(cameras.length, 'камера', 'камеры', 'камер'), ...extra.map(([count, what]) => `${count} ${what}`)].join(', ')}
+        >
             <div className="lb-row lb-cam is-head">
                 <span>Камера</span>
                 <span>Адрес</span>
@@ -246,7 +376,11 @@ function Neural(shared: Shared) {
     const slots = entries<SlotSource>(definition, 'neural_slot');
     const streams = entries<StreamSource>(definition, 'video_stream');
     return (
-        <Section id="neural" shared={shared} count={configs.length} hint="Нейросети, видеопотоки и слоты">
+        <Section
+            id="neural"
+            shared={shared}
+            summary={`${counted(configs.length, 'нейросеть', 'нейросети', 'нейросетей')}, ${counted(streams.length, 'видеопоток', 'видеопотока', 'видеопотоков')}, ${counted(slots.length, 'слот', 'слота', 'слотов')}`}
+        >
             <Sub title="Конфигурации нейросетей" hint={String(configs.length)} />
             <div className="lb-grid2">
                 {configs.map(([id, config]) => {
@@ -494,7 +628,16 @@ function Surround(shared: Shared) {
     if (!projections.length && !Object.keys(definition.calibration ?? {}).length && !Object.keys(definition.preset ?? {}).length)
         return null;
     return (
-        <Section id="surround" shared={shared} count={projections.length} hint="Схемы, калибровки и выходы">
+        <Section
+            id="surround"
+            shared={shared}
+            summary={[
+                projections.length === 1
+                    ? `Схема «${projections[0][1].name || projections[0][0]}», ${counted(Object.keys(projections[0][1].cameras ?? {}).length, 'камера', 'камеры', 'камер')}`
+                    : counted(projections.length, 'схема', 'схемы', 'схем'),
+                counted(Object.keys(definition.calibration ?? {}).length, 'калибровка', 'калибровки', 'калибровок'),
+            ].join(', ')}
+        >
             {projections.map(([id, source]) => (
                 <Projection key={id} id={id} source={source} shared={shared} />
             ))}
@@ -550,8 +693,23 @@ function Master(shared: Shared) {
         values.push(['Modbus: запись', `${flag(m.enabled)}, ${m.period_s !== undefined ? `повтор ${num(m.period_s)} с` : `срок ${num(m.ceiling_s ?? 0)} с`}`]);
     }
     const rows = tableCameraCount(rules?.table);
+    const channels = (['websocket', 'can'] as const).filter((channel) => rules?.[channel]?.enabled).map((channel) => (channel === 'can' ? 'CAN' : 'WebSocket'));
     return (
-        <Section id="master" shared={shared} count={rows} hint={integration ? `Интеграция ${integration}` : 'Интеграция не задана'}>
+        <Section
+            id="master"
+            shared={shared}
+            summary={
+                !rules
+                    ? 'Правила не сохранены'
+                    : [
+                          rules.stitch ? `объединение треков через ${num(rules.stitch.gap_s)} с` : '',
+                          channels.length ? `передача по ${channels.join(' и ')}` : 'передача выключена',
+                      ]
+                          .filter(Boolean)
+                          .join(', ')
+                          .replace(/^./, (first) => first.toUpperCase())
+            }
+        >
             <div className="lb-pad">
                 <Values values={values} />
                 {rules && (
@@ -589,7 +747,14 @@ function Gateway(shared: Shared) {
     const modules = entity<{ modules: Record<string, Record<string, unknown>> }>(shared.definition, 'integration', integration)?.modules;
     if (!modules) return null;
     return (
-        <Section id="gateway" shared={shared} count={Object.keys(modules).length} hint="Каналы связи шлюза">
+        <Section
+            id="gateway"
+            shared={shared}
+            summary={(() => {
+                const on = Object.entries(modules).filter(([, source]) => source.enabled !== false).map(([id]) => MODULE_NAMES[id] || id);
+                return on.length ? `${on.join(' и ')} ${on.length === 1 ? 'включён' : 'включены'}` : 'Каналы выключены';
+            })()}
+        >
             <div className="lb-mods">
                 {Object.entries(modules).map(([id, source]) => (
                     <div className="lb-mini" key={id}>
@@ -624,7 +789,11 @@ function Display({ shared, timeSource }: { shared: Shared; timeSource?: string }
             }
     const layouts = entries<ProfileLayout>(definition, 'layout');
     return (
-        <Section id="display" shared={shared} count={layouts.length} hint="Раскладки рабочего места">
+        <Section
+            id="display"
+            shared={shared}
+            summary={`${counted(layouts.length, 'отображение', 'отображения', 'отображений')}, ${timeSource ? timeSource.replace(/^./, (first) => first.toLowerCase()) : 'время определяется при запуске'}`}
+        >
             <div className="lb-layouts">
                 {layouts.map(([id, saved]) => {
                     const layout = layoutFromSaved(saved);
@@ -693,107 +862,17 @@ function Display({ shared, timeSource }: { shared: Shared; timeSource?: string }
     );
 }
 
-// Оглавление слева: пункт отмечается по прокрутке области экрана и сам не перерисовывает ленту
-function SectionIndex({ counts, errors, hidden }: { counts: Record<SectionId, number>; errors: BrokenItem[]; hidden: SectionId[] }) {
-    const [spy, setSpy] = useState<SectionId>(PROFILE_SECTIONS[0].id);
-    const root = useRef<HTMLElement>(null);
-    // Раздел, выбранный щелчком: подсветка стоит на нём, пока идёт прокрутка и пока пользователь сам не прокрутит
-    const pinned = useRef(false);
-    useEffect(() => {
-        const scroller = root.current?.closest<HTMLElement>('.lb-view');
-        if (!scroller) return;
-        const unpin = () => {
-            pinned.current = false;
-        };
-        const update = () => {
-            if (pinned.current) return;
-            const line = scroller.getBoundingClientRect().top + 90;
-            let current = PROFILE_SECTIONS[0].id;
-            for (const section of PROFILE_SECTIONS) {
-                const element = document.getElementById(`lb-${section.id}`);
-                if (element && element.getBoundingClientRect().top <= line) current = section.id;
-            }
-            setSpy(current);
-        };
-        update();
-        scroller.addEventListener('scroll', update, { passive: true });
-        for (const name of ['wheel', 'touchstart', 'keydown', 'lb-jump']) scroller.addEventListener(name, unpin, { passive: true });
-        return () => {
-            scroller.removeEventListener('scroll', update);
-            for (const name of ['wheel', 'touchstart', 'keydown', 'lb-jump']) scroller.removeEventListener(name, unpin);
-        };
-    }, []);
-    return (
-        <nav ref={root} className="lb-index" aria-label="Состав профиля">
-            <h4>Состав профиля</h4>
-            {PROFILE_SECTIONS.filter((section) => !hidden.includes(section.id)).map((section) => {
-                const bad = errors.filter((item) => item.section === section.id).length;
-                return (
-                    <button
-                        key={section.id}
-                        className={`mod-item${spy === section.id ? ' is-on' : ''}`}
-                        onClick={() => {
-                            const element = document.getElementById(`lb-${section.id}`);
-                            if (element) scrollInside(element, 'start');
-                            pinned.current = true;
-                            setSpy(section.id);
-                        }}
-                    >
-                        <Icon name={section.icon} />
-                        <span className="nm">{section.name}</span>
-                        {bad ? <span className="lb-bad">{bad}</span> : <span className="sub">{counts[section.id]}</span>}
-                    </button>
-                );
-            })}
-        </nav>
-    );
-}
-
-export interface Vital {
-    key: string;
-    label: string;
-    value: ReactNode;
-    sub: string;
-    tone: '' | 'ok' | 'warn' | 'err';
-    text?: boolean;
-    // Меняется вместе со смыслом значения: ячейка играет короткую анимацию смены
-    stamp?: string;
-    onClick?: () => void;
-}
-
-export function Vitals({ items }: { items: Vital[] }) {
-    return (
-        <div className="lb-vitals">
-            {items.map((item) => {
-                const body = (
-                    <>
-                        <span className="k">{item.label}</span>
-                        <span className={`v${item.text ? ' is-text' : ''}`} key={item.stamp ?? String(item.value)}>
-                            {item.value}
-                        </span>
-                        <span className="s">{item.sub}</span>
-                    </>
-                );
-                return item.onClick ? (
-                    <button key={item.key} className={`lb-vital is-click${item.tone ? ` is-${item.tone}` : ''}`} onClick={item.onClick}>
-                        {body}
-                    </button>
-                ) : (
-                    <div key={item.key} className={`lb-vital${item.tone ? ` is-${item.tone}` : ''}`}>
-                        {body}
-                    </div>
-                );
-            })}
-        </div>
-    );
-}
-
 export function ProfileOverview({
     workspace,
     definition,
     timeSource,
     errors,
-    vitals,
+    diffs,
+    passport,
+    devices,
+    open,
+    onToggle,
+    hero,
     notices,
     onError,
 }: {
@@ -801,30 +880,23 @@ export function ProfileOverview({
     definition: Definition;
     timeSource?: string;
     errors: BrokenItem[];
-    vitals: Vital[];
+    diffs: PassportDifference[];
+    passport: PassportActions;
+    devices: Device[];
+    open: Set<SectionId>;
+    onToggle: (id: SectionId) => void;
+    hero: ReactNode;
     notices: ReactNode;
     onError: (index: number) => void;
 }) {
-    const shared: Shared = { workspace, definition, errors, onError };
-    const counts: Record<SectionId, number> = {
-        cameras: Object.keys(definition.camera ?? {}).length,
-        neural: Object.keys(definition.neural_config ?? {}).length,
-        surround: Object.keys(definition.projection ?? {}).length,
-        master: 0,
-        gateway: 0,
-        display: Object.keys(definition.layout ?? {}).length,
-    };
-    const integration = String(definition.machine?.settings?.active_integration ?? '');
-    counts.gateway = Object.keys(entity<{ modules: object }>(definition, 'integration', integration)?.modules ?? {}).length;
-    counts.master = tableCameraCount(profileRules(workspace, definition).settings?.table);
+    const shared: Shared = { workspace, definition, errors, onError, diffs, passport, devices, open, onToggle };
     const hasSurround = !!Object.keys(definition.projection ?? {}).length || !!Object.keys(definition.calibration ?? {}).length || !!Object.keys(definition.preset ?? {}).length;
-    const hidden: SectionId[] = [...(hasSurround ? [] : ['surround' as const]), ...(integration && entity(definition, 'integration', integration) ? [] : ['gateway' as const])];
     return (
-        <div className="lb-split">
-            <SectionIndex counts={counts} errors={errors} hidden={hidden} />
-            <div className="lb-col">
-                {notices}
-                <Vitals items={vitals} />
+        <div className="pf-ov">
+            {notices}
+            {hero}
+            <div className="pf-acc">
+                <Places {...shared} />
                 <Cameras {...shared} />
                 <Neural {...shared} />
                 {hasSurround && <Surround {...shared} />}

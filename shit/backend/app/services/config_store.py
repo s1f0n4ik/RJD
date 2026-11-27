@@ -174,9 +174,15 @@ class ConfigStore:
                     "SELECT COUNT(*) FROM passport WHERE profile_id=? AND kind NOT IN (%s)"
                     % ",".join("?" * len(PASSPORT_ONLY)), (p["id"], *PASSPORT_ONLY),
                 ).fetchone()[0]
+                # Интеграция выбранной версии: по ней интерфейс узнаёт тип машины
+                settings = self._db.execute(
+                    "SELECT body FROM entities WHERE version_id=? AND kind='machine' AND key='settings'", (p["version_id"],)
+                ).fetchone()
+                integration = (json.loads(settings["body"]) or {}).get("active_integration") or "" if settings else ""
                 out.append({
                     "id": p["id"], "name": p["name"], "version_id": p["version_id"],
                     "active": p["id"] == active, "versions": versions, "overrides": overrides,
+                    "integration": integration,
                 })
         return out
 

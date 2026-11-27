@@ -11,7 +11,7 @@ import {
     type Workspace,
 } from './library-api';
 import { KIND_LABELS, paramLabel, passportDifferences, printable } from './profile-model';
-import { versionNumber } from './ProfileBar';
+import { versionNumber } from './library-api';
 
 const PROFILE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : 'Ошибка запроса');

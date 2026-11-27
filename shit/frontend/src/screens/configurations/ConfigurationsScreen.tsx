@@ -7,12 +7,14 @@ import { useRole } from '../../app/role';
 import { useSystem } from '../../app/SystemContext';
 import { useDeviceClock, refreshDeviceClock } from '../../app/useDeviceClock';
 import { useNavigationGuard } from '../../app/use-navigation-guard';
+import { reducedMotion } from '../../app/motion';
 import { sameJson } from '../../utils/same-json';
 import { configurationsApi, dictionariesOf, isIskraTable, isKztTable } from './api';
 import { DictionariesPanel, IskraTablePanel, KztTablePanel, RsmTablePanel, settingsError, tableUsage } from './TablePanels';
-import { ProfileOverview, type Vital } from './ProfileOverview';
-import { ProfilePassport } from './ProfilePassport';
-import { ProfileBar } from './ProfileBar';
+import { ProfileOverview } from './ProfileOverview';
+import { ProfileHero, type HeroModule, type HeroPlace } from './ProfileHero';
+import type { PassportActions } from './PassportDiffs';
+import { machineKind } from './machine-kind';
 import { ErrorsDrawer } from './ErrorsDrawer';
 import { RuntimeDrawer } from './RuntimeDrawer';
 import { runtimeHealth } from './runtime-health';
@@ -27,27 +29,32 @@ import {
     UpdatePassportDialog,
     VersionsDialog,
 } from './ProfileDialogs';
-import { describeBroken, entityName, passportDifferences } from './profile-model';
+import { describeBroken, entityName, passportDifferences, type SectionId } from './profile-model';
 import { scrollInside } from './scroll';
 import {
     effectiveDefinition,
     entries,
+    entity,
     libraryApi,
     LibraryRequestError,
     modelCatalog,
     passportChanges,
     profileRules,
-    timezoneLabel,
     type CameraSource,
+    type Change,
     type ConfigStatus,
     type Definition,
+    type Place,
     type Profile,
+    type ProfileLayout,
     type Source,
     type Workspace,
 } from './library-api';
+import { layoutFromSaved, presetOf } from '../live/model';
 import { CONFIG_SECTIONS, isConfigSection } from './sections';
 import './configurations.css';
 import './library.css';
+import './profiles.css';
 
 const keepsDraft = (path: string) => /^(?:\/app)?\/profiles(?:\/|$)/.test(path);
 const PHASES = {
@@ -113,6 +120,10 @@ export default function ConfigurationsScreen() {
     const [runtimeDrawer, setRuntimeDrawer] = useState(false);
     const [errorIndex, setErrorIndex] = useState(-1);
     const [jump, setJump] = useState<number | null>(null);
+    // Раскрытые разделы обзора
+    const [open, setOpen] = useState<Set<SectionId>>(new Set());
+    // Профиль, который загружают или удаляют из меню смены профиля
+    const [target, setTarget] = useState('');
     const [mappingMode, setMappingMode] = useState(section === 'dict' ? 'dictionaries' : 'mapping');
     const [reload, setReload] = useState(0);
     const alive = useRef(true);
@@ -163,11 +174,8 @@ export default function ConfigurationsScreen() {
                 setStatus((previous) => (sameJson(previous, state) ? previous : state));
                 setOffline(false);
                 setReady(true);
-                setSelected((previous) =>
-                    dirtyRef.current || list.profiles.some((profile) => profile.id === previous)
-                        ? previous
-                        : list.active || list.profiles[0]?.id || '',
-                );
+                // Экран показывает загруженный профиль; несохранённый черновик держит прежний
+                setSelected((previous) => (dirtyRef.current && previous ? previous : list.active || ''));
             } catch {
                 if (!stopped) {
                     setOffline(true);
@@ -287,16 +295,6 @@ export default function ConfigurationsScreen() {
             return next;
         });
     };
-    const reset = (kind: string, key: string) => {
-        if (!workspace) return;
-        setDraft((previous) => {
-            const items = { ...previous[kind] };
-            if (workspace.base[kind]?.[key]) items[key] = structuredClone(workspace.base[kind][key]);
-            else delete items[key];
-            return { ...previous, [kind]: items };
-        });
-        setResets((previous) => new Set(previous).add(`${kind}/${key}`));
-    };
     const discard = () => {
         request.current++;
         if (workspace) setDraft(structuredClone(effectiveDefinition(workspace)));
@@ -334,22 +332,35 @@ export default function ConfigurationsScreen() {
             if (alive.current) setBusy(false);
         }
     };
-    // Действие над паспортом в одну запись: «Оставить своё» после выхода новой версии профиля
-    const keep = async (kind: string, key: string) => {
-        if (!workspace || locked || dirty) return;
+    // Правка паспорта сразу записывается: карточка, привязки, возврат к профилю, «Оставить своё»
+    const commit = async (list: Change[], done: string, detail = ''): Promise<boolean> => {
+        if (!workspace || locked || dirty || !list.length) return false;
+        const context = workspace.context,
+            id = workspace.profile.id;
         setBusy(true);
         request.current++;
         try {
-            const result = await libraryApi.save(workspace, [{ kind, key, keep: true }]);
-            if (alive.current) {
-                applySnapshot(result.snapshot);
-                toast('Значение паспорта оставлено', 'Новая версия профиля принята для этой записи', 'ok');
-            }
+            const result = await libraryApi.save(workspace, list);
+            if (!alive.current || context !== currentContext.current || id !== selectedRef.current) return false;
+            applySnapshot(result.snapshot);
+            toast(
+                result.application_error ? `${done}; применение не завершено` : done,
+                result.application_error || detail,
+                result.application_error ? 'err' : 'ok',
+            );
+            return true;
         } catch (failure) {
-            if (alive.current) toast('Не удалось оставить значение', failureText(failure), 'err');
+            if (alive.current) toast('Не удалось сохранить паспорт', failureText(failure), 'err');
+            return false;
         } finally {
             if (alive.current) setBusy(false);
         }
+    };
+    const passport: PassportActions = {
+        lock: lockReason || (dirty ? 'Сначала дождитесь сохранения словарей' : ''),
+        onSave: (kind, key, body) => void commit([{ kind, key, body }], 'Паспорт сохранён'),
+        onReset: (kind, key) => void commit([{ kind, key, reset: true }], 'Возвращено как в профиле'),
+        onKeep: (kind, key) => void commit([{ kind, key, keep: true }], 'Значение паспорта оставлено', 'Новая версия профиля принята для этой записи'),
     };
     const resetAll = async () => {
         if (!workspace) return;
@@ -380,14 +391,15 @@ export default function ConfigurationsScreen() {
         setReload((value) => value + 1);
         toast('Паспорт по умолчанию заменён', `Профиль «${workspace.profile.name}»: версия v${result.version.number}, отличий свёрнуто: ${result.folded}`, 'ok');
     };
-    const activate = async () => {
+    const activate = async (id: string) => {
         setDialog(null);
         setBusy(true);
         request.current++;
         try {
-            const result = await libraryApi.activate(selected);
+            const result = await libraryApi.activate(id);
             if (alive.current) {
                 setStatus((previous) => (previous ? { ...previous, transition: result.transition } : previous));
+                setSelected(id);
                 setReload((value) => value + 1);
             }
         } catch (failure) {
@@ -397,14 +409,13 @@ export default function ConfigurationsScreen() {
         }
     };
     const removeProfile = async () => {
-        const id = selected;
-        await libraryApi.removeProfile(id);
+        const removed = profiles.find((item) => item.id === target);
+        if (!removed) return;
+        await libraryApi.removeProfile(removed.id);
         if (!alive.current) return;
         setDialog(null);
-        setSelected(active && active !== id ? active : '');
-        setWorkspace(null);
         setReload((value) => value + 1);
-        toast('Профиль удалён', profile ? `«${profile.name}», версий: ${profile.versions.length}` : '', 'ok');
+        toast('Профиль удалён', `«${removed.name}», версий: ${removed.versions.length}`, 'ok');
     };
     const selectVersion = async (versionId: number) => {
         const result = await libraryApi.selectVersion(selected, versionId);
@@ -439,6 +450,7 @@ export default function ConfigurationsScreen() {
         setErrorIndex(index);
         setDrawer(false);
         setJump(index);
+        if (broken[index]) setOpen((previous) => new Set(previous).add(broken[index].section));
         if (section !== 'overview') navigate('/profiles/overview');
     };
     useEffect(() => {
@@ -448,7 +460,8 @@ export default function ConfigurationsScreen() {
             setJump(null);
             return;
         }
-        const frame = requestAnimationFrame(() => {
+        // Раздел раскрывается анимацией высоты: прокрутка — когда он раскрылся
+        const timer = window.setTimeout(() => {
             setJump(null);
             const element = document.getElementById(item.target) ?? document.getElementById(`lb-${item.section}`);
             if (!element) return;
@@ -456,8 +469,8 @@ export default function ConfigurationsScreen() {
             element.classList.remove('flash');
             void element.offsetWidth;
             element.classList.add('flash');
-        });
-        return () => cancelAnimationFrame(frame);
+        }, reducedMotion() ? 0 : 340);
+        return () => window.clearTimeout(timer);
     }, [jump, section, workspace, broken]);
 
     if (!isConfigSection(section))
@@ -514,65 +527,48 @@ export default function ConfigurationsScreen() {
         isActive && clockSource
             ? { can: 'Шина CAN', modbus: 'АС КРСПС / Modbus', ntp: 'Часы шлюза / NTP', server: 'Часы сервера' }[clockSource]
             : undefined;
-    const vitals: Vital[] = [
-        {
-            key: 'apply',
-            label: 'Применение',
-            value: (
-                <>
-                    {health[0] === 'ok' && <i className="dot ok" />}
-                    {health[1]}
-                </>
-            ),
-            sub: health[2],
-            tone: (health[0] === 'info' ? '' : health[0]) as Vital['tone'],
-            text: true,
-            stamp: health[1],
-            onClick: isActive && runtime?.devices.length ? () => setRuntimeDrawer(true) : undefined,
-        },
-        {
-            key: 'broken',
-            label: 'Ошибки ссылок',
-            value: broken.length,
-            sub: broken.length ? 'Открыть список' : 'Все ссылки целы',
-            tone: broken.length ? 'err' : 'ok',
-            onClick: broken.length ? () => setDrawer(true) : undefined,
-        },
-        {
-            key: 'passport',
-            label: 'Изменения паспорта',
-            value: differences.length,
-            sub: differences.length ? 'Отличия от профиля' : 'Совпадает с профилем',
-            tone: '',
-            onClick: () => navigate('/profiles/passport'),
-        },
-        ...(conflicts
-            ? [
-                  {
-                      key: 'conflicts',
-                      label: 'Конфликты с новой версией',
-                      value: conflicts,
-                      sub: 'Профиль изменил переопределённое',
-                      tone: 'warn' as const,
-                      onClick: () => navigate('/profiles/passport'),
-                  },
-              ]
-            : []),
-        {
-            key: 'devices',
-            label: 'Устройства',
-            value: offline || !ownBindings.length ? '–' : `${onlineBindings.length} / ${ownBindings.length}`,
-            sub: offline ? 'Нет данных' : ownBindings.length ? 'в сети' : 'Привязок нет',
-            tone: '',
-        },
-        {
-            key: 'time',
-            label: 'Время',
-            value: timezoneLabel(Number(effective.machine?.settings?.tz_offset_min ?? 180)),
-            sub: clockLabel || 'Определяется при запуске',
-            tone: '',
-        },
+    const integrationId = String(effective.machine?.settings?.active_integration ?? '');
+    const kind = machineKind(integrationId || activeProfile?.integration);
+    const placeList = entries<Place>(effective, 'place');
+    const placeKinds = new Set(placeList.flatMap(([, place]) => place.modules ?? []));
+    const purposes = new Set(
+        entries<CameraSource>(effective, 'camera').flatMap(([, camera]) => Object.values(camera.streams ?? {}).flatMap((stream) => stream.purposes ?? [])),
+    );
+    const gatewayModules = entity<{ modules: Record<string, Source> }>(effective, 'integration', integrationId)?.modules ?? {};
+    const modules: HeroModule[] = [
+        { icon: 'eye', name: 'Техническое зрение', on: placeKinds.has('neural') },
+        { icon: '360', name: 'Система 360', on: placeKinds.has('birdview') },
+        { icon: 'arch', name: 'Запись', on: purposes.has('record') },
+        { icon: 'layers', name: 'Мастер обнаружений', on: !!rules.settings },
+        { icon: 'gate', name: 'АС КРСПС', on: !!integrationId && !!entity(effective, 'integration', integrationId) },
+        { icon: 'bus', name: 'Modbus', on: !!gatewayModules.modbus && gatewayModules.modbus.enabled !== false },
     ];
+    const heroPlaces: HeroPlace[] = placeList.map(([key, place]) => ({
+        key,
+        name: place.name,
+        modules: place.modules ?? [],
+        device: String(effective.binding?.[key]?.device_id ?? ''),
+    }));
+    const layoutList = entries<ProfileLayout>(effective, 'layout');
+    const firstGrid = layoutList[0] ? layoutFromSaved(layoutList[0][1]).grid : null;
+    const runningCameras =
+        isActive && runtime?.devices.length
+            ? new Set(runtime.devices.flatMap((device) => device.items).filter((item) => item.kind === 'camera' && item.state === 'running').map((item) => item.id)).size
+            : null;
+    // Привязки не по профилю: отличие машины, которое показывает раздел мест
+    const movedBindings = Object.values(workspace?.entities.binding ?? {}).filter((entry) => entry.state !== 'profile').length;
+    const saveCard = (identity: Source, settings: Source) => {
+        const list = [
+            { kind: 'machine', key: 'identity', body: identity },
+            { kind: 'machine', key: 'settings', body: settings },
+        ].filter((change) => !sameJson(change.body, effective.machine?.[change.key] ?? {}));
+        return list.length ? commit(list, 'Карточка машины сохранена') : Promise.resolve(true);
+    };
+    const savePlaces = (bindings: Record<string, string>) =>
+        commit(
+            Object.entries(bindings).map(([key, device_id]) => ({ kind: 'binding', key, body: { ...(effective.binding?.[key] ?? {}), device_id } })),
+            'Привязки устройств сохранены',
+        );
 
     const stepIndex = transition ? Math.max(0, STEPS.indexOf(transition.phase as (typeof STEPS)[number])) : 0;
     const notices: ReactNode[] = [];
@@ -669,6 +665,59 @@ export default function ConfigurationsScreen() {
         );
     const noticeBlock = notices.length ? <div className="lb-notices">{notices}</div> : null;
     const showFooter = !!workspace && (section !== 'overview' || dirty);
+    const healthTone = (health[0] === 'info' ? '' : health[0]) as '' | 'ok' | 'warn' | 'err';
+    const targetProfile = profiles.find((item) => item.id === target);
+    const heroOf = (empty: boolean) => (
+        <ProfileHero
+            empty={empty}
+            kind={kind}
+            profile={empty ? undefined : profile}
+            profiles={profiles}
+            admin={admin}
+            lock={passport.lock}
+            menuLock={lockReason}
+            tone={empty ? '' : healthTone}
+            status={health[1]}
+            detail={healthTone === 'ok' ? '' : health[2]}
+            broken={empty ? 0 : broken.length}
+            onBroken={() => setDrawer(true)}
+            onRuntime={isActive && runtime?.devices.length ? () => setRuntimeDrawer(true) : undefined}
+            metrics={{
+                online: onlineBindings.length,
+                devices: ownBindings.length,
+                running: runningCameras,
+                cameras: Object.keys(effective.camera ?? {}).length,
+                layouts: layoutList.length,
+                grid: firstGrid ? presetOf(firstGrid) || `${firstGrid.cols} × ${firstGrid.rows}` : '',
+            }}
+            modules={modules}
+            identity={effective.machine?.identity ?? {}}
+            settings={effective.machine?.settings ?? {}}
+            places={heroPlaces}
+            devices={devices}
+            timeSource={clockLabel}
+            differences={differences.length + movedBindings}
+            conflicts={conflicts}
+            onSaveCard={saveCard}
+            onSavePlaces={savePlaces}
+            actions={{
+                onPick: (id) => {
+                    setTarget(id);
+                    setDialog('load');
+                },
+                onDelete: (id) => {
+                    setTarget(id);
+                    setDialog('delete');
+                },
+                onImport: () => setDialog('import'),
+                onExport: () => setDialog('export'),
+                onVersions: () => setDialog('versions'),
+                onUpdate: () => setDialog('update'),
+                onResetAll: () => setDialog('reset'),
+                onFold: () => setDialog('fold'),
+            }}
+        />
+    );
 
     return (
         <section className="screen mod-screen cf-screen lb-screen">
@@ -685,25 +734,6 @@ export default function ConfigurationsScreen() {
                     ))}
                 </div>
             </nav>
-            {profile && (
-                <ProfileBar
-                    profiles={profiles}
-                    selected={selected}
-                    lock={lockReason}
-                    menuLocked={offline || (transitioning && !repairing)}
-                    switching={busy || transitioning}
-                    dirty={dirty}
-                    differences={workspace?.profile.id === selected ? differences.length : 0}
-                    onFold={() => setDialog('fold')}
-                    onPick={(id) => guard(() => setSelected(id))}
-                    onImport={() => setDialog('import')}
-                    onLoad={() => guard(() => setDialog('load'))}
-                    onUpdate={() => setDialog('update')}
-                    onExport={() => setDialog('export')}
-                    onVersions={() => setDialog('versions')}
-                    onDelete={() => setDialog('delete')}
-                />
-            )}
             <div className="lb-view">
                 {!ready ? (
                     <div className="mod-loading" role="status">
@@ -723,6 +753,27 @@ export default function ConfigurationsScreen() {
                         <button className="btn btn--acc" disabled={!admin} onClick={() => setDialog('import')}>
                             <Icon name="down" size={16} />
                             Импорт
+                        </button>
+                    </div>
+                ) : !active && section === 'overview' ? (
+                    <div className="pf-ov">
+                        {noticeBlock}
+                        {heroOf(true)}
+                        <div className="pf-empty">
+                            <Icon name="kit" size={22} />
+                            <div>
+                                <b>Состав профиля появится после выбора</b>
+                                <span>Камеры, тех. зрение, 360, правила машины и отображения приходят из профиля. До выбора эти разделы скрыты в меню.</span>
+                            </div>
+                        </div>
+                    </div>
+                ) : !active ? (
+                    <div className="lb-empty lb-empty-stage">
+                        <Icon name="kit" size={40} />
+                        <h2>Профиль не выбран</h2>
+                        <p>Словари и соответствия относятся к профилю машины. Выберите профиль на странице «Обзор».</p>
+                        <button className="btn btn--acc" onClick={() => navigate('/profiles/overview')}>
+                            Перейти к обзору
                         </button>
                     </div>
                 ) : loadError && !workspace ? (
@@ -749,7 +800,19 @@ export default function ConfigurationsScreen() {
                         definition={effective}
                         timeSource={clockLabel}
                         errors={broken}
-                        vitals={vitals}
+                        diffs={differences}
+                        passport={passport}
+                        devices={devices}
+                        open={open}
+                        onToggle={(id) =>
+                            setOpen((previous) => {
+                                const next = new Set(previous);
+                                if (next.has(id)) next.delete(id);
+                                else next.add(id);
+                                return next;
+                            })
+                        }
+                        hero={heroOf(false)}
                         notices={noticeBlock}
                         onError={(index) => {
                             setErrorIndex(index);
@@ -760,19 +823,7 @@ export default function ConfigurationsScreen() {
                     <>
                         {noticeBlock}
                         <fieldset className="lb-editable" disabled={locked}>
-                            {section === 'passport' ? (
-                                <ProfilePassport
-                                    workspace={workspace}
-                                    draft={draft}
-                                    devices={devices}
-                                    locked={locked}
-                                    dirty={dirty}
-                                    update={update}
-                                    reset={reset}
-                                    onKeep={(kind, key) => void keep(kind, key)}
-                                    onResetAll={() => setDialog('reset')}
-                                />
-                            ) : (
+                            {(
                                 <>
                                     <div className="lb-editor-toolbar">
                                         <Seg>
@@ -933,17 +984,17 @@ export default function ConfigurationsScreen() {
                 />
             )}
             {dialog === 'export' && profile && <ExportDialog profile={profile} onClose={() => setDialog(null)} />}
-            {dialog === 'load' && profile && (
+            {dialog === 'load' && targetProfile && (
                 <LoadDialog
                     current={activeProfile}
-                    target={profile}
+                    target={targetProfile}
                     disabled={locked || dirty}
                     onClose={() => setDialog(null)}
-                    onConfirm={() => void activate()}
+                    onConfirm={() => void activate(targetProfile.id)}
                 />
             )}
-            {dialog === 'delete' && profile && (
-                <DeleteDialog profile={profile} onClose={() => setDialog(null)} onConfirm={removeProfile} />
+            {dialog === 'delete' && targetProfile && (
+                <DeleteDialog profile={targetProfile} onClose={() => setDialog(null)} onConfirm={removeProfile} />
             )}
             {dialog === 'versions' && profile && (
                 <VersionsDialog

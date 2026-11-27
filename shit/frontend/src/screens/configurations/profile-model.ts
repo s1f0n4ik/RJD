@@ -2,9 +2,10 @@ import type { IconName } from '../../app/Icons';
 import { sameJson } from '../../utils/same-json';
 import { effectiveDefinition, type CameraSource, type Definition, type NeuralSource, type Source, type Workspace } from './library-api';
 
-export type SectionId = 'cameras' | 'neural' | 'surround' | 'master' | 'gateway' | 'display';
+export type SectionId = 'places' | 'cameras' | 'neural' | 'surround' | 'master' | 'gateway' | 'display';
 
 export const PROFILE_SECTIONS: { id: SectionId; name: string; icon: IconName }[] = [
+    { id: 'places', name: 'Места и устройства', icon: 'dev' },
     { id: 'cameras', name: 'Камеры', icon: 'cam' },
     { id: 'neural', name: 'Техническое зрение', icon: 'eye' },
     { id: 'surround', name: 'Система 360', icon: '360' },
@@ -140,7 +141,10 @@ export interface BrokenItem {
     module?: { label: string; to: string };
 }
 
-const SECTION_OF: Record<string, SectionId> = {
+// Раздел обзора, где показывается сущность и её отличия от профиля
+export const SECTION_OF: Record<string, SectionId> = {
+    place: 'places',
+    binding: 'places',
     camera: 'cameras',
     video_stream: 'neural',
     neural_slot: 'neural',
@@ -168,7 +172,7 @@ const MODULE_OF: Record<string, { label: string; to: string }> = {
     surround_output: { label: 'Система 360', to: '/surround' },
     layout: { label: 'Отображение', to: '/live' },
     integration: { label: 'АС КРСПС', to: '/krsps' },
-    binding: { label: 'Паспорт машины', to: '/profiles/passport' },
+    binding: { label: 'Места и устройства', to: '/profiles/overview' },
 };
 
 function fieldLabel(field: string): string {

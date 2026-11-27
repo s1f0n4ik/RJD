@@ -22,7 +22,19 @@ export interface Profile {
     version_id: number;
     versions: ProfileVersion[];
     overrides: number;
+    // Интеграция выбранной версии; пусто — старый бэкенд или профиль без правил
+    integration?: string;
 }
+
+export const versionNumber = (profile: Profile) =>
+    profile.versions.find((version) => version.id === profile.version_id)?.number ?? '?';
+
+export const savedAt = (profile: Profile) => {
+    const created = profile.versions.find((version) => version.id === profile.version_id)?.created;
+    return created
+        ? new Date(created * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+        : '';
+};
 export interface Entry {
     body: Source;
     state: string;
