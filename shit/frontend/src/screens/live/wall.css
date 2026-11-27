@@ -133,19 +133,28 @@
     .cell.is-free { animation: none; }
 }
 
-/* Смена отображения: поверх стены, по центру полоска .boot-bar сплэша (стили в index.html),
-   нажатий стена не принимает, пока плееры не подняты; z-index выше жестового слоя 360 (10),
-   ниже шторки трансляции (30). Фон сплошной: слабая плата (Mali) не рисует видео под
-   непрозрачным слоем, и смена не тормозит от десятков кадров, которых всё равно не видно */
+/* Смена отображения: лёгкая вуаль поверх стены. Экран просит её до смены (Wall.hold), видео под ней
+   стоят на последнем кадре, пока отображение собирается; сетка собрана — вуаль уходит, пока ячейки
+   перестраиваются. Над неподвижной картинкой блюр считается один раз, а не на каждом кадре видео:
+   так на Mali он не мигает. Нажатий стена не принимает; z-index выше жестового слоя 360 (10),
+   ниже шторки трансляции (30). Длительности — VEIL_IN_MS и VEIL_OUT_MS в Wall.tsx */
 .wall-switching {
     position: absolute;
     inset: 0;
     z-index: 20;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg);
-    animation: overlay-in var(--t-fast) var(--ease-out);
+    background: rgba(17, 20, 26, .2);
+    -webkit-backdrop-filter: blur(6px) saturate(1.1);
+    backdrop-filter: blur(6px) saturate(1.1);
+    animation: overlay-in 160ms var(--ease-out);
+}
+
+.wall-switching.is-out {
+    opacity: 0;
+    animation: wall-veil-out 320ms var(--ease-out);
+}
+
+@keyframes wall-veil-out {
+    from { opacity: 1; }
 }
 
 /* Раскрытие ячейки внутри страницы: соседи не разбираются, только скрыты. Они растворяются,
@@ -269,64 +278,6 @@
 
 .cellv-btn.is-on { color: var(--acc); border-color: rgba(var(--acc-rgb), .5); }
 
-/* Состояние «кадра нет»: тем же приёмом, что предпросмотр камеры */
-.cell-state {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 9px;
-    padding: 12px;
-    text-align: center;
-    color: var(--fg-3);
-    font-size: 12px;
-}
-
-.cell-state-why { color: var(--fg-2); font-size: 11.5px; max-width: 90%; }
-
-/* Номер кода — для разговора с поддержкой, глаз он не должен ловить первым */
-.cell-code {
-    font-family: var(--mono);
-    font-style: normal;
-    font-size: 11px;
-    color: var(--fg-3);
-    margin-left: 6px;
-}
-
-/* Плашка поверх живого кадра: гаснет сама, закрывается крестиком */
-.cellv-note {
-    position: absolute;
-    left: 9px; right: 9px; bottom: 9px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    border-radius: var(--r);
-    background: rgba(17, 20, 26, .92);
-    border: 1px solid var(--line-hi);
-    color: var(--fg);
-    font-size: 12px;
-}
-
-.cellv-note.is-err { border-color: var(--err); }
-
-.cellv-note-x {
-    margin-left: auto;
-    flex: 0 0 auto;
-    display: grid;
-    place-items: center;
-    width: 20px; height: 20px;
-    border-radius: 5px;
-    color: var(--fg-3);
-    cursor: pointer;
-    transition: var(--tr-ui);
-}
-
-.cellv-note-x:hover { color: var(--fg); background: rgba(255, 255, 255, .06); }
-
-
 /* На панели 1920×1080 кнопки кадра мелкие; на 1280×720 остаются как есть.
    Наложения — имя, время, кадры и битрейт — сюда не входят: их размер один
    на всех разрешениях, крупные цифры съедают кадр */
@@ -338,8 +289,6 @@
     .cell-btn, .cellv-btn { width: 38px; height: 38px; border-radius: 8px; }
     .cell-btn .ico, .cellv-btn .ico { width: 20px; height: 20px; }
 
-    .cell-code { font-size: 15px; }
-    .cellv-note { font-size: 16px; padding: 10px 14px; }
 }
 
 /* Токенные варианты фонов и рамок. color-mix() с var() браузер без поддержки (Chromium 110 на плате)
@@ -364,5 +313,4 @@
     .cell.is-free .cell-pick span { color: color-mix(in srgb,var(--ok) 95%,transparent); }
     .cell-bar { background: linear-gradient(180deg, color-mix(in srgb,var(--bg) 88%,transparent), transparent); }
     .cell-btn, .cellv-btn { background: color-mix(in srgb,var(--bg) 78%,transparent); }
-    .cellv-note { background: color-mix(in srgb,var(--bg) 92%,transparent); }
 }

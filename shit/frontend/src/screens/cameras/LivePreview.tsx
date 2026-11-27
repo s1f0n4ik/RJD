@@ -1,5 +1,7 @@
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import { useWebRTCPlayer, type PlayerStats } from '../../components/webrtc/useWebRTCPlayer';
+import { CellStatus } from '../live/CellStatus';
+import { playerStatusView } from '../live/cellStatusModel';
 
 interface LivePreviewProps {
     cameraId: string;
@@ -15,7 +17,7 @@ interface LivePreviewProps {
 
 /** Предпросмотр потока: видео на всю плитку, без панелей и наложений. */
 export function LivePreview({ cameraId, stream, signalingUrl, caption, style, onStats }: LivePreviewProps) {
-    const { status, errorInfo, videoRef, stats } = useWebRTCPlayer({ cameraId, stream, signalingUrl, collectStats: !!onStats });
+    const { status, errorInfo, attempt, lostAt, retry, accepted, videoRef, stats } = useWebRTCPlayer({ cameraId, stream, signalingUrl, collectStats: !!onStats });
 
     useEffect(() => { onStats?.(stats); }, [stats, onStats]);
 
@@ -23,16 +25,9 @@ export function LivePreview({ cameraId, stream, signalingUrl, caption, style, on
         <div className="cam-preview" style={style}>
             <video ref={videoRef} autoPlay muted playsInline />
             {status !== 'streaming' && (
-                <div className="state">
-                    <span className="spin" />
-                    {status === 'connecting' || status === 'signaling' ? 'подключение…' : 'переподключение…'}
-                    {errorInfo && (
-                        <span className="cell-state-why">
-                            {errorInfo.text}
-                            {errorInfo.code !== null && <i className="cell-code">{errorInfo.code}</i>}
-                        </span>
-                    )}
-                </div>
+                <CellStatus
+                    view={playerStatusView({ status, error: errorInfo, attempt, lostAt, retry, accepted })}
+                />
             )}
             {caption && status === 'streaming' && <span className="cap">{caption}</span>}
         </div>

@@ -40,7 +40,7 @@ const MESSAGES: Record<number, string> = {
     // 2xxx — сессия WebRTC
     2001: 'Сессия с этим клиентом уже открыта',
     2002: 'Сессии с этим клиентом нет',
-    2003: 'Поток камеры ещё поднимается',
+    2003: 'Ожидание потока',
     2004: 'Ветка WebRTC на камере не поднялась',
     2005: 'Отказ при согласовании соединения',
     2006: 'Внутренняя ошибка сессии на камере',
@@ -132,6 +132,24 @@ const FAULT_LABELS: Record<number, string> = {
     3011: 'нет кадров',
 };
 
+/** Короткая подпись отказа по коду; null — для кода её нет */
+export function faultLabel(code: number | null): string | null {
+    return code === null ? null : FAULT_LABELS[code] ?? null;
+}
+
+/**
+ * Текст для оператора: только по-русски и без служебных подробностей. Устройство и браузер
+ * присылают что придётся: английские фразы, «HTTP 500», адреса. Такое в ячейку не попадает,
+ * вместо него — запасная фраза.
+ */
+export function ruText(text: unknown, fallback: string): string {
+    if (typeof text !== 'string') return fallback;
+    const value = text.trim();
+    if (!value || !/[А-Яа-яЁё]/.test(value)) return fallback;
+    if (/https?:|wss?:|\bHTTP\b|\b[45]\d\d\b/i.test(value)) return fallback;
+    return value;
+}
+
 export interface StreamFault {
     code: number;
     /** Две-три слова для плашки и чипа */
@@ -156,7 +174,8 @@ export function describeFault(raw: unknown): StreamFault | null {
  */
 export function describeError(raw: Record<string, unknown>): ErrorInfo {
     const code = resolveCode(raw);
-    const detail = typeof raw.description === 'string' && raw.description ? raw.description : undefined;
+    const rawDetail = typeof raw.description === 'string' && raw.description ? raw.description : undefined;
+    const detail = rawDetail !== undefined && ruText(rawDetail, '') ? rawDetail : undefined;
 
     if (code !== null && MESSAGES[code]) {
         return { code, kind: kindOf(code), text: MESSAGES[code], detail };
