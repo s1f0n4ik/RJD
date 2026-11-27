@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
-import { Modal, Seg } from '../../app/Modal';
+import { Modal } from '../../app/Modal';
 import { useToast } from '../../app/Toast';
 import { useRole } from '../../app/role';
 import { useSystem } from '../../app/SystemContext';
@@ -9,8 +9,9 @@ import { useDeviceClock, refreshDeviceClock } from '../../app/useDeviceClock';
 import { useNavigationGuard } from '../../app/use-navigation-guard';
 import { reducedMotion } from '../../app/motion';
 import { sameJson } from '../../utils/same-json';
-import { configurationsApi, dictionariesOf, isIskraTable, isKztTable } from './api';
-import { DictionariesPanel, IskraTablePanel, KztTablePanel, RsmTablePanel, settingsError, tableUsage } from './TablePanels';
+import { configurationsApi } from './api';
+import { settingsError } from './TablePanels';
+import { MappingPage, type SaveState } from './MappingPage';
 import { ProfileOverview } from './ProfileOverview';
 import { ProfileHero, type HeroModule, type HeroPlace, type PlacesChange } from './ProfileHero';
 import type { PassportActions } from './PassportDiffs';
@@ -124,7 +125,7 @@ export default function ConfigurationsScreen() {
     const [open, setOpen] = useState<Set<SectionId>>(new Set());
     // Профиль, который загружают или удаляют из меню смены профиля
     const [target, setTarget] = useState('');
-    const [mappingMode, setMappingMode] = useState(section === 'dict' ? 'dictionaries' : 'mapping');
+    const [saveState, setSaveState] = useState<SaveState>({ state: 'idle' });
     const [reload, setReload] = useState(0);
     const alive = useRef(true);
     const currentContext = useRef('');
@@ -229,10 +230,12 @@ export default function ConfigurationsScreen() {
         };
     }, [selected, selectedVersion, status?.context, status?.transition?.phase, reload]);
 
+    // Словари сохраняются сами; при уходе с несохранённой правкой она сначала дописывается
+    const saveRef = useRef<() => Promise<boolean>>(async () => true);
     const guard = useCallback(
         (action: () => void) => {
-            if (dirty) setPending(() => action);
-            else action();
+            if (!dirty) return action();
+            void saveRef.current().then((done) => (done ? action() : setPending(() => action)));
         },
         [dirty],
     );
@@ -254,6 +257,8 @@ export default function ConfigurationsScreen() {
                 ? 'Профиль изменился, обновите данные'
                 : '';
     const locked = !!lockReason;
+    // Причина, по которой словари не правятся; своя запись в полёте правку не останавливает
+    const editLock = busy && lockReason === 'Выполняется операция' ? '' : lockReason;
     const rules = workspace ? profileRules(workspace, draft) : { id: '', settings: null };
     const catalog = useMemo(() => modelCatalog(draft), [draft]);
     // Нейроконфигурации, у которых паспорт меняет саму конфигурацию или её соответствия мастера
@@ -278,7 +283,7 @@ export default function ConfigurationsScreen() {
                 .map(([id, camera]) => ({
                     id,
                     name: camera.camera.display_name || id,
-                    device: camera.place,
+                    device: String(draft.place?.[camera.place]?.name || camera.place),
                 })),
         [draft],
     );
@@ -309,29 +314,56 @@ export default function ConfigurationsScreen() {
         setResets(new Set());
         void refreshDeviceClock();
     };
-    const save = async (): Promise<boolean> => {
-        if (!workspace || locked || error || !changes.length) return false;
+    // Автосохранение словарей и соответствий: правка, сделанная во время записи, остаётся поверх нового снимка
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
+    const resetsRef = useRef(resets);
+    resetsRef.current = resets;
+    const inflight = useRef<Promise<boolean> | null>(null);
+    const save = (): Promise<boolean> => {
+        if (inflight.current) return inflight.current;
+        const sent = draftRef.current,
+            sentResets = resetsRef.current;
+        if (!workspace || editLock || error) return Promise.resolve(false);
+        const list = passportChanges(workspace, sent, sentResets);
+        if (!list.length) return Promise.resolve(true);
         const context = workspace.context,
             id = workspace.profile.id;
         setBusy(true);
+        setSaveState({ state: 'saving' });
         request.current++;
-        try {
-            const result = await libraryApi.save(workspace, changes);
-            if (!alive.current || context !== currentContext.current || id !== selectedRef.current) return false;
-            applySnapshot(result.snapshot);
-            toast(
-                result.application_error ? 'Паспорт сохранён; применение не завершено' : 'Паспорт сохранён',
-                result.application_error || '',
-                result.application_error ? 'err' : 'ok',
-            );
-            return true;
-        } catch (failure) {
-            if (alive.current) toast('Не удалось сохранить паспорт', failureText(failure), 'err');
-            return false;
-        } finally {
-            if (alive.current) setBusy(false);
-        }
+        const run = (async () => {
+            try {
+                const result = await libraryApi.save(workspace, list);
+                if (!alive.current || context !== currentContext.current || id !== selectedRef.current) return false;
+                const next = { ...result.snapshot, rules_defaults: workspace.rules_defaults };
+                const rebased = structuredClone(effectiveDefinition(next));
+                for (const [kind, items] of Object.entries(draftRef.current))
+                    for (const [key, body] of Object.entries(items))
+                        if (!sameJson(body, sent[kind]?.[key])) rebased[kind] = { ...rebased[kind], [key]: body };
+                setWorkspace(next);
+                setDraft(rebased);
+                setResets((previous) => new Set([...previous].filter((ref) => !sentResets.has(ref))));
+                setSaveState({ state: 'saved', at: Date.now() });
+                if (result.application_error) toast('Словари сохранены; применение не завершено', result.application_error, 'err');
+                return true;
+            } catch (failure) {
+                if (alive.current) setSaveState({ state: 'error', error: failureText(failure) });
+                return false;
+            } finally {
+                inflight.current = null;
+                if (alive.current) setBusy(false);
+            }
+        })();
+        inflight.current = run;
+        return run;
     };
+    saveRef.current = save;
+    useEffect(() => {
+        if (!dirty || busy || error || editLock || saveState.state === 'error') return;
+        const timer = window.setTimeout(() => void saveRef.current(), 700);
+        return () => window.clearTimeout(timer);
+    }, [draft, resets, dirty, busy, error, editLock, saveState.state]);
     // Правка паспорта сразу записывается: карточка, привязки, возврат к профилю, «Оставить своё»
     const commit = async (list: Change[], done: string, detail = ''): Promise<boolean> => {
         if (!workspace || locked || dirty || !list.length) return false;
@@ -680,7 +712,6 @@ export default function ConfigurationsScreen() {
             </div>,
         );
     const noticeBlock = notices.length ? <div className="lb-notices">{notices}</div> : null;
-    const showFooter = !!workspace && (section !== 'overview' || dirty);
     const healthTone = (health[0] === 'info' ? '' : health[0]) as '' | 'ok' | 'warn' | 'err';
     const targetProfile = profiles.find((item) => item.id === target);
     const heroOf = (empty: boolean) => (
@@ -847,96 +878,34 @@ export default function ConfigurationsScreen() {
                 ) : (
                     <>
                         {noticeBlock}
-                        <fieldset className="lb-editable" disabled={locked}>
-                            {(
-                                <>
-                                    <div className="lb-editor-toolbar">
-                                        <Seg>
-                                            <button
-                                                className={mappingMode === 'mapping' ? 'is-on' : ''}
-                                                onClick={() => setMappingMode('mapping')}
-                                            >
-                                                Соответствия мастера
-                                            </button>
-                                            <button
-                                                className={mappingMode === 'dictionaries' ? 'is-on' : ''}
-                                                onClick={() => setMappingMode('dictionaries')}
-                                            >
-                                                Словари профиля
-                                            </button>
-                                        </Seg>
-                                        <span className="lb-map-route">
-                                            Нейросеть <Icon name="chev" size={12} /> Мастер <Icon name="chev" size={12} /> АС КРСПС
-                                        </span>
-                                    </div>
-                                    {!rules.id || !draft.integration?.[rules.id] ? (
-                                        <div className="lb-empty">Интеграция АС КРСПС в этот профиль не включена</div>
-                                    ) : !rules.settings?.table ? (
-                                        <div className="lb-empty">Правила профиля не сохранены, мастер обнаружений недоступен</div>
-                                    ) : mappingMode === 'dictionaries' ? (
-                                        <DictionariesPanel
-                                            value={rules.settings.dictionaries ?? {}}
-                                            defaults={profileRules(workspace, workspace.base).settings?.dictionaries}
-                                            usage={tableUsage(rules.settings.table, catalog)}
-                                            onChange={(dictionaries) =>
-                                                update('rules', rules.id, { ...rules.settings, dictionaries } as unknown as Source)
-                                            }
-                                        />
-                                    ) : isKztTable(rules.settings.table) ? (
-                                        <KztTablePanel
-                                            passportIds={passportModels}
-                                            value={rules.settings.table}
-                                            onChange={(table) => update('rules', rules.id, { ...rules.settings, table } as unknown as Source)}
-                                            modbus={rules.settings.modbus ?? { enabled: true, period_s: 60 }}
-                                            onModbus={(modbus) => update('rules', rules.id, { ...rules.settings, modbus } as unknown as Source)}
-                                            dicts={dictionariesOf(rules.settings)}
-                                            catalog={catalog}
-                                            running={new Map()}
-                                            cameras={cameras}
-                                        />
-                                    ) : isIskraTable(rules.settings.table) ? (
-                                        <IskraTablePanel
-                                            passportIds={passportModels}
-                                            value={rules.settings.table}
-                                            onChange={(table) => update('rules', rules.id, { ...rules.settings, table } as unknown as Source)}
-                                            dicts={dictionariesOf(rules.settings)}
-                                            catalog={catalog}
-                                            running={new Map()}
-                                            cameras={cameras}
-                                        />
-                                    ) : (
-                                        <RsmTablePanel
-                                            passportIds={passportModels}
-                                            value={rules.settings.table}
-                                            onChange={(table) => update('rules', rules.id, { ...rules.settings, table } as unknown as Source)}
-                                            dicts={dictionariesOf(rules.settings)}
-                                            catalog={catalog}
-                                            running={new Map()}
-                                            cameras={cameras}
-                                        />
-                                    )}
-                                </>
-                            )}
-                        </fieldset>
+                        {!rules.id || !draft.integration?.[rules.id] ? (
+                            <div className="lb-empty">Интеграция АС КРСПС в этот профиль не включена</div>
+                        ) : !rules.settings?.table ? (
+                            <div className="lb-empty">Правила профиля не сохранены, мастер обнаружений недоступен</div>
+                        ) : (
+                            <fieldset className="lb-editable" disabled={!!editLock}>
+                                <MappingPage
+                                    settings={rules.settings}
+                                    defaults={profileRules(workspace, workspace.base).settings ?? undefined}
+                                    catalog={catalog}
+                                    cameras={cameras}
+                                    passportIds={passportModels}
+                                    save={saveState}
+                                    blocked={editLock || error}
+                                    onRetry={() => {
+                                        setSaveState({ state: 'idle' });
+                                        void save();
+                                    }}
+                                    onChange={(settings) => {
+                                        if (saveState.state === 'error') setSaveState({ state: 'idle' });
+                                        update('rules', rules.id, settings as unknown as Source);
+                                    }}
+                                />
+                            </fieldset>
+                        )}
                     </>
                 )}
             </div>
-            {showFooter && workspace && (
-                <footer className="cr-foot">
-                    <span className="seps">
-                        <span>{admin ? `Паспорт: ${workspace.profile.name}` : 'Только просмотр'}</span>
-                        {dirty && <span className="is-warn">Изменено сущностей: {changes.length}</span>}
-                        {error && <span className="is-err">{error}</span>}
-                    </span>
-                    <span className="spacer" />
-                    <button className="btn" disabled={busy || !dirty} onClick={discard}>
-                        Сбросить
-                    </button>
-                    <button className="btn btn--acc" disabled={locked || !dirty || !!error} onClick={() => void save()}>
-                        {busy ? 'Сохранение…' : 'Сохранить'}
-                    </button>
-                </footer>
-            )}
             {drawer && (
                 <ErrorsDrawer
                     items={broken}
@@ -951,7 +920,7 @@ export default function ConfigurationsScreen() {
             )}
             {pending && (
                 <Modal
-                    title="Сохранить изменения паспорта?"
+                    title="Словари и соответствия не сохранены"
                     onClose={() => {
                         setPending(null);
                         cancelNavigation();
@@ -981,7 +950,7 @@ export default function ConfigurationsScreen() {
                             </button>
                             <button
                                 className="btn btn--acc"
-                                disabled={locked || !!error}
+                                disabled={!!editLock || !!error || busy}
                                 onClick={async () => {
                                     if (await save()) {
                                         setPending(null);
@@ -989,12 +958,15 @@ export default function ConfigurationsScreen() {
                                     }
                                 }}
                             >
-                                Сохранить и продолжить
+                                Повторить и продолжить
                             </button>
                         </>
                     }
                 >
-                    <div className="modal-b">Изменения относятся к паспорту профиля «{workspace?.profile.name}».</div>
+                    <div className="modal-b">
+                        <p>Последнюю правку профиля «{workspace?.profile.name}» записать не удалось: {error || saveState.error || 'нет ответа мастера'}.</p>
+                        <p>«Не сохранять» вернёт словари и соответствия к сохранённому состоянию.</p>
+                    </div>
                 </Modal>
             )}
             {dialog === 'import' && (
