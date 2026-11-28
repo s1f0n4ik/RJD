@@ -1,0 +1,98 @@
+/* Настройки системы → Удалённый доступ: состояние и SSH-туннель слева, настройки справа; колонки прокручиваются независимо */
+
+.ra-screen{overflow:hidden}
+.ra-body{flex:1;min-height:0;display:flex;overflow:hidden}
+.ra-split{display:grid;grid-template-columns:440px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:18px;max-width:1320px;width:100%;height:100%;box-sizing:border-box;margin:0 auto;padding:20px 24px;align-items:stretch}
+.ra-side,.ra-main{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.ra-side>.ra-groups,.ra-main>.ra-groups{flex:0 0 auto}
+.ra-side .ra-groups{background:var(--panel)}
+
+.ra-groups{border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;background:var(--surface)}
+.ra-gh{display:flex;align-items:center;gap:8px;height:48px;padding:0 18px;background:var(--bg);border-bottom:1px solid var(--line);font-size:13px;font-weight:600;color:var(--fg-2)}
+.ra-g{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:12px}
+.ra-g:last-child{border-bottom:none}
+
+.ra-line{display:flex;align-items:center;gap:14px;min-height:36px}
+.ra-line>.k{flex:0 0 220px;font-size:13px;color:var(--fg-2)}
+.ra-line>.v{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-size:13px}
+.ra-line .inp{flex:1;width:auto;text-align:left}
+.ra-line .inp.ra-port{flex:0 0 94px;width:94px;min-width:0;text-align:right}
+.ra-line .unit{width:auto;flex:0 0 auto}
+.ra-fp{font-family:var(--mono);font-size:11.5px;color:var(--fg-2);overflow-wrap:anywhere}
+.ra-fp.is-err{font-family:var(--ui);font-size:13px;color:var(--err)}
+
+.ra-state{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border-radius:var(--r);border:1px solid var(--line);background:var(--panel)}
+.ra-state .dot{margin-top:6px;width:8px;height:8px;flex:0 0 8px}
+.ra-state .t{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ra-state .t b{font-size:13.5px;font-weight:600}
+.ra-state .t span{font-size:12.5px;color:var(--fg-2);line-height:1.45}
+.ra-state.is-ok{border-color:var(--ok-edge)}
+.ra-state.is-err{border-color:var(--err-edge);background:var(--err-bg)}
+.ra-state.is-wait{border-color:var(--acc-edge)}
+.ra-side .kv .v{font-family:var(--ui);font-size:12.5px;min-width:0;overflow-wrap:anywhere}
+
+.ra-ice{width:100%;border-collapse:collapse;font-size:12.5px}
+.ra-ice th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);font-size:11.5px;font-weight:500;color:var(--fg-3)}
+.ra-ice td{padding:8px;border-bottom:1px solid var(--line);color:var(--fg-2)}
+.ra-ice tr:last-child td{border-bottom:none}
+.ra-ice td.m{font-family:var(--mono);font-size:11.5px;color:var(--fg)}
+.ra-ice td.ra-ice-empty{color:var(--fg-3)}
+
+/* Таблицы адресов и ICE: ширины колонок заданы, новая строка с полем ввода не сдвигает таблицу; длинный адрес переносится */
+.ra-tbl{table-layout:fixed}
+.ra-tbl td{vertical-align:middle;height:44px;box-sizing:border-box;padding-top:6px;padding-bottom:6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ra-tbl td.m{white-space:normal}
+.ra-tbl td.c{padding-left:2px;padding-right:2px;text-align:center;text-overflow:clip}
+.ra-tbl th.c{text-align:center}
+.ra-tbl td.n{padding-left:4px;padding-right:2px}
+.ra-tbl td .tag{white-space:nowrap}
+.ra-tbl tr.is-off td{color:var(--fg-3)}
+.ra-tbl tr.is-off td.m,.ra-tbl tr.is-off td .tag{opacity:.55}
+.ra-tbl tr.is-drag td{background:var(--panel-2)}
+.ra-tbl tr.is-drag{opacity:.7}
+.ra-tbl .ra-in{height:28px;min-height:0;box-sizing:border-box;padding-top:0;padding-bottom:0;font-family:var(--mono);font-size:11.5px;width:100%}
+.ra-tbl .sw{justify-content:center;vertical-align:middle}
+.ra-addr{display:block;overflow-wrap:anywhere;line-height:1.45}
+.ra-cred{display:flex;gap:6px;margin-top:6px}
+.ra-cred .ra-in{flex:1;min-width:0;font-family:var(--ui)}
+.ra-grip{display:inline-flex;align-items:center;justify-content:center;width:20px;height:24px;margin-right:6px;border-radius:4px;color:var(--fg-3);cursor:grab;vertical-align:middle}
+.ra-grip:hover{color:var(--fg);background:var(--panel-2)}
+.ra-grip:focus-visible{outline:2px solid var(--acc);outline-offset:1px;color:var(--fg)}
+.ra-num{font-family:var(--mono);font-size:11.5px;color:var(--fg-3);vertical-align:middle}
+.ra-tbl td.ra-att{font-size:12px;white-space:normal;line-height:1.35}
+.ra-att.is-ok{color:var(--ok)}
+.ra-att.is-err{color:var(--err)}
+.ra-att.is-wait{color:var(--acc)}
+.ra-del{width:30px;padding:0;justify-content:center;color:var(--fg-3)}
+.ra-del:hover{color:var(--err)}
+.ra-under{display:flex;align-items:flex-start;gap:12px}
+.ra-under .btn{flex:0 0 auto}
+
+/* SSH через wstunnel: ключ скрыт, команда подключения в колонке состояния */
+.ra-keybox{flex:1;min-width:0;display:flex;align-items:center;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--input);font-family:var(--mono);font-size:12px;letter-spacing:.04em;color:var(--fg);overflow:hidden;white-space:nowrap}
+.ra-cmd-wrap{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
+.ra-cmd-h{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg-2)}
+.ra-cmd-h .btn{margin-left:auto}
+.ra-cmd{display:block;font-family:var(--mono);font-size:11.5px;line-height:1.55;color:var(--fg);overflow-wrap:anywhere;user-select:all}
+
+.ra-foot{display:flex;align-items:center;gap:9px;padding:12px 24px;border-top:1px solid var(--line);background:var(--surface);flex:0 0 auto}
+.ra-foot .note{font-size:12.5px;color:var(--save)}
+.ra-foot .note.is-err{color:var(--err)}
+.ra-modal-p{font-size:13px;color:var(--fg-2);line-height:1.5}
+
+.ra-state{transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
+
+@media (max-width:1599px){
+  .ra-split{grid-template-columns:400px minmax(0,1fr)}
+}
+
+/* Уже 1360 px боковое меню, колонка состояния и фиксированные колонки ICE не оставляют места адресу */
+@media (max-width:1359px){
+  .ra-body{display:block;overflow-y:auto}
+  .ra-split{grid-template-columns:minmax(0,1fr);height:auto}
+  .ra-side,.ra-main{overflow:visible}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .ra-state{transition:none}
+}

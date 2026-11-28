@@ -22,11 +22,24 @@ copy_if() {
 	if [ -e "$1" ]; then cp -a "$1" "$2/"; fi
 }
 
-tar -C "$ROOT" --exclude=./logs --exclude=./records -cf - . | tar -C "$DST/varan" -xf -
+# copy_tree <откуда> <куда> [исключения tar]: без ключа машины, секрета входа и ключа SSH-туннеля.
+# Через промежуточный архив: в sh у конвейера код последнего процесса, и неполная упаковка прошла бы молча.
+# Код 1 у GNU tar — файл менялся во время чтения (живая база), это предупреждение; 2 и выше — файл не прочитан
+copy_tree() {
+	from=$1 to=$2; shift 2
+	rc=0
+	tar -C "$from" "$@" --exclude='remote-key.pem*' --exclude='auth-secret*' --exclude='ssh-tunnel-secret*' -cf "$TMP/part.tar" . || rc=$?
+	[ "$rc" -le 1 ] || { echo "backup: some files in $from cannot be read (tar exit $rc)" >&2; exit 1; }
+	[ "$rc" -eq 0 ] || echo "backup: some files in $from changed while being copied" >&2
+	tar -C "$to" -xf "$TMP/part.tar"
+	rm -f "$TMP/part.tar"
+}
+
+copy_tree "$ROOT" "$DST/varan" --exclude=./logs --exclude=./records
 
 MASTER_DATA=$(mount_of fastapi /data)
 [ -n "$MASTER_DATA" ] || MASTER_DATA="$ROOT/settings"
-if [ -d "$MASTER_DATA" ]; then cp -a "$MASTER_DATA/." "$DST/master/"; fi
+if [ -d "$MASTER_DATA" ]; then copy_tree "$MASTER_DATA" "$DST/master"; fi
 
 GATEWAY_DATA=$(mount_of message-gateway /data)
 [ -n "$GATEWAY_DATA" ] && copy_if "$GATEWAY_DATA/gateway-state.json" "$DST/gateway"

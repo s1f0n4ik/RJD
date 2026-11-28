@@ -132,6 +132,55 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # ========== Агент удалённого доступа: связь мастера с сервером парка ==========
+  remote-agent:
+    image: varan/remote-agent:${TAG:-latest}
+    build:
+      context: ./remote-agent
+      dockerfile: Dockerfile
+    container_name: remote-agent
+    network_mode: host
+    volumes:
+      - ${VARAN_ROOT:-/var/lib/varan}/settings:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/status', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ========== SSH через wstunnel: вход к SSH мастера по ключу (ADR 0008) ==========
+  # Включается в разделе «Удалённый доступ»; выключенный туннель порт 1668 не слушает
+  ssh-tunnel:
+    image: varan/ssh-tunnel:${TAG:-latest}
+    build:
+      context: ./ssh-tunnel
+      dockerfile: Dockerfile
+    container_name: ssh-tunnel
+    # Сеть хоста: localhost:22 — SSH самого мастера, порт 1668 на всех его адресах
+    network_mode: host
+    volumes:
+      - ${VARAN_ROOT:-/var/lib/varan}/settings:/data
+    restart: unless-stopped
+    # Сторож переписывает состояние каждые 2 с
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, time; s = json.load(open('/data/ssh-tunnel-state.json')); assert time.time() * 1000 - s['at'] < 15000"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   # ========== React Frontend ==========
   frontend:
     # FULL_AUTH запекается в образ на сборке, на устройстве не переключается.

@@ -1,0 +1,136 @@
+// Удалённый доступ машины: настройки в remote.json, SSH-туннель и состояние агента через /api/remote
+
+export type RaState = 'off' | 'connecting' | 'wait' | 'on' | 'noconn' | 'cert' | 'disabled' | 'rejected' | 'agent_down';
+export type RaSource = 'server' | 'manual' | 'default';
+export type IcePath = 'direct' | 'relay';
+
+// Адрес сервера: порядок строк — приоритет
+export interface ServerRow {
+    address: string;
+    source: RaSource;
+    enabled: boolean;
+}
+
+// Строка ICE: учётные данные приходят только у ручных строк
+export interface IceRow {
+    source: RaSource;
+    urls: string;
+    username?: string;
+    credential?: string;
+    path: IcePath;
+    enabled: boolean;
+}
+
+export interface RaSettings {
+    enabled: boolean;
+    servers: ServerRow[];
+    install_allowed: boolean;
+    relay_port: number;
+    ice: IceRow[];
+    ssh_enabled: boolean;
+}
+
+export interface SshSettings {
+    enabled: boolean;
+    // Ключ туннеля — префикс пути wstunnel; создаётся при первом включении
+    key: string | null;
+}
+
+export interface RaView extends Omit<RaSettings, 'ssh_enabled'> {
+    // broken — файл есть, но не читается: агент не подключается, пока его не убрать или не заменить
+    ca: { fingerprint: string; subject: string; not_after: string; broken?: boolean } | null;
+    ssh: SshSettings;
+}
+
+// Последняя попытка агента по строке списка; result — ok или код ошибки
+export interface RaAttempt {
+    at: number;
+    result: string;
+    since: number;
+}
+
+export interface SshState {
+    // nokey — туннель включён, но ключа нет (например, после восстановления из резервной копии)
+    state: 'off' | 'nokey' | 'starting' | 'on' | 'error' | 'down';
+    since?: number;
+    listen?: string;
+    connections?: { peer: string; since: number }[];
+}
+
+export interface RaStatus {
+    enabled: boolean;
+    state: RaState;
+    error: string | null;
+    server: string;
+    since?: number;
+    connected_at?: number | null;
+    last_ok_at?: number | null;
+    next_attempt_at?: number | null;
+    // Загружен свой УЦ сервера; иначе проверка по публичным УЦ
+    ca?: boolean;
+    attempts?: Record<string, RaAttempt>;
+    // Часы агента на момент ответа
+    now?: number;
+    key: { fingerprint: string; created_at: number } | null;
+    ssh: SshState;
+}
+
+// Ошибка ответа мастера: текст оператору даёт экран по коду
+export class RemoteError extends Error {
+    readonly status: number;
+
+    constructor(status: number) {
+        super(`HTTP ${status}`);
+        this.status = status;
+    }
+}
+
+const authHeaders = (): Record<string, string> => {
+    const token = localStorage.getItem('token');
+    return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
+async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const response = await fetch(`/api/remote${path}`, {
+        method,
+        headers: { ...authHeaders(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) throw new RemoteError(response.status);
+    return response.json() as Promise<T>;
+}
+
+export const remoteApi = {
+    settings: () => call<RaView>('/settings'),
+    save: (body: RaSettings & { ca_pem?: string; ca_remove?: boolean }) => call<RaView>('/settings', 'PUT', body),
+    status: () => call<RaStatus>('/status'),
+    check: () => call<RaStatus>('/check', 'POST'),
+    regenerateKey: () => call<RaStatus>('/key/regenerate', 'POST'),
+    regenerateSshKey: () => call<SshSettings>('/ssh/key/regenerate', 'POST'),
+};
+
+export type RaTone = '' | 'ok' | 'err' | 'wait';
+
+// Состояние связи: заголовок блока и плашка верхней панели
+export const RA_STATE: Record<RaState, { tone: RaTone; title: string; pill: string }> = {
+    off: { tone: '', title: 'Удалённый доступ выключен', pill: '' },
+    connecting: { tone: 'wait', title: 'Подключение к серверу', pill: 'сервер: подключение' },
+    wait: { tone: 'wait', title: 'Ждёт подтверждения на сервере', pill: 'сервер: ждёт подтверждения' },
+    on: { tone: 'ok', title: 'На связи с сервером', pill: 'сервер' },
+    noconn: { tone: 'err', title: 'Нет связи с сервером', pill: 'нет связи с сервером' },
+    cert: { tone: 'err', title: 'Сертификат сервера не прошёл проверку', pill: 'сертификат сервера' },
+    disabled: { tone: 'err', title: 'Доступ отключён на сервере', pill: 'отключена на сервере' },
+    rejected: { tone: 'err', title: 'Сервер отклонил подключение', pill: 'сервер отклонил ключ' },
+    agent_down: { tone: 'err', title: 'Агент удалённого доступа не отвечает', pill: 'агент удалённого доступа' },
+};
+
+// Причина состояния от агента — коротко для оператора
+export const RA_REASON: Record<string, string> = {
+    no_server: 'Нет включённых адресов сервера.',
+    bad_server: 'Адреса сервера записаны неверно.',
+    bad_ca: 'Корневой сертификат не читается.',
+    unreachable: 'Сервер не отвечает.',
+    timeout: 'Сервер не ответил за 10 с.',
+    refused: 'Сервер не принял агента.',
+    closed: 'Сервер закрыл соединение.',
+};

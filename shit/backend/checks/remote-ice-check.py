@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Список ICE от мастера (A2): режимы remote.json, часть webrtc пакета платы, GET /api/remote/ice на двух входах
+# Список ICE от мастера (A2, A6): строки remote.json и сервера, часть webrtc пакета платы, GET /api/remote/ice на двух входах
 temporary = tempfile.TemporaryDirectory(prefix="remote-ice-check-", ignore_cleanup_errors=True)
 TMP = Path(temporary.name)
 os.environ.update({
@@ -29,40 +29,76 @@ logging.disable(logging.ERROR)
 
 SETTINGS = TMP / "remote.json"
 SERVER = TMP / "remote-ice.json"
+DEFAULT = remote_settings.DEFAULT_ICE
 STUN = {"urls": ["stun:stun.example:3478"]}
-TURN = {"urls": "turn:turn.example:3478?transport=udp", "username": "1700000000:viewer", "credential": "secret", "path": "relay"}
-EXPECTED = [{"urls": "stun:stun.example:3478"},
-            {"urls": "turn:turn.example:3478?transport=udp", "username": "1700000000:viewer", "credential": "secret"}]
+TURN = {"urls": "turn:turn.example:3478?transport=udp", "username": "1700000000:viewer", "credential": "secret"}
+FROM_SERVER = [{"urls": "stun:stun.example:3478"}, TURN]
+OWN = "stun:own.example:3478"
 
 
 def write(path: Path, value) -> None:
     path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
 
 
-def ice(mode: str, manual: list) -> dict:
-    return {"ice": {"mode": mode, "manual": manual}}
+def ice(*rows) -> dict:
+    return {"ice": list(rows)}
+
+
+def toggle(source: str, urls: str, enabled: bool) -> dict:
+    return {"source": source, "urls": urls, "enabled": enabled}
+
+
+def manual(urls: str, enabled: bool = True, **extra) -> dict:
+    return {"source": "manual", "urls": urls, "path": "direct", "enabled": enabled, **extra}
+
+
+DEFAULTS_OFF = [toggle("default", row["urls"], False) for row in DEFAULT]
 
 
 def main() -> None:
-    # Режимы и проверка списка
+    # Строки по умолчанию без изменений — части нет; любая правка — весь список включённых строк
     assert remote_settings.ice_servers() is None, "no file"
-    write(SETTINGS, ice("default", [TURN]))
-    assert remote_settings.ice_servers() is None, "default ignores manual"
-    write(SETTINGS, ice("manual", [STUN, TURN]))
-    assert remote_settings.ice_servers() == EXPECTED, remote_settings.ice_servers()
-    for broken in ([], [{"urls": "turn:t"}], [{"urls": "http://t"}], [{"urls": []}], ["stun:t"], [{"urls": "stun:t", "username": 1}]):
-        write(SETTINGS, ice("manual", broken))
-        assert remote_settings.ice_servers() is None, broken
+    write(SETTINGS, ice())
+    assert remote_settings.ice_servers() is None, "defaults only"
+    write(SETTINGS, ice(manual(OWN)))
+    assert remote_settings.ice_servers() == [{"urls": OWN}, *DEFAULT]
+    write(SETTINGS, ice(manual(OWN, enabled=False)))
+    assert remote_settings.ice_servers() is None, "disabled manual row"
+    write(SETTINGS, ice(toggle("default", DEFAULT[0]["urls"], False)))
+    assert remote_settings.ice_servers() == DEFAULT[1:]
+    write(SETTINGS, ice(*DEFAULTS_OFF))
+    assert remote_settings.ice_servers() is None, "nothing enabled"
     write(SETTINGS, "{broken")
     assert remote_settings.ice_servers() is None, "broken json"
-    write(SETTINGS, ice("sideways", [TURN]))
-    assert remote_settings.ice_servers() is None, "unknown mode"
-    write(SETTINGS, ice("server", [TURN]))
-    assert remote_settings.ice_servers() is None, "server mode without agent file"
-    write(SERVER, {"ice_servers": [STUN, TURN]})
-    assert remote_settings.ice_servers() == EXPECTED, "server mode"
 
-    # Пакет платы: в режиме default части webrtc нет и ревизия та же, что без файла настроек
+    # Строки сервера идут первыми; выключенная строка сервера не уходит, неверная пропускается
+    write(SERVER, {"ice_servers": [STUN, TURN]})
+    write(SETTINGS, ice(*DEFAULTS_OFF))
+    assert remote_settings.ice_servers() == FROM_SERVER
+    write(SETTINGS, ice(toggle("server", "stun:stun.example:3478", False), manual(OWN), *DEFAULTS_OFF))
+    assert remote_settings.ice_servers() == [TURN, {"urls": OWN}]
+    write(SERVER, {"ice_servers": [{"urls": "http://t"}, {"urls": "turn:t"}, TURN]})
+    write(SETTINGS, ice(*DEFAULTS_OFF))
+    assert remote_settings.ice_servers() == [TURN]
+
+    # Блок ice прежних этапов {mode, manual} читается как тот же действующий список
+    SERVER.unlink()
+    write(SETTINGS, {"ice": {"mode": "manual", "manual": [STUN, {**TURN, "path": "relay"}]}})
+    assert remote_settings.ice_servers() == FROM_SERVER
+    write(SETTINGS, {"ice": {"mode": "default", "manual": [TURN]}})
+    assert remote_settings.ice_servers() is None, "old default ignores manual"
+    write(SETTINGS, {"ice": {"mode": "server", "manual": []}})
+    assert remote_settings.ice_servers() is None, "old server mode without agent file"
+    write(SERVER, {"ice_servers": [STUN, TURN]})
+    assert remote_settings.ice_servers() == FROM_SERVER, "old server mode"
+    # A6R1-03: в старых режимах default и manual список сервера не использовался и после переноса остаётся выключенным
+    write(SETTINGS, {"ice": {"mode": "default", "manual": [TURN]}})
+    assert remote_settings.ice_servers() is None, "old default with a server list"
+    write(SETTINGS, {"ice": {"mode": "manual", "manual": [{"urls": OWN}]}})
+    assert remote_settings.ice_servers() == [{"urls": OWN}], "old manual with a server list"
+    SERVER.unlink()
+
+    # Пакет платы: без правок части webrtc нет и ревизия та же, что без файла настроек
     store = get_store()
     store.create_version("stand", "stand", {("place", "board-1"): {"modules": []}, ("camera", "camera_1"): {"place": "board-1"}})
     store.put("stand", "binding", "board-1", {"device_id": "board"})
@@ -70,12 +106,12 @@ def main() -> None:
     SETTINGS.unlink()
     baseline = build_packages(store)["board"]["package"]
     assert "webrtc" not in baseline["parts"]
-    write(SETTINGS, ice("default", [TURN]))
+    write(SETTINGS, ice(manual(OWN, enabled=False)))
     assert build_packages(store)["board"]["package"]["revision"] == baseline["revision"]
-    write(SETTINGS, ice("manual", [STUN, TURN]))
-    manual = build_packages(store)["board"]["package"]
-    assert manual["parts"]["webrtc"] == {"ice_servers": EXPECTED} and manual["revision"] != baseline["revision"]
-    write(SETTINGS, ice("default", []))
+    write(SETTINGS, ice(manual(OWN)))
+    edited = build_packages(store)["board"]["package"]
+    assert edited["parts"]["webrtc"] == {"ice_servers": [{"urls": OWN}, *DEFAULT]} and edited["revision"] != baseline["revision"]
+    write(SETTINGS, ice())
     assert build_packages(store)["board"]["package"]["revision"] == baseline["revision"]
 
     # Браузер: пустой список — свой по умолчанию; удалённый вход — только ретранслятор
@@ -84,11 +120,11 @@ def main() -> None:
     client = TestClient(app)
     viewer = {"Cookie": f"{SESSION_COOKIE}={create_access_token({'sub': 'user', 'role': 'viewer'})}"}
     assert client.get("/api/remote/ice").json() == {"ice_servers": [], "relay_only": False}
-    write(SETTINGS, ice("manual", [STUN, TURN]))
-    assert client.get("/api/remote/ice").json() == {"ice_servers": EXPECTED, "relay_only": False}
+    write(SETTINGS, ice(manual(OWN), *DEFAULTS_OFF))
+    assert client.get("/api/remote/ice").json() == {"ice_servers": [{"urls": OWN}], "relay_only": False}
     assert client.get("/api/remote/ice", headers={"X-RJD-Entrance": "remote"}).status_code == 401
     remote_answer = client.get("/api/remote/ice", headers={"X-RJD-Entrance": "remote", **viewer}).json()
-    assert remote_answer == {"ice_servers": EXPECTED, "relay_only": True}, remote_answer
+    assert remote_answer == {"ice_servers": [{"urls": OWN}], "relay_only": True}, remote_answer
     print("remote-ice-check: OK")
 
 

@@ -18,6 +18,7 @@ os.environ.update({
     "DEBUG": "false", "AUTH_SECRET_FILE": str(SECRET), "DEVICES_FILE": f"{TMP}/devices.json",
     "CONFIG_DB": f"{TMP}/config.db", "CONFIG_ASSETS_DIR": f"{TMP}/assets",
     "UPDATE_MASTER_URL": "http://127.0.0.1:9", "DETECTION_URL": "http://127.0.0.1:9", "GATEWAY_URL": "http://127.0.0.1:9",
+    "SSH_TUNNEL_FILE": f"{TMP}/ssh-tunnel.json", "SSH_TUNNEL_SECRET_FILE": f"{TMP}/ssh-tunnel-secret",
 })
 
 import httpx
@@ -106,6 +107,10 @@ HTTP_CASES = [
     (Access.PUBLIC, "GET", "/api/configurations/link", {}),
     (Access.PUBLIC, "GET", "/api/update/lock", {}),
     (Access.PUBLIC, "GET", "/api/remote/ice", {}),
+    (Access.ADMIN, "GET", "/api/remote/settings", {}),
+    (Access.ADMIN, "PUT", "/api/remote/settings", {"json": {}}),
+    (Access.ADMIN, "POST", "/api/remote/key/regenerate", {}),
+    (Access.ADMIN, "POST", "/api/remote/ssh/key/regenerate", {}),
     (Access.LAN_FREE, "POST", "/api/layouts", {"json": {}}),
     (Access.LAN_FREE, "DELETE", "/api/layouts/check?context=none", {}),
     (Access.ADMIN, "GET", "/api/devices/routing", {}),

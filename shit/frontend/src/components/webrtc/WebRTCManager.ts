@@ -45,21 +45,34 @@ const ICE_SERVERS: RTCIceServer[] = [
 // Список ICE от мастера: берётся один раз; пустой или недоступный — ICE_SERVERS
 let iceConfig: RTCConfiguration = { iceServers: ICE_SERVERS };
 let iceRequest: Promise<void> | null = null;
+// Поколение запроса: ответ, пришедший после перезагрузки списка, не перетирает свежий
+let iceGeneration = 0;
 
 function loadIceConfig(): void {
     if (iceRequest) return;
+    const generation = iceGeneration;
     iceRequest = fetch('/api/remote/ice')
         .then(response => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
         .then((body: { ice_servers?: RTCIceServer[]; relay_only?: boolean }) => {
+            if (generation !== iceGeneration) return;
             const servers = Array.isArray(body.ice_servers) && body.ice_servers.length ? body.ice_servers : ICE_SERVERS;
             // Удалённый вход: прямые пути до платы из чужой сети не работают, только ретранслятор
             iceConfig = { iceServers: servers, ...(body.relay_only ? { iceTransportPolicy: 'relay' as const } : {}) };
         })
         .catch(error => {
+            if (generation !== iceGeneration) return;
             console.warn('[RTCManager] ICE list unavailable, using defaults:', error);
             // Следующий плеер попробует снова
             iceRequest = null;
         });
+}
+
+// Список ICE на мастере изменён в этой вкладке: берётся заново сразу, чтобы плееры,
+// открытые после сохранения, уже получили новый
+export function reloadIceConfig(): void {
+    iceGeneration += 1;
+    iceRequest = null;
+    loadIceConfig();
 }
 
 export class WebRTCManager {

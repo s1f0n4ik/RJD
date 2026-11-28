@@ -12,6 +12,7 @@ import {
 } from './pool';
 import { isSettingsSection } from './sections';
 import UpdateSection from './UpdateSection';
+import RemoteSection from './RemoteSection';
 import './settings.css';
 
 const POLL_MS = 5000;
@@ -42,6 +43,7 @@ const baseName = (path: string) => path.split('/').filter(Boolean).pop() ?? path
 export default function SettingsScreen() {
     const { section = '' } = useParams();
     if (!isSettingsSection(section)) return <Navigate to="/settings/storage" replace />;
+    if (section === 'remote') return <RemoteSection />;
     return section === 'update' ? <UpdateSection /> : <StorageSection />;
 }
 

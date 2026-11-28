@@ -5,6 +5,7 @@ import { crumbsFor } from './nav';
 import { canOpen, useNav } from './role';
 import { DownloadsPill } from './DownloadsPill';
 import { UpdatePill } from './UpdatePill';
+import { RemotePill } from './RemotePill';
 import { useSystem } from './SystemContext';
 import { ToastProvider } from './Toast';
 import { formatDeviceTime, useDeviceClock } from './useDeviceClock';
@@ -171,6 +172,7 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
                         </div>
 
                         <div className="top-right">
+                            <RemotePill role={role} />
                             <UpdatePill role={role} />
                             <DownloadsPill />
                             <span className={`pill ${connected ? 'ok' : 'err'}`}>

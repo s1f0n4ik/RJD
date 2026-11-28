@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     # Удалённый доступ: настройки машины и список ICE от сервера (его пишет агент)
     REMOTE_SETTINGS_FILE: str = "/data/remote.json"
     REMOTE_ICE_FILE: str = "/data/remote-ice.json"
+    REMOTE_CA_FILE: str = "/data/remote-ca.pem"
+    # Агент удалённого доступа: локальный HTTP на хосте мастера
+    REMOTE_AGENT_URL: str = "http://127.0.0.1:8006"
+    # SSH через wstunnel: переключатель и ключ пишет FastAPI, состояние — контейнер ssh-tunnel
+    SSH_TUNNEL_FILE: str = "/data/ssh-tunnel.json"
+    SSH_TUNNEL_SECRET_FILE: str = "/data/ssh-tunnel-secret"
+    SSH_TUNNEL_STATE_FILE: str = "/data/ssh-tunnel-state.json"
 
     # Конфигурация машины: профили, паспорта и их файлы по sha256
     CONFIG_DB: str = "/data/config.db"
