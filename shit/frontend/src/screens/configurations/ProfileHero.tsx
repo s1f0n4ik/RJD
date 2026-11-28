@@ -3,6 +3,10 @@ import { Icon, type IconName } from '../../app/Icons';
 import { Select } from '../../app/Select';
 import type { Device } from '../../services/devices';
 import { reducedMotion } from '../../app/motion';
+
+// Перелёт машины из левой колонки на середину карточки и раскрытие слоя смены
+const FLIGHT_MS = 700;
+const FLIGHT_EASE = 'cubic-bezier(.65,0,.35,1)';
 import { grow, shrink, useEditMode } from './edit-mode';
 import { savedAt, timezoneLabel, versionNumber, type Profile, type Source } from './library-api';
 import { KIND_TITLE, machineImage, machineKind, type MachineKind } from './machine-kind';
@@ -471,8 +475,98 @@ function MoreMenu({ items }: { items: (MoreItem | null)[] }) {
     );
 }
 
+// Смена профиля: этап 0 — переключение, 1 — загрузка, 2 — камеры; reveal — новая машина встаёт, текст возвращается
+export interface HeroSwap {
+    from: MachineKind;
+    to: MachineKind;
+    step: number;
+    detail: string;
+    reveal: boolean;
+}
+
+const isPlan = (kind: MachineKind) => kind !== 'rsm' && kind !== 'iskra';
+const SWAP_STEPS = ['Переключение', 'Загрузка', 'Камеры'];
+
+// Слой смены на всю карточку: машины едут через всю ширину, по центру — этапы на линии пути
+function SwapStage({ swap }: { swap: HeroSwap }) {
+    const step = swap.reveal ? SWAP_STEPS.length : swap.step;
+    const root = useRef<HTMLDivElement>(null);
+    // Конвейер машин едет, когда машина долетела из левой колонки
+    const [run, setRun] = useState(false);
+    useLayoutEffect(() => {
+        const stage = root.current;
+        const hero = stage?.parentElement;
+        const left = hero?.querySelector<HTMLElement>('.pf-h-left');
+        const from = hero?.querySelector<HTMLElement>('.pf-h-left .pf-h-machine img');
+        const ride = stage?.querySelector<HTMLElement>('.pf-swap-ride');
+        const to = ride?.querySelector<HTMLElement>('img');
+        if (!stage || !hero || !left || !from || !ride || !to || reducedMotion()) {
+            setRun(true);
+            return;
+        }
+        const card = hero.getBoundingClientRect();
+        const side = left.getBoundingClientRect();
+        const source = from.getBoundingClientRect();
+        const target = to.getBoundingClientRect();
+        const box = ride.getBoundingClientRect();
+        // Слой начинается в границах левой колонки и раскрывается на всю карточку
+        const inset = `inset(${side.top - card.top}px ${card.right - side.right}px ${card.bottom - side.bottom}px ${side.left - card.left}px round 16px)`;
+        const scale = source.width / target.width;
+        const dx = source.left + source.width / 2 - (target.left + target.width / 2);
+        const dy = source.top + source.height / 2 - (target.top + target.height / 2);
+        ride.style.transformOrigin = `${target.left + target.width / 2 - box.left}px ${target.top + target.height / 2 - box.top}px`;
+        const options = { duration: FLIGHT_MS, easing: FLIGHT_EASE };
+        const animations = [
+            stage.animate([{ clipPath: inset }, { clipPath: 'inset(0px 0px 0px 0px round 16px)' }], options),
+            ride.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transform: 'none' }], options),
+        ];
+        let alive = true;
+        void animations[1].finished.then(
+            () => alive && setRun(true),
+            () => undefined,
+        );
+        return () => {
+            alive = false;
+            animations.forEach((animation) => animation.cancel());
+        };
+    }, []);
+    return (
+        <div ref={root} className={`pf-swap${swap.reveal ? ' is-out' : ''}`} role="status" aria-live="polite">
+            <span className="pf-swap-bg" />
+            <div className="pf-h-kind">
+                <span className="pf-h-lbl">Профиль машины</span>
+                <b className="pf-h-type">Смена профиля</b>
+            </div>
+            <div className={`pf-swap-ride${run ? ' is-run' : ''}`} aria-hidden>
+                {[swap.from, swap.to].map((item, index) => (
+                    <img key={index} src={machineImage(item)} alt="" className={isPlan(item) ? 'is-plan' : ''} />
+                ))}
+            </div>
+            <div className="pf-swap-foot">
+                <div className="pf-swap-steps">
+                    {SWAP_STEPS.map((label, index) => (
+                        <div key={label} className={`pf-swap-step${index < step ? ' is-done' : index === step ? ' is-on' : ''}`}>
+                            {index > 0 && (
+                                <span className="pf-swap-link">
+                                    <i />
+                                </span>
+                            )}
+                            <span className="pf-swap-dot">{index < step ? <Icon name="check" size={16} /> : index + 1}</span>
+                            <b>{label}</b>
+                        </div>
+                    ))}
+                </div>
+                <span key={swap.detail} className="pf-swap-detail">
+                    {swap.detail}
+                </span>
+            </div>
+        </div>
+    );
+}
+
 export interface HeroProps {
     empty: boolean;
+    swap?: HeroSwap;
     kind: MachineKind;
     profile?: Profile;
     profiles: Profile[];
@@ -504,8 +598,9 @@ export interface HeroProps {
 }
 
 export function ProfileHero(props: HeroProps) {
-    const { empty, kind, profile, metrics } = props;
-    const plan = kind !== 'rsm' && kind !== 'iskra';
+    const { empty, kind, profile, metrics, swap } = props;
+    const plan = isPlan(kind);
+    const riding = !!swap && !swap.reveal;
     const metric = (value: ReactNode, label: string, unit: string) => (
         <div className="pf-h-m">
             <b className="num">{value}</b>
@@ -515,8 +610,8 @@ export function ProfileHero(props: HeroProps) {
     );
     const passportTip = props.menuLock;
     return (
-        <section className={`pf-hero${props.tone === 'err' ? ' is-err' : ''}`}>
-            <div className={`pf-h-left${empty ? ' is-empty' : ''}`}>
+        <section className={`pf-hero${props.tone === 'err' && !swap ? ' is-err' : ''}${riding ? ' is-swap' : swap ? ' is-reveal' : ''}`}>
+            <div className={`pf-h-left${empty && !swap ? ' is-empty' : ''}`}>
                 <div className="pf-h-kind">
                     <span className="pf-h-lbl">Профиль машины</span>
                     <b className="pf-h-type">{empty ? 'Не выбран' : KIND_TITLE[kind]}</b>
@@ -534,7 +629,11 @@ export function ProfileHero(props: HeroProps) {
                     </span>
                 </div>
                 <div className={`pf-h-machine${plan ? ' is-plan' : ''}`}>
-                    <img src={machineImage(empty ? '' : kind)} alt={empty ? 'Машина' : `${KIND_TITLE[kind]}, вид сбоку`} />
+                    <img
+                        src={machineImage(empty ? '' : kind)}
+                        alt={empty ? 'Машина' : `${KIND_TITLE[kind]}, вид сбоку`}
+                        className={swap?.reveal ? 'is-land' : undefined}
+                    />
                 </div>
                 {!empty && <MachineCard identity={props.identity} settings={props.settings} lock={props.lock} onSave={props.onSaveCard} />}
             </div>
@@ -646,6 +745,7 @@ export function ProfileHero(props: HeroProps) {
                     </div>
                 </div>
             </div>
+            {swap && <SwapStage swap={swap} />}
         </section>
     );
 }

@@ -15,7 +15,7 @@ import { MappingPage, type SaveState } from './MappingPage';
 import { ProfileOverview } from './ProfileOverview';
 import { ProfileHero, type HeroModule, type HeroPlace, type PlacesChange } from './ProfileHero';
 import type { PassportActions } from './PassportDiffs';
-import { machineKind } from './machine-kind';
+import { machineKind, type MachineKind } from './machine-kind';
 import { ErrorsDrawer } from './ErrorsDrawer';
 import { RuntimeDrawer } from './RuntimeDrawer';
 import { runtimeHealth } from './runtime-health';
@@ -66,6 +66,18 @@ const PHASES = {
     complete: '',
 };
 const STEPS = ['stopping', 'loading', 'starting'] as const;
+// Смена профиля: не короче 2 с; после загрузки камерам даётся 5 с; показ строк и текста — около секунды
+const SWAP_MIN_MS = 2000;
+const CAMERA_WAIT_MS = 5000;
+const REVEAL_MS = 1300;
+
+interface Swap {
+    target: string;
+    from: MachineKind;
+    to: MachineKind;
+    started: number;
+    reveal: boolean;
+}
 const failureText = (failure: unknown) => (failure instanceof Error ? failure.message : 'Ошибка запроса');
 
 function ConfigurationFailure({
@@ -127,6 +139,12 @@ export default function ConfigurationsScreen() {
     const [target, setTarget] = useState('');
     const [saveState, setSaveState] = useState<SaveState>({ state: 'idle' });
     const [reload, setReload] = useState(0);
+    const [swap, setSwap] = useState<Swap | null>(null);
+    const swapRef = useRef(swap);
+    swapRef.current = swap;
+    const [swapTick, setSwapTick] = useState(0);
+    // Когда новый профиль загрузился: отсюда считается ожидание камер
+    const swapLoadedAt = useRef(0);
     const alive = useRef(true);
     const currentContext = useRef('');
     const request = useRef(0);
@@ -202,8 +220,9 @@ export default function ConfigurationsScreen() {
     useEffect(() => {
         if (!selected || dirtyRef.current || !status) return;
         const token = ++request.current;
+        // При смене профиля прежний остаётся под анимацией, экран не сбрасывается в заглушку
         setWorkspace((previous) =>
-            previous?.profile.id === selected && previous.profile.version_id === selectedVersion ? previous : null,
+            (previous?.profile.id === selected && previous.profile.version_id === selectedVersion) || swapRef.current ? previous : null,
         );
         setLoadError(null);
         libraryApi
@@ -291,6 +310,38 @@ export default function ConfigurationsScreen() {
     const effective = useMemo(() => (workspace ? effectiveDefinition(workspace) : {}), [workspace]);
     const broken = useMemo(() => describeBroken(workspace?.broken ?? [], effective), [workspace, effective]);
     const differences = useMemo(() => (workspace ? passportDifferences(workspace) : []), [workspace]);
+
+    // Смена профиля: переход завершён и новый профиль на экране; камеры — по снимку того же контекста
+    const swapLoaded =
+        !!swap &&
+        active === swap.target &&
+        (!transition || transition.phase === 'complete') &&
+        workspace?.profile.id === swap.target &&
+        workspace.context === status?.context;
+    const swapRunning =
+        runtime && runtime.context === status?.context
+            ? new Set(runtime.devices.flatMap((device) => device.items).filter((item) => item.kind === 'camera' && item.state === 'running').map((item) => item.id))
+            : new Set<string>();
+    const swapCameras = Object.keys(effective.camera ?? {});
+    const swapCamerasUp = swapCameras.filter((id) => swapRunning.has(id)).length;
+    useEffect(() => {
+        if (!swap || swap.reveal) return;
+        const timer = window.setInterval(() => setSwapTick((value) => value + 1), 200);
+        return () => window.clearInterval(timer);
+    }, [swap]);
+    useEffect(() => {
+        if (!swap || swap.reveal) return;
+        const now = Date.now();
+        if (swapLoaded && !swapLoadedAt.current) swapLoadedAt.current = now;
+        const camerasDone = swapCamerasUp === swapCameras.length || now - swapLoadedAt.current >= CAMERA_WAIT_MS;
+        // Ошибка перехода показывается сразу, без ожидания
+        if (transition?.error || (now - swap.started >= SWAP_MIN_MS && swapLoaded && camerasDone)) setSwap({ ...swap, reveal: true });
+    }, [swap, swapTick, swapLoaded, swapCamerasUp, swapCameras.length, transition?.error]);
+    useEffect(() => {
+        if (!swap?.reveal) return;
+        const timer = window.setTimeout(() => setSwap(null), REVEAL_MS);
+        return () => window.clearTimeout(timer);
+    }, [swap?.reveal]);
 
     const update = (kind: string, key: string, body: Source) => {
         setDraft((previous) => ({ ...previous, [kind]: { ...previous[kind], [key]: body } }));
@@ -427,6 +478,12 @@ export default function ConfigurationsScreen() {
         setDialog(null);
         setBusy(true);
         request.current++;
+        // Анимация смены: открытые разделы сворачиваются, строки становятся скелетами
+        if (!reducedMotion()) {
+            swapLoadedAt.current = 0;
+            setOpen(new Set());
+            setSwap({ target: id, from: active ? kind : '', to: machineKind(profiles.find((item) => item.id === id)?.integration), started: Date.now(), reveal: false });
+        }
         try {
             const result = await libraryApi.activate(id);
             if (alive.current) {
@@ -435,7 +492,10 @@ export default function ConfigurationsScreen() {
                 setReload((value) => value + 1);
             }
         } catch (failure) {
-            if (alive.current) toast('Не удалось загрузить профиль', failureText(failure), 'err');
+            if (alive.current) {
+                setSwap(null);
+                toast('Не удалось загрузить профиль', failureText(failure), 'err');
+            }
         } finally {
             if (alive.current) setBusy(false);
         }
@@ -554,6 +614,13 @@ export default function ConfigurationsScreen() {
                 : runtimeLine[0] === 'ok' && broken.length
                   ? ['warn', 'Применён', 'Есть ошибки ссылок']
                   : runtimeLine;
+    // Этап смены профиля: 0 — переключение, 1 — загрузка, 2 — камеры
+    const swapStep = !swap ? 0 : swapLoaded ? 2 : active !== swap.target || !transition || transition.phase === 'stopping' ? 0 : 1;
+    const swapDetail = [
+        'Останавливаем модули прежнего профиля',
+        'Загружаем конфигурацию на устройства',
+        swapCameras.length ? `Запускаются камеры · ${swapCamerasUp} из ${swapCameras.length}` : 'Запускаем модули',
+    ][swapStep];
     const conflicts = differences.filter((item) => item.conflict).length;
     const clockLabel =
         isActive && clockSource
@@ -667,7 +734,8 @@ export default function ConfigurationsScreen() {
                 </div>
             </div>,
         );
-    if (transitioning)
+    // Ход перехода показывает карточка; полоса остаётся только для сбоя и исправления паспорта — с кнопками восстановления
+    if (transitioning && (transition.error || repairing))
         notices.push(
             <div className={`lb-trans${transition.error ? ' is-fail' : ''}`} role={transition.error ? 'alert' : 'status'} key="transition">
                 <b>
@@ -717,6 +785,7 @@ export default function ConfigurationsScreen() {
     const heroOf = (empty: boolean) => (
         <ProfileHero
             empty={empty}
+            swap={swap ? { from: swap.from, to: swap.to, step: swapStep, detail: swapDetail, reveal: swap.reveal } : undefined}
             kind={kind}
             profile={empty ? undefined : profile}
             profiles={profiles}
@@ -842,8 +911,8 @@ export default function ConfigurationsScreen() {
                     </div>
                 ) : section === 'overview' ? (
                     <ProfileOverview
-                        key={workspace.profile.id}
                         workspace={workspace}
+                        skeleton={swap ? (swap.reveal ? 'reveal' : 'on') : undefined}
                         definition={effective}
                         timeSource={clockLabel}
                         errors={broken}

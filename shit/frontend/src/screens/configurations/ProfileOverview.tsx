@@ -898,6 +898,7 @@ export function ProfileOverview({
     hero,
     notices,
     onError,
+    skeleton,
 }: {
     workspace: Workspace;
     definition: Definition;
@@ -912,6 +913,8 @@ export function ProfileOverview({
     hero: ReactNode;
     notices: ReactNode;
     onError: (index: number) => void;
+    // Смена профиля: строки — скелеты, затем по одной возвращаются
+    skeleton?: 'on' | 'reveal';
 }) {
     const shared: Shared = { workspace, definition, errors, onError, diffs, passport, onRemovePlace, devices, open, onToggle };
     const hasSurround = !!Object.keys(definition.projection ?? {}).length || !!Object.keys(definition.calibration ?? {}).length || !!Object.keys(definition.preset ?? {}).length;
@@ -919,7 +922,8 @@ export function ProfileOverview({
         <div className="pf-ov">
             {notices}
             {hero}
-            <div className="pf-acc">
+            {/* Ключ профиля — у строк: карточка над ними при смене профиля не пересоздаётся */}
+            <div className={`pf-acc${skeleton === 'on' ? ' is-skel' : skeleton === 'reveal' ? ' is-reveal' : ''}`} key={workspace.profile.id} aria-busy={skeleton === 'on'}>
                 <Places {...shared} />
                 <Cameras {...shared} />
                 <Neural {...shared} />

@@ -1,5 +1,5 @@
 /* Обзор профиля: герой с машиной, карточка и места с правкой, разделы-аккордеоны, меню у кнопок */
-.pf-ov{display:flex;flex-direction:column;gap:14px;max-width:1500px;width:100%}
+.pf-ov{display:flex;flex-direction:column;gap:14px;width:100%}
 .pf-muted{color:var(--fg-3);font-weight:500}
 
 /* ── Герой ── */
@@ -165,6 +165,69 @@
 .pf-empty b{color:var(--fg-2);font-size:14px}
 .pf-empty span{font-size:12.5px;max-width:620px;line-height:1.5}
 
+/* ── Смена профиля: поверх карточки — слой на всю ширину; машины едут через него, по центру — этапы на линии пути ── */
+.pf-hero{position:relative}
+.pf-hero.is-swap :is(.pf-h-left>*,.pf-h-right>*){opacity:0;pointer-events:none;transition:opacity 240ms var(--ease-out)}
+.pf-hero.is-reveal :is(.pf-h-left>.pf-h-kind,.pf-h-left>.pf-mc,.pf-h-right>*){animation:pf-in 460ms var(--ease-out) backwards;animation-delay:calc(var(--d,0) * 60ms + 280ms)}
+.pf-h-kind{--d:0}.pf-mc{--d:4}
+.pf-h-right>:nth-child(1){--d:0}.pf-h-right>:nth-child(2){--d:1}.pf-h-right>:nth-child(3){--d:2}.pf-h-right>:nth-child(4){--d:3}
+.pf-h-right>:nth-child(5){--d:4}.pf-h-right>:nth-child(6){--d:5}.pf-h-right>:nth-child(7){--d:6}.pf-h-right>:nth-child(8){--d:7}
+.pf-h-machine img.is-land{animation:pf-land 560ms var(--ease-out) 240ms backwards}
+.pf-hero.is-reveal .pf-h-left{overflow:hidden}
+.pf-swap{position:absolute;inset:-1px;z-index:2;display:grid;grid-template-rows:auto minmax(0,1fr) auto;padding:23px 25px 31px;border-radius:16px;overflow:hidden;container-type:inline-size}
+/* Фон слоя проявляется поверх карточки, пока слой раскрывается из левой колонки на всю ширину */
+.pf-swap-bg{position:absolute;inset:0;border:1px solid var(--line);border-radius:16px;background:radial-gradient(70% 62% at 50% 50%,rgba(var(--acc-rgb),.13),transparent 72%),linear-gradient(180deg,var(--panel) 0%,var(--surface) 100%);animation:lb-fade 460ms var(--ease-out) backwards}
+.pf-swap>:not(.pf-swap-bg){position:relative}
+.pf-swap>.pf-h-kind{animation:lb-fade 320ms var(--ease-out) 120ms backwards}
+.pf-swap.is-out{opacity:0;pointer-events:none;transition:opacity 340ms var(--ease-out) 170ms}
+.pf-swap.is-out>:not(.pf-swap-bg){opacity:0;transition:opacity 170ms var(--ease-in)}
+/* Машина слева сразу уступает место своей копии на слое: та перелетает на середину */
+.pf-hero.is-swap .pf-h-left>.pf-h-machine{opacity:0;transition:none}
+/* Машины сменяют друг друга конвейером: прежняя уезжает за левый край карточки, новая заезжает из-за правого */
+.pf-swap-ride{position:relative;display:grid;justify-items:center;align-items:end;align-self:center;padding:6px 0 14px}
+.pf-swap-ride::after{content:'';position:absolute;left:0;right:0;bottom:10px;height:6px;background:repeating-linear-gradient(90deg,var(--line-hi) 0 3px,transparent 3px 22px) bottom/100% 4px no-repeat,linear-gradient(var(--fg-3),var(--fg-3)) top/100% 1.5px no-repeat;opacity:.7}
+.pf-swap-ride img{grid-area:1/1;width:min(54%,860px);height:auto;filter:drop-shadow(0 14px 18px rgba(0,0,0,.45))}
+.pf-swap-ride.is-run img{animation:pf-ride 2.6s cubic-bezier(.65,0,.35,1) infinite backwards}
+.pf-swap-ride:not(.is-run) img:last-child{opacity:0}
+.pf-swap-ride img.is-plan{filter:none;opacity:.85}
+/* Конвейер трогается сразу после перелёта: прежняя машина с первого кадра уезжает, новая заезжает следом */
+.pf-swap-ride img:first-child{animation-delay:-1.3s}
+.pf-swap-ride img:last-child{animation-delay:0s}
+/* Этапы — станции на линии: пройденные залиты, текущая светится и пульсирует, линия до неё заполняется */
+.pf-swap-foot{display:flex;flex-direction:column;align-items:center;gap:16px;margin-top:8px;animation:pf-in 460ms var(--ease-out) 320ms backwards}
+.pf-swap-steps{display:flex;justify-content:center;align-items:center}
+.pf-swap-step{display:flex;align-items:center;gap:12px;color:var(--fg-3);transition:color 320ms var(--ease-out)}
+.pf-swap-step b{font-size:16px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.pf-swap-dot{position:relative;flex:0 0 38px;width:38px;height:38px;display:grid;place-items:center;border-radius:50%;border:2px solid var(--line-hi);background:var(--surface);font-family:var(--mono);font-size:15px;font-weight:600;transition:background-color 320ms var(--ease-out),border-color 320ms var(--ease-out),color 320ms var(--ease-out),box-shadow 320ms var(--ease-out)}
+.pf-swap-step.is-on{color:var(--fg)}
+.pf-swap-step.is-on .pf-swap-dot{border-color:var(--acc);background:var(--acc-bg);color:var(--acc);box-shadow:0 0 0 4px rgba(var(--acc-rgb),.14),0 0 24px rgba(var(--acc-rgb),.38)}
+.pf-swap-step.is-on .pf-swap-dot::after{content:'';position:absolute;inset:-2px;border-radius:50%;border:2px solid var(--acc);animation:pf-ping 1.6s var(--ease-out) infinite}
+.pf-swap-step.is-done{color:var(--fg-2)}
+.pf-swap-step.is-done .pf-swap-dot{border-color:var(--acc);background:var(--acc);color:var(--surface)}
+.pf-swap-link{position:relative;width:clamp(48px,9cqw,132px);height:2px;margin:0 6px;border-radius:1px;background:var(--line-hi);overflow:hidden}
+.pf-swap-link i{position:absolute;inset:0;background:var(--acc);transform:scaleX(0);transform-origin:left;transition:transform 560ms var(--ease-out)}
+.pf-swap-step:is(.is-on,.is-done) .pf-swap-link i{transform:none}
+.pf-swap-detail{font-size:14px;color:var(--fg-2);animation:lb-swap 320ms var(--ease-out)}
+/* Строки под карточкой: на время смены — скелеты, потом по одной превращаются обратно */
+.pf-acc-item{position:relative}
+.pf-acc-item:nth-child(2){--i:1}.pf-acc-item:nth-child(3){--i:2}.pf-acc-item:nth-child(4){--i:3}.pf-acc-item:nth-child(5){--i:4}
+.pf-acc-item:nth-child(6){--i:5}.pf-acc-item:nth-child(7){--i:6}.pf-acc-item:nth-child(8){--i:7}
+.pf-acc:is(.is-skel,.is-reveal) .pf-acc-item::after{content:'';position:absolute;left:16px;top:50%;width:min(420px,46%);height:13px;margin-top:-6.5px;border-radius:6px;pointer-events:none;background:linear-gradient(90deg,var(--panel-2) 25%,#232935 50%,var(--panel-2) 75%);background-size:400% 100%;animation:sk 1.4s ease-in-out infinite}
+.pf-acc.is-skel .pf-acc-item::after{animation:sk 1.4s ease-in-out infinite,lb-fade 300ms var(--ease-out) backwards}
+.pf-acc.is-skel .pf-acc-h{pointer-events:none}
+.pf-acc.is-skel .pf-acc-h>*{opacity:0;transition:opacity 220ms var(--ease-out)}
+.pf-acc.is-reveal .pf-acc-item::after{animation:sk 1.4s ease-in-out infinite,pf-gone 240ms var(--ease-out) forwards;animation-delay:0s,calc(var(--i,0) * 80ms)}
+.pf-acc.is-reveal .pf-acc-h>*{animation:pf-in 340ms var(--ease-out) backwards;animation-delay:calc(var(--i,0) * 80ms + 60ms)}
+@keyframes pf-in{from{opacity:0;transform:translateY(6px)}}
+@keyframes pf-gone{to{opacity:0}}
+@keyframes pf-land{from{opacity:0;transform:translateX(-18%)}}
+@keyframes pf-ride{
+  0%{opacity:.4;transform:translateX(calc(50cqw + 52%))}
+  14%,50%{opacity:1;transform:none}
+  64%,100%{opacity:.4;transform:translateX(calc(-50cqw - 52%))}
+}
+@keyframes pf-ping{from{opacity:.7;transform:scale(1)}to{opacity:0;transform:scale(1.7)}}
+
 @media (max-width:1280px){
   .pf-hero{grid-template-columns:1fr}
   .pf-h-left{border-radius:16px 16px 0 0}
@@ -190,7 +253,7 @@
 .pf-pl-add:hover:not(:disabled){border-color:var(--acc);color:var(--acc)}
 
 /* ── Словари и соответствия, М2: блоки слева, подробности справа ── */
-.mp-m2{display:grid;grid-template-columns:320px minmax(0,1fr);gap:16px;align-items:start;max-width:1500px;width:100%}
+.mp-m2{display:grid;grid-template-columns:320px minmax(0,1fr);gap:16px;align-items:start;width:100%}
 .mp-m2-nav{display:flex;flex-direction:column;gap:10px;position:sticky;top:0}
 .mp-detail{min-width:0}
 .mp-muted{font-size:12px;color:var(--fg-3)}
@@ -248,6 +311,7 @@
 .mp-t-row.is-out>b{color:var(--fg-3)}
 .mp-t-row.is-mod>b::after,.mp-t-row.is-mod.mp-t-g>.mp-grp::after{content:'';display:inline-block;width:6px;height:6px;margin-left:8px;border-radius:50%;background:var(--save);vertical-align:2px}
 .mp-t-row .uisel-btn{height:34px;font-size:13px}
+.mp-t-row:has(.uisel.is-unknown){box-shadow:inset 3px 0 0 var(--warn)}
 .mp-more{padding:12px 20px;font-size:12.5px;color:var(--fg-3);border-top:1px solid var(--line)}
 .mp-grp{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--fg-2);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .mp-grp i{flex:0 0 9px;width:9px;height:9px;border-radius:2px}
@@ -304,4 +368,3 @@
   .mp-dict+.mp-dict{border-left:0;border-top:1px solid var(--line)}
 }
 @media (prefers-reduced-motion:reduce){.mp-nav:hover{transform:none}}
-.mp-t-row:has(.uisel.is-unknown){box-shadow:inset 3px 0 0 var(--warn)}
