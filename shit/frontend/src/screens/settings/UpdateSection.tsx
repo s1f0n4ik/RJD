@@ -49,6 +49,9 @@ function runLine(row: UpRow, r: UpRollout, pending: boolean): Line {
             : { c: 'is-off', b: 'Пропущена', s: 'офлайн' };
     }
     const steps = row.steps;
+    if (row.restore_error) {
+        return { c: 'is-err', b: 'Не возвращена', s: pending ? `повтор возврата на ${r.from_label}: ${row.restore_error}` : row.restore_error };
+    }
     if (row.error) {
         if (row.lost) return { c: 'is-err', b: 'Нет связи', s: pending ? `вернётся на ${r.from_label} сама, когда появится` : row.error };
         return { c: 'is-err', b: steps.check === 'fail' ? 'Проверка не пройдена' : 'Сбой', s: row.error };
@@ -66,7 +69,7 @@ function runLine(row: UpRow, r: UpRollout, pending: boolean): Line {
         return { c: '', b: 'Проверка', s: 'контейнеры, ядро и конфигурация' };
     }
     if (STEPS.every(([id]) => steps[id] === 'ok' || steps[id] === 'na')) return { c: 'is-ok', b: update ? 'Обновлена' : 'Возвращена', s: '' };
-    if (['rollback', 'rolled_back', 'failed', 'cancelled'].includes(r.phase)) return { c: '', b: 'Без изменений', s: 'установка не начиналась' };
+    if (['rollback', 'rolled_back', 'rollback_failed', 'failed', 'cancelled'].includes(r.phase)) return { c: '', b: 'Без изменений', s: 'установка не начиналась' };
     if (steps.check === 'ok') return { c: 'is-ok', b: 'Проверена', s: 'ждёт мастер' };
     if (steps.delivery === 'ok' && steps.install === 'wait') return { c: 'is-ok', b: 'Доставлено', s: 'ждёт остальные платы' };
     return { c: '', b: 'Ждёт', s: '' };
@@ -259,7 +262,7 @@ export default function UpdateSection() {
     const r = state.rollout;
     const file = state.file;
     const run = state.busy;
-    const post = !run && !!r && ['done', 'rolled_back', 'failed'].includes(r.phase)
+    const post = !run && !!r && ['done', 'rolled_back', 'rollback_failed', 'failed'].includes(r.phase)
         && !(file && r.finished && file.uploaded > r.finished);
     const shown = run || post ? r : null;
     const rows = new Map((shown?.boards ?? []).map(row => [row.id, row]));
@@ -283,6 +286,7 @@ export default function UpdateSection() {
     if (shown && run) summary = `${update ? 'обновляются' : 'возвращаются'} ${joined.length} из ${shown.boards.length}${skipped.length ? `, пропущено ${skipped.length}` : ''}`;
     else if (shown?.phase === 'done') summary = `${update ? 'обновлены' : 'возвращены'} ${joined.length} из ${shown.boards.length}`;
     else if (shown?.phase === 'rolled_back') summary = `возвращены на ${shown.from_label}`;
+    else if (shown?.phase === 'rollback_failed') summary = 'откат не завершён';
     else if (shown?.phase === 'failed') summary = 'без изменений';
     else {
         const missing = online.filter(b => !b.updater).length;
@@ -310,6 +314,15 @@ export default function UpdateSection() {
         banner = <Banner tone="is-ok" icon="check" title={`Система обновлена до ${shown.target_label}`} text={`Платы прошли проверку за ${elapsedWords(spent)}.${away}`} />;
     } else if (shown && post && shown.phase === 'done') {
         banner = <Banner tone="is-ok" icon="undo" title={`Система возвращена на ${shown.target_label}`} text={`Повторное нажатие «Вернуть предыдущую версию» вернёт ${state.system.prev_label ?? 'прежнюю версию'}.`} />;
+    } else if (shown && post && shown.phase === 'rollback_failed') {
+        const stuck = shown.boards.filter(row => row.restore_error);
+        banner = (
+            <Banner
+                tone="is-err" icon="warn" title={`Откат не завершён: ${names(stuck)} не ${stuck.length > 1 ? 'вернулись' : 'вернулась'} на ${shown.from_label}`}
+                text={`${stuck[0] ? `«${stuck[0].name}»: ${stuck[0].restore_error}. ` : ''}Служба повторяет возврат раз в минуту.`}
+                action={stuck[0] ? logButton(stuck[0].id) : undefined}
+            />
+        );
     } else if (shown && post && shown.phase === 'rolled_back' && lostRows.length) {
         banner = (
             <Banner

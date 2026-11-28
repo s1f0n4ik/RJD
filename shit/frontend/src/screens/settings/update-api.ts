@@ -5,7 +5,7 @@ import { sameJson } from '../../utils/same-json';
 
 export type StepState = 'wait' | 'run' | 'ok' | 'fail' | 'back' | 'na';
 export type StepId = 'delivery' | 'install' | 'master' | 'check';
-export type RolloutPhase = 'delivery' | 'install' | 'master' | 'rollback' | 'done' | 'cancelled' | 'failed' | 'rolled_back';
+export type RolloutPhase = 'delivery' | 'install' | 'master' | 'rollback' | 'done' | 'cancelled' | 'failed' | 'rolled_back' | 'rollback_failed';
 
 export interface UpBoard {
     id: string;
@@ -54,6 +54,8 @@ export interface UpRow {
     progress: { sent: number; total: number } | null;
     error: string | null;
     lost: boolean;
+    // Плата ответила отказом на возврат: служба повторяет его
+    restore_error?: string | null;
 }
 
 export interface UpEvent {

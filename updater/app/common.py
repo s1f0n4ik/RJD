@@ -37,6 +37,13 @@ class Config:
     health_timeout: float = 180
     lost_after: float = 30
     poll_every: float = 1
+    # Попыток шага установки на плате до общего отката и пауза между ними
+    install_attempts: int = 3
+    retry_pause: float = 10
+    # Пауза между повторами возврата платы, которая ответила отказом
+    retry_failed: float = 60
+    # Сколько ждать итога самообновления службы на платах после раскатки
+    upgrade_timeout: float = 300
     version: str = "dev"
     # Подмена адресов плат для проверок: (ip, своя плата) -> базовый URL службы
     board_url_override: Optional[Callable[[str, bool], str]] = None

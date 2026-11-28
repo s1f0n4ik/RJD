@@ -1,7 +1,10 @@
 import hashlib
 import io
 import json
+import logging
 import os
+import socket
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -9,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -41,6 +45,18 @@ class FakeRunner:
     def __call__(self, cmd, log, env=None) -> int:
         self.calls.append(cmd)
         if cmd[0] == "systemd-run":
+            # upgrade.sh: ok — служба отвечает новой версией, failed — возврат на прежнюю, silent — итога нет
+            script, state_dir, old, new = cmd[4], Path(cmd[6]), cmd[7], cmd[8]
+            assert cmd[3] == "bash" and Path(script) == state_dir / "upgrade.sh" and Path(script).is_file(), cmd
+            hook = self.board.hooks.get("systemd-run")
+            if hook:
+                hook()
+            if self.board.upgrade == "ok":
+                self.board.minion.cfg.version = new
+            if self.board.upgrade != "silent":
+                error = None if self.board.upgrade == "ok" else f"служба обновления {new} не ответила за 90 с, служба возвращена на {old}"
+                (state_dir / "upgrade.json").write_text(json.dumps({"state": "ok" if not error else "failed", "from": old, "to": new,
+                                                                    "error": error, "at": time.time()}), encoding="utf-8")
             return 0
         assert env == {"VARAN_UNATTENDED": "1"}, env
         script, args = Path(cmd[1]), cmd[2:]
@@ -89,6 +105,7 @@ class Board:
         cfg.state_dir.mkdir(parents=True)
         self.mc = True
         self.unhealthy: set[str] = set()
+        self.upgrade = "ok"
         self.hooks: dict = {}
         self.runner = FakeRunner(self)
         self.minion = Minion(cfg, self.runner)
@@ -115,16 +132,16 @@ class Board:
         return (self.dir / "state" / "package").exists()
 
 
-def make_file(path: Path, tag: str, base: str) -> Path:
+def make_file(path: Path, tag: str, base: str, updater: str = "1.0.0+test", images: int = 3 * 1024 * 1024 + 17) -> Path:
     blobs = {}
     for role in ("minion", "master"):
-        blobs[f"{role}/images.tar.gz"] = (role, os.urandom(3 * 1024 * 1024 + 17))
+        blobs[f"{role}/images.tar.gz"] = (role, os.urandom(images))
         for name in ("docker-compose.yml", ".env.example", "install.sh", "rollback.sh"):
             blobs[f"{role}/{name}"] = (role, f"{role} {name} {tag}\n".encode())
     blobs["media-center.deb"] = ("minion", os.urandom(4096))
     blobs["updater.deb"] = ("all", os.urandom(2048))
     manifest = {
-        "format": 1, "tag": tag, "base": base, "updater_version": "1.0.0+test",
+        "format": 1, "tag": tag, "base": base, "updater_version": updater,
         "components": [{"name": "fastapi", "changed": True}, {"name": "frontend", "changed": False}, {"name": "media-center", "changed": True}],
         "parts": [{"path": p, "role": r, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for p, (r, b) in blobs.items()],
     }
@@ -202,7 +219,7 @@ def main() -> None:
         threading.Thread(target=api.serve_forever, daemon=True).start()
 
         cfg = Config(state_dir=root / "master-state", opt_dir=b1.opt, fastapi_url=f"http://127.0.0.1:{api.server_address[1]}",
-                     health_timeout=3, lost_after=1.5, poll_every=0.05,
+                     health_timeout=3, lost_after=1.5, poll_every=0.05, retry_pause=0.2, retry_failed=0.5, upgrade_timeout=4,
                      board_url_override=lambda ip, local: urls[ip])
         cfg.state_dir.mkdir()
         master = Master(cfg)
@@ -241,10 +258,27 @@ def main() -> None:
         assert "err" not in levels.values(), s["checks"]
         assert levels["Базовая версия подходит"] == "ok" and levels["«Плата 4» офлайн, будет пропущена"] == "skip", levels
         assert [b["online"] for b in s["boards"]] == [True, True, True, False]
+        assert s["file"]["sha256"] == hashlib.sha256((root / "new.tar").read_bytes()).hexdigest() and s["last_error"] is None
 
-        call("POST", url + "/start", {})
+        # Запуск с ожидаемым sha256 другого файла отклоняется
+        for bad in ("0" * 64, 5):
+            try:
+                call("POST", url + "/start", {"sha256": bad})
+                raise AssertionError("start with a foreign sha256")
+            except HttpError as e:
+                assert e.status == 409 and not state()["rollout"], e
+
+        b3.upgrade = "failed"
+        call("POST", url + "/start", {"sha256": s["file"]["sha256"].upper()})
         s = finished("done", "rolled_back", "failed")
         assert s["rollout"]["phase"] == "done", events(s)
+        # Самообновление службы: на b3 не поднялось — последняя ошибка, остальные платы на новой службе
+        error = wait(lambda: state()["last_error"], 10, "upgrade failure noted")
+        assert error["phase"] == "updater" and error["board"] == {"id": "b3", "name": "Плата 3"} and "возвращена на dev" in error["text"], error
+        assert b1.minion.cfg.version == b2.minion.cfg.version == "1.0.0+test" and b3.minion.cfg.version == "dev"
+        assert wait(lambda: state()["rollout"]["upgrade"]["checked"], 10, "upgrade checked")
+        assert state()["rollout"]["upgrade"]["boards"] == ["b1", "b2", "b3"] and state()["rollout"]["finish_sent"]
+        b3.upgrade = "ok"
         assert [b.tag() for b in boards] == [NEW] * 3 and b1.tag("master") == NEW and b1.prev("master") == BASE
         rows = {row["id"]: row for row in s["rollout"]["boards"]}
         assert rows["b1"]["steps"] == {"delivery": "ok", "install": "ok", "master": "ok", "check": "ok"}, rows["b1"]
@@ -274,6 +308,7 @@ def main() -> None:
         # Плата не прошла проверку: общий откат всех плат, файл остаётся для повтора
         upload(make_file(root / "newer.tar", NEWER, BASE))
         b2.unhealthy = {NEWER}
+        mark = len(b2.runner.calls)
         call("POST", url + "/start", {})
         s = finished("done", "rolled_back", "failed")
         assert s["rollout"]["phase"] == "rolled_back", events(s)
@@ -282,13 +317,23 @@ def main() -> None:
         assert "не поднялись контейнеры" in rows["b2"]["error"] and rows["b2"]["steps"]["check"] == "fail", rows["b2"]
         assert rows["b1"]["steps"]["install"] == "back" and rows["b1"]["steps"]["master"] == "wait", rows["b1"]
         assert "Общий откат на 6 нояб. 2026, 09:00" in events(s) and s["file"]["tag"] == NEWER
+        assert "повтор 2 из 3" in events(s) and "повтор 3 из 3" in events(s), events(s)
+        installs = [c for c in b2.runner.calls[mark:] if c[0] == "bash" and c[1].endswith("install.sh") and len(c) == 2]
+        assert len(installs) == 3, installs
+        error = s["last_error"]
+        assert error["board"]["id"] == "b2" and error["phase"] == "install" and error["tag"] == NEWER and "не поднялись" in error["text"], error
         clean(boards, "discard after rollback")
 
-        # Повтор того же файла после исправления
+        # Повтор того же файла: первая попытка установки на b2 падает, вторая проходит; успех сбрасывает ошибку
         b2.unhealthy = set()
+        fails = [1]
+        b2.hooks[("install.sh", "", "minion")] = lambda: fails and bool(fails.pop())
         call("POST", url + "/start", {})
         s = finished("done", "rolled_back", "failed")
         assert s["rollout"]["phase"] == "done" and [b.tag() for b in boards] == [NEWER] * 3, events(s)
+        assert "повтор 2 из 3" in events(s) and "повтор 3 из 3" not in events(s) and s["last_error"] is None, events(s)
+        assert not (cfg.state_dir / "last-error.json").exists()
+        b2.hooks.clear()
 
         # Постоянная база: платы уже новее базы, дельта от неё всё равно подходит
         s = upload(make_file(root / "from-base.tar", NEWEST, BASE))
@@ -314,8 +359,10 @@ def main() -> None:
         b3.start()
         wait(lambda: not state()["pending"], 20, "pending restore")
         assert b3.tag() == NEWER and "«Плата 3» снова в сети" in events(state())
+        lost_error = state()["last_error"]
+        assert lost_error["board"]["id"] == "b3" and "связь пропала" in lost_error["text"] and "повтор" not in events(state()), lost_error
 
-        # Отмена во время доставки: на платах ничего не меняется
+        # Отмена во время доставки: на платах ничего не меняется, последняя ошибка остаётся прежней
         upload(make_file(root / "last.tar", LAST, ""))
         b2.hooks[("install.sh", "--prepare", "minion")] = lambda: time.sleep(1.5)
         call("POST", url + "/start", {})
@@ -324,6 +371,7 @@ def main() -> None:
         s = finished("cancelled", "failed", "done")
         assert s["rollout"]["phase"] == "cancelled", events(s)
         assert [b.tag() for b in boards] == [NEWER] * 3
+        assert s["last_error"] == lost_error and json.loads((cfg.state_dir / "last-error.json").read_text(encoding="utf-8")) == lost_error
         clean(boards, "discard after cancel")
         assert any(c[2:] == ["--discard"] for c in b1.runner.calls if len(c) > 2)
 
@@ -333,10 +381,129 @@ def main() -> None:
         s = finished("failed", "cancelled", "done", "rolled_back")
         assert s["rollout"]["phase"] == "failed" and "Доставка не удалась" in events(s), events(s)
         assert [b.tag() for b in boards] == [NEWER] * 3
+        assert s["last_error"]["board"]["id"] == "b2" and s["last_error"]["phase"] == "delivery", s["last_error"]
         clean(boards, "discard after failed delivery")
         b2.hooks.clear()
 
+        # Плата пропала посреди доставки: доставка не удалась, версии прежние
+        def drop() -> bool:
+            threading.Thread(target=b3.stop).start()
+            time.sleep(2.5)
+            return False
+
+        b3.hooks[("install.sh", "--prepare", "minion")] = drop
+        call("POST", url + "/start", {})
+        s = finished("failed", "cancelled", "done", "rolled_back")
+        assert s["rollout"]["phase"] == "failed" and [b.tag() for b in boards] == [NEWER] * 3, events(s)
+        assert s["last_error"]["board"]["id"] == "b3" and "связь пропала" in s["last_error"]["text"], s["last_error"]
+        b3.hooks.clear()
+        b3.start()
+        clean([b1, b2], "discard after a board was lost in delivery")
+
+        # Нет места на плате посреди приёма: плата отвечает 507, а не обрывом; доставка не удалась, версии прежние
+        receive = package.receive
+
+        def full(read, length, dest, part):
+            if b2.dir in dest.parents and part["size"] > 1 << 20:
+                read(1 << 20)
+                raise OSError(28, "No space left on device")
+            receive(read, length, dest, part)
+
+        package.receive = full
+        upload(make_file(root / "big.tar", LAST, "", images=64 << 20))
+        call("POST", url + "/start", {})
+        s = finished("failed", "cancelled", "done", "rolled_back")
+        package.receive = receive
+        assert s["rollout"]["phase"] == "failed" and [b.tag() for b in boards] == [NEWER] * 3, events(s)
+        error = s["last_error"]
+        assert error["board"]["id"] == "b2" and "No space left" in error["text"] and "связь" not in error["text"], error
+        assert not {row["id"]: row for row in s["rollout"]["boards"]}["b2"]["lost"]
+        clean(boards, "discard after a full disk")
+
+        # Перезапуск службы платы посреди операции: операция помечается прерванной
+        b2.minion.op = {"op": "install", "tag": LAST, "state": "running", "error": None, "started": time.time(), "finished": None}
+        (b2.dir / "state" / "minion.json").write_text(json.dumps(b2.minion.op), encoding="utf-8")
+        restarted = Minion(b2.minion.cfg, b2.runner)
+        assert restarted.op["state"] == "failed" and "прервана перезапуском" in restarted.op["error"], restarted.op
+        b2.minion.op = restarted.op
+
+        # Плата ответила отказом на возврат: откат не завершён, плата в очереди, повтор доводит возврат
+        stuck = "2026-11-24-1300-e0e0e0e"
+        upload(make_file(root / "stuck.tar", stuck, ""))
+        b2.unhealthy = {stuck}
+        refuse = [1]
+        b3.hooks[("rollback.sh", f"--to={NEWER}", "minion")] = lambda: bool(refuse)
+        call("POST", url + "/start", {"confirm": True})
+        s = finished("rollback_failed", "rolled_back", "done", "failed")
+        assert s["rollout"]["phase"] == "rollback_failed" and "Откат не завершён: «Плата 3»" in events(s), events(s)
+        assert b1.tag() == b2.tag() == NEWER and b3.tag() == stuck
+        rows = {row["id"]: row for row in s["rollout"]["boards"]}
+        assert rows["b3"]["restore_error"] and not rows["b3"]["lost"] and s["pending"] == [{"id": "b3", "name": "Плата 3"}], rows["b3"]
+        assert s["last_error"]["phase"] == "rollback" and s["last_error"]["board"]["id"] == "b3", s["last_error"]
+        # A6R1-18: пока возврат платы на связи не закончен, новая раскатка и возврат не начинаются
+        for path, body in (("/start", {"confirm": True}), ("/revert", {})):
+            try:
+                call("POST", url + path, body)
+                raise AssertionError(f"{path} must be refused while a rollback is pending")
+            except HttpError as e:
+                assert e.status == 409 and "Плата 3" in str(e), e
+        assert state()["rollout"]["phase"] == "rollback_failed"
+        # A6R2-04: пока плата ждала повтора, она сменила адрес; по прежнему адресу никто не отвечает — возврат идёт по новому из реестра
+        moved = [dict(d, ip="10.0.0.33") if d["id"] == "b3" else d for d in devices]
+        (varan / "settings" / "devices.json").write_text(json.dumps({"devices": moved, "routing": {}}), encoding="utf-8")
+        urls["10.0.0.33"], urls["10.0.0.3"] = urls["10.0.0.3"], urls["10.0.0.4"]
+        with master.lock:
+            master.pending["b3"]["url"] = urls["10.0.0.4"]
+        refuse.clear()
+        s = wait(lambda: (s := state())["rollout"]["phase"] == "rolled_back" and s, 20, "refused board restored by the queue")
+        assert b3.tag() == NEWER and not s["pending"] and "«Плата 3» возвращена на" in events(s), events(s)
+        assert {row["id"]: row for row in s["rollout"]["boards"]}["b3"]["restore_error"] is None
+        (varan / "settings" / "devices.json").write_text(json.dumps({"devices": devices, "routing": {}}), encoding="utf-8")
+        urls["10.0.0.3"] = urls.pop("10.0.0.33")
+        b2.unhealthy = set()
+        b3.hooks.clear()
+        clean(boards, "discard after a refused restore")
+
+        # Пока шли предстартовые проверки, опубликован другой файл: запуск отклоняется
+        first, second = "2026-11-24-1400-f100001", "2026-11-24-1401-f200002"
+        upload(make_file(root / "first.tar", first, "", "1.0.2+test"))
+        checks = master.checks
+
+        def racing(boards_now, info=None):
+            result = checks(boards_now, info)
+            if info is not None:
+                master.file = dict(master.file)
+            return result
+
+        master.checks = racing
+        try:
+            call("POST", url + "/start", {"confirm": True})
+            raise AssertionError("start with a file replaced during the checks")
+        except HttpError as e:
+            assert e.status == 409 and "changed" in str(e), e
+        finally:
+            del master.checks
+
+        # Две раскатки подряд: итог самообновления первой не пришёл, вторая следит за своим и пишет ошибку со своим тегом
+        b3.upgrade = "silent"
+        call("POST", url + "/start", {"confirm": True})
+        s = finished("done", "rolled_back", "failed")
+        assert s["rollout"]["phase"] == "done" and all(row["finished"] for row in s["rollout"]["boards"] if not row["skipped"]), s["rollout"]["boards"]
+        first_id = s["rollout"]["id"]
+        upload(make_file(root / "second.tar", second, "", "1.0.3+test"))
+        b3.upgrade = "failed"
+        call("POST", url + "/start", {"confirm": True})
+        s = finished("done", "rolled_back", "failed")
+        assert s["rollout"]["phase"] == "done" and s["rollout"]["id"] != first_id, events(s)
+        error = wait(lambda: state()["last_error"], 10, "self-update failure of the second rollout")
+        assert error["tag"] == second and error["board"]["id"] == "b3" and "1.0.3+test" in error["text"], error
+        time.sleep(cfg.upgrade_timeout + 1)
+        s = state()
+        assert s["last_error"] == error and "1.0.2+test" not in events(s) and s["rollout"]["upgrade"]["checked"], (s["last_error"], events(s))
+        b3.upgrade = "ok"
+
         # Плата в сети без службы обновления и смена профиля запрещают запуск
+        upload(make_file(root / "blocked.tar", LAST, ""))
         mc_online.add("10.0.0.4")
         fastapi["transition"] = {"phase": "loading"}
         titles = {c["title"]: c["level"] for c in state()["checks"]}
@@ -346,12 +513,162 @@ def main() -> None:
             raise AssertionError("start with a board without updater")
         except HttpError as e:
             assert e.status == 409
-        assert call("GET", url + "/lock") == {"busy": False, "phase": "failed", "kind": "update"}
+        assert call("GET", url + "/lock") == {"busy": False, "phase": "done", "kind": "update"}
+        fastapi["transition"] = None
+        mc_online.clear()
+        server.shutdown()
+        server.server_close()
 
-        for item in (server, api, dead, *(b.server for b in boards)):
+        crashes(root, boards, urls, f"http://127.0.0.1:{api.server_address[1]}")
+
+        for item in (api, dead, *(b.server for b in boards)):
             item.shutdown()
             item.server_close()
     print("updater-check: OK")
 
 
-main()
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def serve_master(spec: dict) -> None:
+    # Отдельный процесс update-master для сценариев падения: убивается и запускается заново на том же состоянии
+    logging.disable(logging.WARNING)
+    urls = spec["urls"]
+    cfg = Config(state_dir=Path(spec["state"]), opt_dir=Path(spec["opt"]), fastapi_url=spec["fastapi"], health_timeout=3,
+                 lost_after=1.5, poll_every=0.05, retry_pause=0.2, retry_failed=0.5, install_attempts=spec["attempts"], upgrade_timeout=4,
+                 board_url_override=lambda ip, local: urls[ip])
+    master = Master(cfg)
+    master.mc_alive = lambda ip: False
+    serve(master.routes(), "127.0.0.1", spec["port"]).serve_forever()
+
+
+def crashes(root: Path, boards: list, urls: dict, fastapi_url: str) -> None:
+    b1, b2, b3 = boards
+    state_dir = root / "crash-state"
+    state_dir.mkdir()
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    spec = {"state": str(state_dir), "opt": str(b1.opt), "fastapi": fastapi_url, "urls": urls, "port": port}
+    procs = []
+
+    def launch(attempts: int = 3) -> None:
+        spec_file = root / f"master-{len(procs)}.json"
+        spec_file.write_text(json.dumps({**spec, "attempts": attempts}), encoding="utf-8")
+        procs.append(subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--master", str(spec_file)]))
+
+        def up() -> bool:
+            try:
+                return call("GET", url + "/lock", timeout=2) is not None
+            except Exception:
+                return False
+
+        wait(up, 20, "master process")
+
+    def kill() -> None:
+        procs[-1].kill()
+        procs[-1].wait()
+
+    def state() -> dict:
+        return call("GET", url + "/state", timeout=10)
+
+    def finished(*phases: str) -> dict:
+        return wait(lambda: (s := state())["rollout"] and s["rollout"]["phase"] in phases and not s["busy"] and s, 60, f"phases {phases}")
+
+    def running(board, op: str) -> bool:
+        return board.minion.op.get("op") == op and board.minion.op.get("state") == "running"
+
+    def start(name: str, tag: str, updater: str = "1.0.0+test") -> None:
+        put_file(url + "/file", make_file(root / name, tag, "", updater), lambda n: None, threading.Event())
+        call("POST", url + "/start", {"confirm": True})
+
+    def crash_at(board, op: str, phase: Optional[str] = None) -> None:
+        # Служба падает, пока плата выполняет операцию; затем плата заканчивает её, служба поднимается снова
+        wait(lambda: running(board, op) and (not phase or state()["rollout"]["phase"] == phase), 30, f"{op} on {board.dir.name}")
+        kill()
+        gate.set()
+        wait(lambda: board.minion.op.get("state") in ("ok", "failed"), 30, f"{op} finished on {board.dir.name}")
+        gate.clear()
+
+    before = [b.tag() for b in boards]
+    gate = threading.Event()
+    try:
+        launch()
+
+        # Доставка: после перезапуска доставленное удаляется, версии прежние
+        b2.hooks[("install.sh", "--prepare", "minion")] = lambda: not gate.wait(30)
+        start("c1.tar", "2026-11-24-0800-c100001")
+        crash_at(b2, "prepare")
+        b2.hooks.clear()
+        launch()
+        s = finished("failed", "rolled_back", "done")
+        assert s["rollout"]["phase"] == "failed" and [b.tag() for b in boards] == before, s["rollout"]["events"]
+        assert "во время доставки" in s["last_error"]["text"], s["last_error"]
+        clean(boards, "discard after a crash in delivery")
+
+        # Установка на платах: после перезапуска общий откат
+        b2.hooks[("install.sh", "", "minion")] = lambda: not gate.wait(30)
+        start("c2.tar", "2026-11-24-0900-c200002")
+        crash_at(b2, "install")
+        b2.hooks.clear()
+        assert b2.tag() == "2026-11-24-0900-c200002"
+        launch()
+        s = finished("rolled_back", "failed", "done")
+        assert s["rollout"]["phase"] == "rolled_back" and [b.tag() for b in boards] == before, s["rollout"]["events"]
+        assert "во время установки" in s["last_error"]["text"], s["last_error"]
+        clean(boards, "discard after a crash in install")
+
+        # Часть мастера: после перезапуска обе роли мастера и платы возвращаются
+        master_before = b1.tag("master")
+        b1.hooks[("install.sh", "", "master")] = lambda: not gate.wait(30)
+        start("c3.tar", "2026-11-24-1000-c300003")
+        crash_at(b1, "install", "master")
+        b1.hooks.clear()
+        launch()
+        s = finished("rolled_back", "failed", "done")
+        assert s["rollout"]["phase"] == "rolled_back" and [b.tag() for b in boards] == before and b1.tag("master") == master_before, s["rollout"]["events"]
+        clean(boards, "discard after a crash in the master part")
+
+        # Откат: после перезапуска откат доводится, последняя ошибка — исходная причина отката
+        kill()
+        launch(attempts=1)
+        b2.unhealthy = {"2026-11-24-1100-c400004"}
+        b3.hooks[("rollback.sh", f"--to={before[2]}", "minion")] = lambda: not gate.wait(30)
+        start("c4.tar", "2026-11-24-1100-c400004")
+        crash_at(b3, "restore", "rollback")
+        b3.hooks.clear()
+        b2.unhealthy = set()
+        launch()
+        s = finished("rolled_back", "failed", "done")
+        assert s["rollout"]["phase"] == "rolled_back" and [b.tag() for b in boards] == before, s["rollout"]["events"]
+        error = s["last_error"]
+        assert error["board"]["id"] == "b2" and "не поднялись" in error["text"], error
+        clean(boards, "discard after a crash in rollback")
+        kill()
+        launch()
+        assert state()["last_error"] == error
+
+        # Между «готово» и рассылкой завершения: после перезапуска завершение и самообновление доводятся
+        b2.hooks["systemd-run"] = lambda: gate.wait(30)
+        start("c5.tar", "2026-11-24-1200-c500005", "1.0.1+test")
+        crash_at(b2, "finish", "done")
+        b2.hooks.clear()
+        launch()
+        s = wait(lambda: (s := state())["rollout"].get("finish_sent") and (s["rollout"].get("upgrade") or {}).get("checked") and s, 30, "finish resumed")
+        assert s["rollout"]["phase"] == "done" and [b.tag() for b in boards] == ["2026-11-24-1200-c500005"] * 3, s["rollout"]["events"]
+        assert [b.minion.cfg.version for b in boards] == ["1.0.1+test"] * 3 and s["last_error"] is None, s["last_error"]
+        assert all(row["finished"] for row in s["rollout"]["boards"] if not row["skipped"]), s["rollout"]["boards"]
+        clean(boards, "finish after a crash")
+    finally:
+        gate.set()
+        for proc in procs:
+            proc.kill()
+            proc.wait()
+
+
+if len(sys.argv) > 2 and sys.argv[1] == "--master":
+    serve_master(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")))
+else:
+    main()

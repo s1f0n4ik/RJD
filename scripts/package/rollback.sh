@@ -87,13 +87,19 @@ else
 	[[ -z "$TO" || "$TO" == "$TARGET_TAG" ]] || die "версии $TO на устройстве нет: текущая $CURRENT_TAG, предыдущая ${PREV_TAG:-нет}"
 
 	# Образы предыдущей версии должны лежать на устройстве: сети тут нет.
+	# Перечень — из compose, по которому версия поднимется после переключения
+	TARGET_COMPOSE=docker-compose.yml
+	[[ -f docker-compose.prev.yml ]] && TARGET_COMPOSE=docker-compose.prev.yml
+	# Отдельной командой: ошибка внутри < <(...) не останавливает скрипт даже при pipefail, и пустой
+	# перечень пропустил бы проверку до docker compose down
+	IMAGES=$(TAG="$TARGET_TAG" docker compose -f "$TARGET_COMPOSE" config --images) || die "не читается $TARGET_COMPOSE"
+	[[ -n "$IMAGES" ]] || die "в $TARGET_COMPOSE нет ни одного образа"
 	MISSING=()
 	while read -r img; do
-		base="${img%:*}"
-		if ! docker image inspect "$base:$TARGET_TAG" >/dev/null 2>&1; then
-			MISSING+=("$base:$TARGET_TAG")
+		if ! docker image inspect "$img" >/dev/null 2>&1; then
+			MISSING+=("$img")
 		fi
-	done < <(TAG="$CURRENT_TAG" docker compose config --images)
+	done <<< "$IMAGES"
 
 	if [[ ${#MISSING[@]} -gt 0 ]]; then
 		die "нет образов предыдущей версии: ${MISSING[*]}"

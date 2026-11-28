@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import shutil
 import threading
@@ -12,7 +13,7 @@ from typing import Callable, Optional
 
 from app import package
 from app.common import Config, StepError, backend_token, fmt_size, read_json, release_key, release_label, write_json
-from app.web import Cancelled, HttpError, Request, Routes, Unreachable, call, put_file
+from app.web import CHUNK, Cancelled, HttpError, Request, Routes, Unreachable, call, put_file
 
 logger = logging.getLogger(__name__)
 # Фазы, в которых система занята обновлением: мастер запрещает смену профиля и запись паспорта
@@ -51,7 +52,11 @@ class Master:
         self.rollout = read_json(self.rollout_file)
         # Платы, пропавшие во время установки: вернутся на прежнюю версию, когда появятся
         self.pending: dict = read_json(self.pending_file) or {}
+        # Последняя ошибка обновления: переживает перезапуски, сбрасывается только успешной установкой
+        self.error_file = cfg.state_dir / "last-error.json"
+        self.last_error = read_json(self.error_file)
         self.uploading = False
+        self.upgrade_watch: Optional[threading.Thread] = None
         self.cancel = threading.Event()
         self.abort = threading.Event()
         self.restorer: Optional[threading.Thread] = None
@@ -97,12 +102,12 @@ class Master:
 
     def probe(self, device: dict) -> dict:
         board = {**device, "online": False, "updater": False, "roles": [], "versions": {}, "prevs": {},
-                 "op": None, "disk": None, "updater_version": None}
+                 "op": None, "disk": None, "updater_version": None, "upgrade": None}
         try:
             status = call("GET", self.cfg.board_url(device["ip"], False) + "/status", timeout=3)
             board.update(online=True, updater=True, roles=status.get("roles") or [], versions=status.get("versions") or {},
                          prevs=status.get("prev") or {}, op=status.get("op"), disk=status.get("disk"),
-                         updater_version=status.get("updater"))
+                         updater_version=status.get("updater"), upgrade=status.get("upgrade"))
         except (Unreachable, HttpError):
             board["online"] = self.mc_alive(device["ip"])
         board["master"] = "master" in board["roles"]
@@ -143,7 +148,7 @@ class Master:
             pending = [{"id": key, "name": item["name"]} for key, item in self.pending.items()]
             result = {"system": self.system(boards), "boards": [self._board_view(b) for b in boards],
                       "file": self._file_view(info), "rollout": rollout, "pending": pending,
-                      "busy": busy, "uploading": self.uploading, "now": time.time()}
+                      "busy": busy, "uploading": self.uploading, "last_error": self.last_error, "now": time.time()}
         result["checks"] = self.checks(boards) if info and not busy else []
         return result
 
@@ -154,7 +159,7 @@ class Master:
         manifest = info["manifest"]
         components = manifest.get("components") or []
         base = manifest["base"] or None
-        return {"name": info.get("name") or "", "size": info["size"], "size_label": fmt_size(info["size"]),
+        return {"name": info.get("name") or "", "size": info["size"], "size_label": fmt_size(info["size"]), "sha256": info.get("sha256"),
                 "uploaded": info["uploaded"], "tag": manifest["tag"], "label": release_label(manifest["tag"]),
                 "base": base, "base_label": release_label(base) if base else None, "kind": "delta" if base else "full",
                 "changed": sum(1 for c in components if c.get("changed")), "total": len(components)}
@@ -174,8 +179,8 @@ class Master:
             return _check("err", "Идёт смена профиля", "Обновление можно запустить, когда смена профиля закончится.")
         return None
 
-    def checks(self, boards: list[dict]) -> list[dict]:
-        manifest = self.file["manifest"]
+    def checks(self, boards: list[dict], info: Optional[dict] = None) -> list[dict]:
+        manifest = (info or self.file)["manifest"]
         base = manifest["base"]
         system = self.system(boards)
         online = [b for b in boards if b["online"]]
@@ -242,12 +247,22 @@ class Master:
             free = shutil.disk_usage(self.upload_dir).free
             if request.length > free:
                 raise HttpError(507, f"Not enough disk space: the file takes {request.length} bytes, {free} free")
+            digest = hashlib.sha256()
+
+            def read(size: int = -1) -> bytes:
+                data = request.read(size)
+                digest.update(data)
+                return data
+
             try:
-                manifest = package.unpack(request.read, incoming)
+                manifest = package.unpack(read, incoming)
             except package.PackageError as e:
                 raise HttpError(400, str(e)) from None
+            # Хвост архива после последней части тоже входит в sha256 файла
+            while read(CHUNK):
+                pass
             info = {"name": urllib.parse.unquote(request.headers.get("X-File-Name") or ""), "size": request.length,
-                    "uploaded": time.time(), "manifest": manifest}
+                    "sha256": digest.hexdigest(), "uploaded": time.time(), "manifest": manifest}
             with self.lock:
                 if self.busy():
                     raise HttpError(409, "An update is running")
@@ -288,12 +303,19 @@ class Master:
     def start(self, request: Request) -> dict:
         body = request.json()
         boards = self.poll()
-        checks = self.checks(boards) if self.file else []
+        checks_file = self.file
+        checks = self.checks(boards, checks_file) if checks_file else []
         with self.lock:
             if self.busy():
                 raise HttpError(409, "An update is already running")
+            self._check_pending(boards)
             if not self.file:
                 raise HttpError(409, "No update file")
+            if self.file is not checks_file:
+                raise HttpError(409, "The update file changed during the pre-start checks")
+            expected = body.get("sha256")
+            if expected is not None and (not isinstance(expected, str) or expected.lower() != self.file.get("sha256")):
+                raise HttpError(409, "The uploaded file does not match the expected sha256")
             if any(c["level"] == "err" for c in checks):
                 raise HttpError(409, "Pre-start checks failed")
             if any(c["title"] == OLDER for c in checks) and not body.get("confirm"):
@@ -309,6 +331,7 @@ class Master:
         with self.lock:
             if self.busy():
                 raise HttpError(409, "An update is already running")
+            self._check_pending(boards)
             ready = [b for b in boards if b["online"]]
             if any(not b["updater"] for b in ready):
                 raise HttpError(409, "Some online boards have no update service")
@@ -321,6 +344,14 @@ class Master:
                 raise HttpError(409, f"No previous version on: {', '.join(missing)}")
             self._begin("revert", self.system(boards)["prev"], boards, lambda b: dict(b["prevs"]))
         return self.state()
+
+    def _check_pending(self, boards: list[dict]) -> None:
+        # Плата на связи ещё ждёт возврата прошлой раскатки: её фоновый /restore и DELETE /package
+        # иначе пришли бы посреди новой. Пропавшие платы новую раскатку не держат: в неё они не входят
+        online = {b["id"] for b in boards if b["online"]}
+        waiting = [item["name"] for device_id, item in self.pending.items() if device_id in online]
+        if waiting:
+            raise HttpError(409, f"The previous rollback is still being finished on: {', '.join(waiting)}")
 
     def cancel_update(self, request: Request) -> dict:
         with self.lock:
@@ -340,11 +371,17 @@ class Master:
                      "master": "wait" if b["master"] else "na", "check": "wait"}
             rows.append({"id": b["id"], "name": b["name"], "ip": b["ip"], "url": b["url"], "roles": b["roles"],
                          "master": b["master"], "skipped": not joined, "from": dict(b["versions"]) if joined else {},
-                         "to": targets(b) if joined else {}, "steps": steps if joined else None,
-                         "progress": None, "error": None, "lost": False})
+                         "to": targets(b) if joined else {}, "updater": b["updater_version"], "steps": steps if joined else None,
+                         "progress": None, "error": None, "lost": False, "restore_error": None})
         self.rollout = {"id": uuid.uuid4().hex, "kind": kind, "phase": "delivery" if kind == "update" else "install",
                         "target": target, "target_label": release_label(target), "from": system["version"],
                         "from_label": system["label"], "started": time.time(), "finished": None, "boards": rows, "events": []}
+        # Платы, на которых после раскатки служба обновления переходит на версию из файла
+        manifest = self.file["manifest"] if kind == "update" else {}
+        version = manifest.get("updater_version")
+        if version and any(part["path"] == "updater.deb" for part in manifest["parts"]):
+            self.rollout["upgrade"] = {"to": version, "checked": False,
+                                       "boards": [row["id"] for row in rows if not row["skipped"] and row["updater"] != version]}
         self.cancel.clear()
         self.abort.clear()
         self._save()
@@ -361,6 +398,19 @@ class Master:
         with self.lock:
             self.rollout["events"].append({"t": time.time(), "text": text, "level": level})
             self._save()
+
+    def _note_error(self, text: str, row: Optional[dict] = None, phase: Optional[str] = None) -> None:
+        rollout = self.rollout or {}
+        error = {"t": time.time(), "phase": phase or rollout.get("phase"), "kind": rollout.get("kind"),
+                 "board": {"id": row["id"], "name": row["name"]} if row else None, "tag": rollout.get("target"), "text": text}
+        with self.lock:
+            self.last_error = error
+            write_json(self.error_file, error)
+
+    def _clear_error(self) -> None:
+        with self.lock:
+            self.last_error = None
+            self.error_file.unlink(missing_ok=True)
 
     def _step(self, row: dict, step: str, value: str) -> None:
         with self.lock:
@@ -387,6 +437,7 @@ class Master:
                 self._install_all()
         except Exception as e:
             logger.exception("Rollout failed")
+            self._note_error(f"внутренняя ошибка службы обновления: {e}")
             self._event(f"Внутренняя ошибка службы обновления: {e}", "err")
             if self.rollout["phase"] in ("install", "master"):
                 self._rollback()
@@ -418,14 +469,76 @@ class Master:
                 self._phase("failed", True)
             return
         if self._install_all():
-            # Своя плата последней и без ожидания: самообновление перезапустит и эту службу
-            for row in sorted(rows, key=lambda r: r["master"]):
+            self._finish_boards()
+
+    def _unfinished(self) -> list[dict]:
+        return [row for row in self._participants() if not row.get("finished")]
+
+    def _finish_boards(self) -> None:
+        # Своя плата последней и без ожидания: самообновление перезапустит и эту службу
+        for row in sorted(self._unfinished(), key=lambda r: r["master"]):
+            try:
+                call("POST", row["url"] + "/finish", {}, timeout=15)
+                with self.lock:
+                    row["finished"] = True
+                    self._save()
+                if not row["master"]:
+                    self._wait_op(row, "finish", 120)
+            except (StepError, Unreachable, HttpError) as e:
+                logger.warning(f"Finish on {row['id']} failed: {e}")
+        with self.lock:
+            self.rollout["finish_sent"] = True
+            self._save()
+        self._ensure_upgrade_watch()
+
+    def _ensure_upgrade_watch(self) -> None:
+        with self.lock:
+            rollout = self.rollout or {}
+            upgrade = rollout.get("upgrade")
+            watching = self.upgrade_watch and self.upgrade_watch.is_alive() and self.upgrade_watch.name == rollout.get("id")
+            if rollout.get("phase") == "done" and upgrade and not upgrade["checked"] and not watching:
+                self.upgrade_watch = threading.Thread(target=self._watch_upgrade, args=(self.rollout,), name=rollout["id"], daemon=True)
+                self.upgrade_watch.start()
+
+    def _watch_upgrade(self, rollout: dict) -> None:
+        # Итог самообновления службы на платах: сбой или отсутствие новой версии к сроку — последняя ошибка
+        upgrade = rollout["upgrade"]
+        rows = {row["id"]: row for row in rollout["boards"] if not row["skipped"] and row["id"] in upgrade["boards"]}
+        deadline = (rollout.get("finished") or time.time()) + self.cfg.upgrade_timeout
+
+        def fail(row: dict, text: str) -> bool:
+            # Новая раскатка заменила эту: её итог больше не записывается
+            with self.lock:
+                if self.rollout is not rollout:
+                    return False
+            self._note_error(text, row, "updater")
+            self._event(f"«{row['name']}»: {text}", "err")
+            return True
+
+        while rows:
+            for device_id, row in list(rows.items()):
                 try:
-                    call("POST", row["url"] + "/finish", {}, timeout=15)
-                    if not row["master"]:
-                        self._wait_op(row, "finish", 120)
-                except (StepError, Unreachable, HttpError) as e:
-                    logger.warning(f"Finish on {row['id']} failed: {e}")
+                    status = call("GET", row["url"] + "/status", timeout=3)
+                except (Unreachable, HttpError):
+                    status = None
+                outcome = (status or {}).get("upgrade") or {}
+                if status and status.get("updater") == upgrade["to"] and outcome.get("state") in (None, "ok"):
+                    rows.pop(device_id)
+                elif outcome.get("to") == upgrade["to"] and outcome.get("state") == "failed":
+                    if not fail(row, outcome.get("error") or "сбой самообновления службы обновления"):
+                        return
+                    rows.pop(device_id)
+            if rows and time.time() > deadline:
+                for row in rows.values():
+                    if not fail(row, f"служба обновления не перешла на {upgrade['to']} за {_minutes(self.cfg.upgrade_timeout)}"):
+                        return
+                break
+            if rows:
+                time.sleep(self.cfg.poll_every * 3)
+        with self.lock:
+            upgrade["checked"] = True
+            if self.rollout is rollout:
+                self._save()
 
     def _install_all(self) -> bool:
         rows = self._participants()
@@ -447,6 +560,7 @@ class Master:
             self._event(f"Все платы прошли проверку, система на {label}" if update else f"Все платы в сети на {label}", "ok")
             if update:
                 self._drop_file()
+                self._clear_error()
             self._phase("done", True)
         return True
 
@@ -476,6 +590,7 @@ class Master:
                     row["steps"][step] = "fail"
             row.update(error=reason, lost=lost)
             self._save()
+        self._note_error(reason, row)
         self._event(f"«{row['name']}»: {reason}", "err")
         self.abort.set()
 
@@ -546,6 +661,26 @@ class Master:
         self._event(f"«{row['name']}»: файл доставлен", "ok")
 
     def _install(self, row: dict, role: str) -> None:
+        # Сбой установки или проверки повторяется; пропажа платы и сбой соседней платы — сразу к откату
+        attempts = max(1, self.cfg.install_attempts)
+        for attempt in range(1, attempts + 1):
+            try:
+                self._install_once(row, role, attempt == 1)
+                return
+            except BoardLost:
+                raise
+            except StepError as e:
+                if attempt == attempts or self.abort.is_set():
+                    raise
+                self._event(f"«{row['name']}»: {e}; повтор {attempt + 1} из {attempts} через {round(self.cfg.retry_pause)} с", "err")
+            with self.lock:
+                if row["steps"]["check"] == "run":
+                    row["steps"]["check"] = "wait"
+                self._save()
+            if self.abort.wait(self.cfg.retry_pause):
+                raise Aborted()
+
+    def _install_once(self, row: dict, role: str, first: bool) -> None:
         update = self.rollout["kind"] == "update"
         tag = row["to"].get(role)
         if not tag:
@@ -555,7 +690,7 @@ class Master:
         if update:
             self._call(row, "POST", "/install", {"roles": [role]})
         else:
-            self._call(row, "POST", "/restore", {"to": {role: tag}, "fresh": role == "minion"})
+            self._call(row, "POST", "/restore", {"to": {role: tag}, "fresh": first and role == "minion"})
         self._wait_op(row, "install" if update else "restore", 1800)
         word = "установлена" if update else "возвращена"
         if role == "master":
@@ -664,22 +799,29 @@ class Master:
                 with self.lock:
                     row["lost"] = True
             except StepError as e:
+                with self.lock:
+                    row["restore_error"] = str(e)
+                self._note_error(f"откат не удался: {e}", row, "rollback")
                 self._event(f"«{row['name']}»: откат не удался: {e}", "err")
 
         with ThreadPoolExecutor(max_workers=max(1, len(rows))) as pool:
             list(pool.map(restore, rows))
         lost = [row for row in rows if row["lost"]]
+        failed = [row for row in rows if row.get("restore_error")]
         with self.lock:
-            for row in lost:
-                self.pending[row["id"]] = {"name": row["name"], "url": row["url"], "to": self._restore_targets(row),
-                                           "label": label}
+            for row in lost + failed:
+                self.pending[row["id"]] = {"name": row["name"], "url": row["url"], "master": row["master"], "to": self._restore_targets(row),
+                                           "label": label, "failed": bool(row.get("restore_error")), "rollout": self.rollout["id"]}
             write_json(self.pending_file, self.pending)
+        if failed:
+            names = ", ".join(f"«{row['name']}»" for row in failed)
+            self._event(f"Откат не завершён: {names} не вернулись на {label}, служба повторяет возврат", "err")
         if lost:
             names = ", ".join(f"«{row['name']}»" for row in lost)
             self._event(f"Платы в сети возвращены на {label}, {names} вернётся сама, когда появится в сети", "back")
-        else:
+        elif not failed:
             self._event(f"Все платы в сети возвращены на {label}", "back")
-        self._phase("rolled_back", True)
+        self._phase("rollback_failed" if failed else "rolled_back", True)
         self._ensure_restorer()
 
     def _ensure_restorer(self) -> None:
@@ -688,6 +830,14 @@ class Master:
                 self.restorer = threading.Thread(target=self._restore_pending, daemon=True)
                 self.restorer.start()
 
+    def _pending_url(self, device_id: str, item: dict) -> str:
+        # Адрес платы мог смениться (DHCP): берётся текущий из реестра, а не записанный при откате.
+        # В записях прежних версий признака мастера нет — для них остаётся записанный адрес
+        device = next((d for d in self.registry() if d["id"] == device_id), None)
+        if device and device["ip"] and "master" in item:
+            return self.cfg.board_url(device["ip"], item["master"])
+        return item["url"]
+
     def _restore_pending(self) -> None:
         while True:
             with self.lock:
@@ -695,28 +845,54 @@ class Master:
             if not items:
                 return
             for device_id, item in items.items():
-                row = {"id": device_id, "url": item["url"]}
+                if item.get("retry_at", 0) > time.time():
+                    continue
+                url = self._pending_url(device_id, item)
+                row = {"id": device_id, "url": url}
                 try:
-                    op = call("GET", item["url"] + "/status", timeout=3).get("op") or {}
+                    op = call("GET", url + "/status", timeout=3).get("op") or {}
                     if op.get("state") == "running":
                         continue
                     if item["to"]:
-                        call("POST", item["url"] + "/restore", {"to": item["to"]}, timeout=15)
+                        call("POST", url + "/restore", {"to": item["to"]}, timeout=15)
                         self._wait_op(row, "restore", 1800)
-                    reply = call("DELETE", item["url"] + "/package", timeout=15)
+                    reply = call("DELETE", url + "/package", timeout=15)
                     if reply.get("op"):
                         self._wait_op(row, "discard", 600)
-                except (StepError, Unreachable, HttpError) as e:
+                except (BoardLost, Unreachable) as e:
                     logger.info(f"Pending restore of {device_id} not done yet: {e}")
+                    continue
+                except (StepError, HttpError) as e:
+                    # Плата на связи, но возврат не прошёл: следующая попытка не раньше чем через retry_failed
+                    logger.warning(f"Pending restore of {device_id} failed: {e}")
+                    with self.lock:
+                        item["retry_at"] = time.time() + self.cfg.retry_failed
+                        write_json(self.pending_file, self.pending)
                     continue
                 with self.lock:
                     self.pending.pop(device_id, None)
                     write_json(self.pending_file, self.pending)
-                    for board in (self.rollout or {}).get("boards") or []:
+                    # Записи прежних версий без rollout относятся к раскатке, что была текущей при их записи
+                    owner = item.get("rollout") or (self.rollout or {}).get("id")
+                    rollout = self.rollout if (self.rollout or {}).get("id") == owner else None
+                    # Строки другой (более новой) раскатки не трогаются
+                    for board in (rollout or {}).get("boards") or []:
                         if board["id"] == device_id:
-                            board["lost"] = False
-                if self.rollout:
-                    self._event(f"«{item['name']}» снова в сети и возвращена на {item['label']}", "back")
+                            board.update(lost=False, restore_error=None)
+                            for step in ("install", "master"):
+                                if item.get("failed") and board["steps"] and board["steps"][step] in ("run", "ok"):
+                                    board["steps"][step] = "back"
+                    left = [other for other in self.pending.values() if other.get("failed") and other.get("rollout") == item.get("rollout")]
+                    if rollout and rollout["phase"] == "rollback_failed" and not left:
+                        rollout["phase"] = "rolled_back"
+                    if self.rollout:
+                        self._save()
+                word = "возвращена" if item.get("failed") else "снова в сети и возвращена"
+                if rollout:
+                    self._event(f"«{item['name']}» {word} на {item['label']}", "back")
+                else:
+                    # Раскатка уже другая: в её журнал чужой возврат не пишется
+                    logger.info(f"Pending restore of {device_id} for rollout {owner} done: {word} на {item['label']}")
             time.sleep(self.cfg.poll_every * 10)
 
     def _resume(self) -> None:
@@ -725,12 +901,21 @@ class Master:
             def resume() -> None:
                 if phase == "delivery":
                     self._parallel(self._discard, self._participants())
+                    self._note_error("служба обновления перезапустилась во время доставки")
                     self._event("Служба обновления перезапустилась, доставка прервана, на платах ничего не изменилось", "err")
                     self._phase("failed", True)
                 else:
-                    self._event("Служба обновления перезапустилась во время установки", "err")
+                    if phase != "rollback":
+                        self._note_error("служба обновления перезапустилась во время установки")
+                    self._event("Служба обновления перезапустилась во время установки" if phase != "rollback"
+                                else "Служба обновления перезапустилась во время отката, откат продолжается", "err")
                     self._rollback()
 
             self.worker = threading.Thread(target=resume, daemon=True)
             self.worker.start()
+        elif phase == "done" and self.rollout.get("kind") == "update" and (not self.rollout.get("finish_sent") or self._unfinished()):
+            self.worker = threading.Thread(target=self._finish_boards, daemon=True)
+            self.worker.start()
         self._ensure_restorer()
+        if not (self.worker and self.worker.is_alive()):
+            self._ensure_upgrade_watch()

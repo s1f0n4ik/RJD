@@ -342,7 +342,8 @@ mkdir -p "$INSTALL_DIR"
 
 # Compose предыдущей версии остаётся рядом: без него откат поднимет старые
 # образы по новому описанию сервисов.
-if [[ -f "$INSTALL_DIR/docker-compose.yml" ]]; then
+# Переустановка той же версии (повтор службой обновления) его не трогает.
+if [[ -f "$INSTALL_DIR/docker-compose.yml" && "$OLD_TAG" != "$PKG_TAG" ]]; then
 	cp "$INSTALL_DIR/docker-compose.yml" "$INSTALL_DIR/docker-compose.prev.yml"
 fi
 

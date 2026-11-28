@@ -11,12 +11,13 @@ from typing import Callable, Optional
 
 from app import package
 from app.common import ROLES, Config, OpLog, Runner, StepError, fmt_size, read_env, read_json, read_text, release_label, write_json
-from app.web import HttpError, Request, Routes
+from app.web import CHUNK, HttpError, Request, Routes
 
 logger = logging.getLogger(__name__)
 ROLE_TEXT = {"minion": "исполнителя", "master": "мастера"}
 # install.sh и rollback.sh в этом режиме ничего не спрашивают
 UNATTENDED = {"VARAN_UNATTENDED": "1"}
+UPGRADE_SCRIPT = Path(__file__).resolve().parent / "upgrade.sh"
 
 
 def _healthy(status: str) -> bool:
@@ -93,6 +94,7 @@ class Minion:
             "prev": {role: read_env(self.cfg.role_dir(role) / ".env", "PREV_TAG") or None for role in roles},
             "op": dict(self.op) or None,
             "staged": (manifest or {}).get("tag"),
+            "upgrade": read_json(self.cfg.state_dir / "upgrade.json"),
             "master_ip": self.master_ip(),
             "disk": {"free": usage.free, "total": usage.total},
         }
@@ -193,6 +195,15 @@ class Minion:
         except package.PackageError as e:
             self.log.write(f"часть {path} отвергнута: {e}")
             raise HttpError(400, str(e)) from None
+        except OSError as e:
+            # Остаток тела дочитывается: иначе мастер увидит обрыв связи вместо ответа
+            try:
+                while request.read(CHUNK):
+                    pass
+            except HttpError:
+                pass
+            self.log.write(f"часть {path} не записана: {e}")
+            raise HttpError(507, f"Part {path} was not written: {e}") from None
         finally:
             with self.lock:
                 self.receiving -= 1
@@ -278,8 +289,13 @@ class Minion:
             self.log.write("файлы выпуска удалены")
             if upgrade:
                 self.log.write(f"обновление службы обновления {self.cfg.version} -> {manifest['updater_version']}")
+                # Сценарий работает копией вне каталога службы: dpkg и возврат меняют файлы в /opt/varan-updater
+                script = self.cfg.state_dir / "upgrade.sh"
+                shutil.copyfile(UPGRADE_SCRIPT, script)
+                (self.cfg.state_dir / "upgrade.json").unlink(missing_ok=True)
                 unit = f"varan-updater-upgrade-{int(time.time())}"
-                code = self.run(["systemd-run", f"--unit={unit}", "--collect", "dpkg", "-i", str(target)], self.log.write)
+                code = self.run(["systemd-run", f"--unit={unit}", "--collect", "bash", str(script), str(target),
+                                 str(self.cfg.state_dir), self.cfg.version, manifest["updater_version"]], self.log.write)
                 if code != 0:
                     raise StepError(f"systemd-run завершился с кодом {code}")
 
