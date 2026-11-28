@@ -24,8 +24,8 @@ export const readPath = (source: unknown, path: string): unknown =>
             source,
         );
 
-// Значение, которое паспорт изменил относительно профиля; null — совпадает с профилем
-export function passportWas(workspace: Workspace, kind: string, key: string, path: string): { was: unknown } | null {
+// Значение в выбранной версии, если после неё поле изменили; null — как в версии
+export function changedFrom(workspace: Workspace, kind: string, key: string, path: string): { was: unknown } | null {
     const entry = workspace.entities[kind]?.[key];
     const base = workspace.base[kind]?.[key];
     if (!entry || entry.state === 'profile' || !base) return null;
@@ -79,11 +79,10 @@ export const printable = (value: unknown, path = ''): string =>
                 ? JSON.stringify(value)
                 : String(value);
 
-export interface PassportDifference {
+export interface ProfileChange {
     kind: string;
     key: string;
     name: string;
-    conflict: boolean;
 }
 
 export const KIND_LABELS: Record<string, string> = {
@@ -97,7 +96,6 @@ export const KIND_LABELS: Record<string, string> = {
     integration: 'АС КРСПС',
     layout: 'Раскладка',
     machine: 'Машина',
-    binding: 'Привязка устройства',
     calibration: 'Калибровка',
     correction_link: 'Связь калибровки',
     preset: 'Пресет 360',
@@ -112,23 +110,23 @@ export function entityName(definition: Definition, kind: string, key: string): s
     return String(body.name || key);
 }
 
-// Отличия машины от профиля; привязки и карточка машины живут в паспорте отдельно
-export function passportDifferences(workspace: Workspace): PassportDifference[] {
-    const result: PassportDifference[] = [];
+// Изменения рабочего состояния после выбранной версии: по ним метки «изменено с vN» и окно «Сохранить версию»
+export function profileChanges(workspace: Workspace): ProfileChange[] {
+    const result: ProfileChange[] = [];
     const definition = effectiveDefinition(workspace);
     for (const [kind, items] of Object.entries(workspace.entities))
-        for (const [key, entry] of Object.entries(items)) {
-            if (entry.state === 'profile' || kind === 'binding' || (kind === 'machine' && key === 'identity')) continue;
-            result.push({ kind, key, name: entityName(definition, kind, key), conflict: !!entry.profile_newer });
-        }
+        for (const [key, entry] of Object.entries(items))
+            if (entry.state !== 'profile') result.push({ kind, key, name: entityName(definition, kind, key) });
     for (const removed of workspace.removed)
-        result.push({
-            kind: removed.kind,
-            key: removed.key,
-            name: entityName(workspace.base, removed.kind, removed.key),
-            conflict: !!removed.profile_newer,
-        });
+        result.push({ kind: removed.kind, key: removed.key, name: entityName(workspace.base, removed.kind, removed.key) });
     return result;
+}
+
+// Изменения по разделам обзора, в порядке разделов
+export function changedSections(changes: ProfileChange[]): { section: SectionId; items: ProfileChange[] }[] {
+    return PROFILE_SECTIONS.map((section) => ({ section: section.id, items: changes.filter((item) => SECTION_OF[item.kind] === section.id) })).filter(
+        (group) => group.items.length,
+    );
 }
 
 export interface BrokenItem {
@@ -144,7 +142,6 @@ export interface BrokenItem {
 // Раздел обзора, где показывается сущность и её отличия от профиля
 export const SECTION_OF: Record<string, SectionId> = {
     place: 'places',
-    binding: 'places',
     camera: 'cameras',
     video_stream: 'neural',
     neural_slot: 'neural',
@@ -172,7 +169,6 @@ const MODULE_OF: Record<string, { label: string; to: string }> = {
     surround_output: { label: 'Система 360', to: '/surround' },
     layout: { label: 'Отображение', to: '/live' },
     integration: { label: 'АС КРСПС', to: '/krsps' },
-    binding: { label: 'Места и устройства', to: '/profiles/overview' },
 };
 
 function fieldLabel(field: string): string {

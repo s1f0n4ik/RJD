@@ -547,12 +547,12 @@ const SAVE_TEXT = (save: SaveState) =>
             : 'Изменения сохраняются сразу';
 
 // «Словари и соответствия», вариант М2: блоки слева, подробности справа; правка сохраняется сама
-export function MappingPage({ settings, defaults, catalog, cameras, passportIds, save, blocked, onRetry, onChange }: {
+export function MappingPage({ settings, defaults, catalog, cameras, changedIds, save, blocked, onRetry, onChange }: {
     settings: RulesSettings;
     defaults?: RulesSettings;
     catalog: NeuralModel[];
     cameras: CameraRef[];
-    passportIds: Set<string>;
+    changedIds: Set<string>;
     save: SaveState;
     // Причина, по которой правка не сохранится; пусто — сохранится
     blocked: string;
@@ -587,7 +587,7 @@ export function MappingPage({ settings, defaults, catalog, cameras, passportIds,
             title: model?.name ?? id,
             big: model ? rows.filter((row) => row.sent).length : '—',
             unit: model ? `из ${rows.length} ${plural(rows.length, 'класса', 'классов', 'классов')} в АС КРСПС` : 'конфигурации нет в профиле',
-            mods: passportIds.has(id) ? Math.max(1, rows.filter((row) => row.changed).length) : 0,
+            mods: changedIds.has(id) ? Math.max(1, rows.filter((row) => row.changed).length) : 0,
         };
     });
     const sideBlocks: NavBlock[] = [

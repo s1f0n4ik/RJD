@@ -44,7 +44,7 @@ export const NAV: NavItem[] = [
     { to: '/',         label: 'Главная',             icon: 'home' },
     { to: '/devices',  label: 'Устройства',          icon: 'dev',   desc: 'Одноплатники: состояние и маршрутизация', admin: true },
     {
-        to: '/profiles', label: 'Профили', icon: 'kit', desc: 'Профиль машины, паспорт, словари и соответствия', admin: true,
+        to: '/profiles', label: 'Профили', icon: 'kit', desc: 'Профиль машины, версии, словари и соответствия', admin: true,
         sub: CONFIG_SECTIONS.map(s => ({ to: `/profiles/${s.id}`, label: s.label, n: '' })),
     },
     {

@@ -1,33 +1,23 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Link } from 'react-router-dom';
 import { Icon, type IconName } from '../../app/Icons';
-import { Select } from '../../app/Select';
-import type { Device } from '../../services/devices';
 import { reducedMotion } from '../../app/motion';
 
 // Перелёт машины из левой колонки на середину карточки и раскрытие слоя смены
 const FLIGHT_MS = 700;
 const FLIGHT_EASE = 'cubic-bezier(.65,0,.35,1)';
-import { grow, shrink, useEditMode } from './edit-mode';
-import { savedAt, timezoneLabel, versionNumber, type Profile, type Source } from './library-api';
+import { savedAt, timezoneLabel, versionNumber, type MachineCard, type Profile } from './library-api';
 import { KIND_TITLE, machineImage, machineKind, type MachineKind } from './machine-kind';
 import { MenuPop } from './MenuPop';
 
+// Место — устройство системы: модули, которые оно умеет, и включённые в профиле
 export interface HeroPlace {
     key: string;
     name: string;
+    ip: string;
+    online: boolean;
+    available: string[];
     modules: string[];
-    device: string;
-    // Место только этой машины: в профиле его нет
-    added: boolean;
-    // На месте есть камеры, потоки или схемы: убрать его нельзя
-    used: boolean;
-}
-
-// Правка мест: привязки, новые и изменённые места машины, убранные места машины
-export interface PlacesChange {
-    bindings: Record<string, string>;
-    places: { key: string; name: string; modules: string[] }[];
-    removed: string[];
 }
 
 export interface HeroModule {
@@ -39,314 +29,236 @@ export interface HeroModule {
 export interface HeroActions {
     onPick: (id: string) => void;
     onDelete: (id: string) => void;
+    onNew: () => void;
     onImport: () => void;
     onExport: () => void;
     onVersions: () => void;
-    onUpdate: () => void;
-    onResetAll: () => void;
-    onFold: () => void;
+    onSave: () => void;
+    onPull: () => void;
 }
 
 const MODULE_LABELS: Record<string, string> = { neural: 'Тех. зрение', birdview: '360' };
-const PLACE_KINDS = ['birdview', 'neural'];
 export const placeModules = (modules: string[]) => modules.map((module) => MODULE_LABELS[module] ?? module).join(', ');
 // Пояса для карточки: UTC+2…UTC+11 и текущий, если он вне списка
 const ZONES = Array.from({ length: 10 }, (_, index) => (index + 2) * 60);
 const plural = (count: number, one: string, few: string, many: string) =>
     count % 10 === 1 && count % 100 !== 11 ? one : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? few : many;
 
-// Карточка машины: одни и те же поля в просмотре и правке, режим меняет только оформление
-function MachineCard({ identity, settings, lock, onSave }: {
-    identity: Source;
-    settings: Source;
-    lock: string;
-    onSave: (identity: Source, settings: Source) => Promise<boolean>;
+// Панель правки карточки по «Изменить»: поля, сетка поясов, Отмена/Сохранить; не помещается снизу — открывается вверх
+function CardPanel({ anchor, card, onClose, onSave }: {
+    anchor: RefObject<HTMLButtonElement | null>;
+    card: MachineCard;
+    onClose: () => void;
+    onSave: (card: MachineCard) => Promise<boolean>;
 }) {
-    const root = useRef<HTMLDivElement>(null);
-    const zoneRef = useRef<HTMLButtonElement>(null);
-    const edit = useEditMode(root);
-    const saved = {
-        series: String(identity.series ?? ''),
-        serial: String(identity.serial ?? ''),
-        imei: String(identity.imei ?? ''),
-        tz: Number(settings.tz_offset_min ?? 180),
-    };
-    const [draft, setDraft] = useState(saved);
-    const [zones, setZones] = useState(false);
+    const [draft, setDraft] = useState(card);
     const [saving, setSaving] = useState(false);
-    const value = edit.editing ? draft : saved;
+    const [tried, setTried] = useState(false);
     const bad = !!draft.imei && draft.imei.length !== 15;
-    const start = () => {
-        setDraft(saved);
-        edit.enter();
-        requestAnimationFrame(() => root.current?.querySelector<HTMLInputElement>('input')?.focus());
-    };
+    const zones = ZONES.includes(card.tz_offset_min) ? ZONES : [...ZONES, card.tz_offset_min].sort((a, b) => a - b);
     const save = async () => {
+        setTried(true);
+        if (bad) return;
         setSaving(true);
-        const done = await onSave(
-            { ...identity, series: draft.series.trim(), serial: draft.serial.trim(), imei: draft.imei },
-            { ...settings, tz_offset_min: draft.tz },
-        );
+        const done = await onSave({ ...draft, series: draft.series.trim(), serial: draft.serial.trim() });
         setSaving(false);
-        if (done) edit.leave();
+        if (done) onClose();
     };
     const field = (key: 'series' | 'serial' | 'imei', label: string, props: Record<string, unknown>) => (
-        <label className="pf-mc-f">
+        <label className="pf-f">
             <span>{label}</span>
             <input
-                className={`pf-mc-in${key === 'series' ? '' : ' num'}${key === 'imei' && edit.editing && bad ? ' is-err' : ''}`}
-                value={value[key]}
-                readOnly={!edit.live}
-                tabIndex={edit.live ? undefined : -1}
-                aria-invalid={key === 'imei' && edit.editing && bad}
-                onChange={(event) =>
-                    setDraft((previous) => ({ ...previous, [key]: key === 'imei' ? event.target.value.replace(/\D/g, '') : event.target.value }))
-                }
+                className={`inp inp--text${key === 'series' ? '' : ' num'}${key === 'imei' && tried && bad ? ' is-err' : ''}`}
+                value={draft[key]}
+                aria-invalid={key === 'imei' && tried && bad}
+                onChange={(event) => {
+                    const value = key === 'imei' ? event.target.value.replace(/\D/g, '') : event.target.value;
+                    setDraft((previous) => ({ ...previous, [key]: value }));
+                    if (key === 'imei') setTried(false);
+                }}
                 {...props}
             />
         </label>
     );
-    const zoneList = ZONES.includes(value.tz) ? ZONES : [...ZONES, value.tz].sort((a, b) => a - b);
     return (
-        <div ref={root} className={`pf-mc${edit.live ? ' is-edit' : ''}`}>
-            <div className="pf-mc-h">
+        <MenuPop anchor={anchor} align="end" role="dialog" className="pf-card-pop" onClose={saving ? () => undefined : onClose}>
+            <div className="pf-card-h">
                 <b>Карточка машины</b>
-                <span>паспорт этой машины</span>
-                {edit.editing ? (
-                    <span className="pf-mc-act" data-edit-fade>
-                        {bad && <span className="pf-mc-err">IMEI — 15 цифр</span>}
-                        <button className="btn btn--sm" disabled={saving || !edit.live} onClick={() => edit.leave()}>
-                            Отмена
-                        </button>
-                        <button className="btn btn--sm btn--save" disabled={saving || bad || !edit.live} onClick={() => void save()}>
-                            {saving ? 'Сохранение…' : 'Сохранить'}
-                        </button>
-                    </span>
-                ) : (
-                    <button className="btn btn--sm btn--ghost pf-mc-edit" data-view-fade disabled={!!lock} onClick={start}>
-                        <Icon name="pen" size={14} />
-                        Изменить
-                    </button>
-                )}
+                <span>
+                    <Icon name="lock" size={12} />
+                    общая для всех профилей
+                </span>
             </div>
-            <div className="pf-mc-grid">
-                {field('series', 'Тип машины', { maxLength: 64, placeholder: edit.editing ? '' : '—' })}
-                {field('serial', 'Номер машины', { maxLength: 32, placeholder: edit.editing ? '' : '—' })}
-                {field('imei', 'IMEI КРСПС', { maxLength: 15, inputMode: 'numeric', placeholder: edit.editing ? '15 цифр' : '—' })}
-                <div className="pf-mc-f">
-                    <span>Часовой пояс</span>
-                    <button ref={zoneRef} className="pf-mc-in pf-mc-sel num" disabled={!edit.live} onClick={() => setZones((open) => !open)}>
-                        {timezoneLabel(value.tz)}
-                        <Icon name="chev" size={12} className="ico pf-caret" />
-                    </button>
-                    {zones && edit.live && (
-                        <MenuPop anchor={zoneRef} className="pf-pop--zones" onClose={() => setZones(false)}>
-                            {zoneList.map((minutes) => (
-                                <button
-                                    key={minutes}
-                                    className={`pf-pop-i${minutes === draft.tz ? ' is-on' : ''}`}
-                                    role="menuitemradio"
-                                    aria-checked={minutes === draft.tz}
-                                    onClick={() => {
-                                        setDraft((previous) => ({ ...previous, tz: minutes }));
-                                        setZones(false);
-                                    }}
-                                >
-                                    {timezoneLabel(minutes)}
-                                    {minutes === draft.tz && <Icon name="check" size={13} />}
-                                </button>
-                            ))}
-                        </MenuPop>
-                    )}
+            {field('series', 'Тип машины', { maxLength: 64, placeholder: 'Например, АС-01', autoFocus: true })}
+            {field('serial', 'Номер машины', { maxLength: 32 })}
+            {field('imei', 'IMEI КРСПС', { maxLength: 15, inputMode: 'numeric', placeholder: '15 цифр' })}
+            {tried && bad && <span className="pf-card-err">IMEI — 15 цифр</span>}
+            <div className="pf-f">
+                <span>Часовой пояс машины</span>
+                <div className="pf-tz" role="radiogroup" aria-label="Часовой пояс машины">
+                    {zones.map((minutes) => (
+                        <button
+                            key={minutes}
+                            className={`pf-tz-i num${minutes === draft.tz_offset_min ? ' is-on' : ''}`}
+                            role="radio"
+                            aria-checked={minutes === draft.tz_offset_min}
+                            onClick={() => setDraft((previous) => ({ ...previous, tz_offset_min: minutes }))}
+                        >
+                            {timezoneLabel(minutes)}
+                        </button>
+                    ))}
                 </div>
             </div>
+            <div className="pf-card-f">
+                <button className="btn btn--sm" disabled={saving} onClick={onClose}>
+                    Отмена
+                </button>
+                <button className="btn btn--sm btn--save" disabled={saving} onClick={() => void save()}>
+                    {saving ? 'Сохранение…' : 'Сохранить'}
+                </button>
+            </div>
+        </MenuPop>
+    );
+}
+
+// Карточка машины: одна на машину, общая для всех профилей; сама только показывает значения
+function MachineCardBlock({ card, lock, onSave }: { card: MachineCard; lock: string; onSave: (card: MachineCard) => Promise<boolean> }) {
+    const anchor = useRef<HTMLButtonElement>(null);
+    const [open, setOpen] = useState(false);
+    const field = (value: string, label: string, mono: boolean) => (
+        <label className="pf-mc-f">
+            <span>{label}</span>
+            <input className={`pf-mc-in${mono ? ' num' : ''}`} value={value} placeholder="—" readOnly tabIndex={-1} />
+        </label>
+    );
+    return (
+        <div className="pf-mc">
+            <div className="pf-mc-h">
+                <b>Карточка машины</b>
+                <span className="pf-mc-shared">
+                    <Icon name="lock" size={12} />
+                    общая для всех профилей машины
+                </span>
+                <button
+                    ref={anchor}
+                    className="btn btn--sm btn--ghost pf-mc-edit"
+                    disabled={!!lock}
+                    data-tip={lock || undefined}
+                    aria-expanded={open}
+                    onClick={() => setOpen((value) => !value)}
+                >
+                    <Icon name="pen" size={14} />
+                    Изменить
+                </button>
+            </div>
+            <div className="pf-mc-grid">
+                {field(card.series, 'Тип машины', false)}
+                {field(card.serial, 'Номер машины', true)}
+                {field(card.imei, 'IMEI КРСПС', true)}
+                <div className="pf-mc-f">
+                    <span>Часовой пояс</span>
+                    <button className="pf-mc-in pf-mc-sel num" disabled tabIndex={-1}>
+                        {timezoneLabel(card.tz_offset_min)}
+                    </button>
+                </div>
+            </div>
+            {open && <CardPanel anchor={anchor} card={card} onClose={() => setOpen(false)} onSave={onSave} />}
         </div>
     );
 }
 
-function DeviceValue({ device, id }: { device?: Device; id: string }) {
-    if (!id) return <b className="pf-muted">Не привязано</b>;
-    return (
-        <>
-            <b>{device?.name || id}</b>
-            <span className="num">{device?.ip ?? 'нет в реестре'}</span>
-        </>
-    );
-}
-
-// Места и устройства: просмотр списком; правка — устройство у каждого места, места только этой машины добавляются и убираются
-function PlacesBlock({ places, devices, lock, onSave }: {
+// Места — устройства системы: модули мест включаются и выключаются здесь, устройства добавляются в «Устройствах»
+function PlacesBlock({ places, lock, onSave }: {
     places: HeroPlace[];
-    devices: Device[];
     lock: string;
-    onSave: (change: PlacesChange) => Promise<boolean>;
+    onSave: (off: Record<string, string[]>) => Promise<boolean>;
 }) {
-    const root = useRef<HTMLDivElement>(null);
-    const edit = useEditMode(root);
-    const [rows, setRows] = useState<(HeroPlace & { fresh?: boolean })[]>([]);
+    const [editing, setEditing] = useState(false);
+    const [draft, setDraft] = useState<Record<string, string[]>>({});
     const [saving, setSaving] = useState(false);
-    // Новая строка раздвигает соседей после отрисовки
-    const grown = useRef('');
-    useLayoutEffect(() => {
-        if (!grown.current) return;
-        const row = root.current?.querySelector<HTMLElement>(`[data-place="${grown.current}"]`);
-        grown.current = '';
-        if (!row) return;
-        if (!reducedMotion()) grow(row, 6);
-        row.querySelector('input')?.focus();
-    });
-    const list = edit.editing ? rows : places;
-    const bad = rows.some((row) => row.added && !row.name.trim());
-    const patch = (key: string, value: Partial<HeroPlace>) => setRows((previous) => previous.map((row) => (row.key === key ? { ...row, ...value } : row)));
-    const add = () => {
-        const taken = new Set([...places, ...rows].map((row) => row.key));
-        let key = `machine-${Date.now().toString(36)}`;
-        while (taken.has(key)) key += '-1';
-        grown.current = key;
-        setRows((previous) => [...previous, { key, name: '', modules: [], device: '', added: true, used: false, fresh: true }]);
+    const modulesOf = (place: HeroPlace) => (editing ? draft[place.key] ?? place.modules : place.modules);
+    const toggle = (place: HeroPlace, module: string) => {
+        const on = modulesOf(place);
+        setDraft((previous) => ({
+            ...previous,
+            [place.key]: place.available.filter((item) => (item === module ? !on.includes(module) : on.includes(item))),
+        }));
     };
-    const drop = (key: string, element: HTMLElement | null) => {
-        const remove = () => setRows((previous) => previous.filter((row) => row.key !== key));
-        if (!element || reducedMotion()) remove();
-        else void shrink(element, 6).finished.then(remove);
-    };
-    const save = async () => {
-        const before = new Map(places.map((place) => [place.key, place]));
-        const change: PlacesChange = { bindings: {}, places: [], removed: places.filter((place) => place.added && !rows.some((row) => row.key === place.key)).map((place) => place.key) };
-        for (const row of rows) {
-            const was = before.get(row.key);
-            if (row.added && (!was || was.name !== row.name.trim() || was.modules.join() !== row.modules.join()))
-                change.places.push({ key: row.key, name: row.name.trim(), modules: row.modules });
-            if (!was || was.device !== row.device) change.bindings[row.key] = row.device;
-        }
-        if (!change.places.length && !change.removed.length && !Object.keys(change.bindings).length) {
-            edit.leave();
+    const done = async () => {
+        const off = Object.fromEntries(
+            places
+                .filter((place) => draft[place.key] && draft[place.key].join() !== place.modules.join())
+                .map((place) => [place.key, place.available.filter((module) => !draft[place.key].includes(module))]),
+        );
+        if (!Object.keys(off).length) {
+            setEditing(false);
             return;
         }
         setSaving(true);
-        const done = await onSave(change);
+        const saved = await onSave(off);
         setSaving(false);
-        if (!done) return;
-        setRows((previous) => previous.map((row) => ({ ...row, fresh: false })));
-        edit.leave();
+        if (saved) setEditing(false);
     };
     return (
-        <div ref={root} className={`pf-h-sec pf-pl${edit.live ? ' is-edit' : ''}`}>
+        <div className={`pf-h-sec pf-pl${editing ? ' is-edit' : ''}`}>
             <div className="pf-h-sec-row">
-                <span className="pf-h-sec-t">Места и устройства</span>
-                {edit.editing ? (
-                    <span className="pf-mc-act" data-edit-fade>
-                        {bad && <span className="pf-mc-err">У места нет названия</span>}
-                        <button className="btn btn--sm" disabled={saving || !edit.live} onClick={() => edit.leave()}>
-                            Отмена
-                        </button>
-                        <button className="btn btn--sm btn--save" disabled={saving || bad || !edit.live} onClick={() => void save()}>
-                            {saving ? 'Сохранение…' : 'Сохранить'}
-                        </button>
-                    </span>
-                ) : (
+                <span className="pf-h-sec-t">Места — устройства системы</span>
+                {!!places.length && (
                     <button
                         className="btn btn--sm btn--ghost pf-mc-edit"
-                        data-view-fade
-                        disabled={!!lock}
+                        disabled={saving || (!editing && !!lock)}
+                        data-tip={!editing && lock ? lock : undefined}
                         onClick={() => {
-                            setRows(places.map((place) => ({ ...place, modules: [...place.modules] })));
-                            edit.enter();
+                            if (editing) return void done();
+                            setDraft({});
+                            setEditing(true);
                         }}
                     >
-                        <Icon name="pen" size={14} />
-                        Изменить
+                        <Icon name={editing ? 'check' : 'pen'} size={14} />
+                        {saving ? 'Сохранение…' : editing ? 'Готово' : 'Модули мест'}
                     </button>
                 )}
             </div>
             <div className="pf-pl-list">
-                {list.map((place) => {
-                    const device = devices.find((item) => item.id === place.device);
-                    const busy = new Map(list.filter((other) => other.key !== place.key && other.device).map((other) => [other.device, other.name || 'новое место']));
-                    const own = edit.editing && place.added;
+                {places.map((place) => {
+                    const on = modulesOf(place);
                     return (
-                        <div className={`pf-dev${place.added ? ' is-added' : ''}`} key={place.key} data-place={place.key} data-edit-drop={edit.mode === 'leave' && 'fresh' in place && place.fresh ? '' : undefined}>
-                            <div className="pf-dev-l">
-                                {own ? (
-                                    <input
-                                        className="pf-pl-name"
-                                        value={place.name}
-                                        placeholder="Название места"
-                                        maxLength={64}
-                                        readOnly={!edit.live}
-                                        onChange={(event) => patch(place.key, { name: event.target.value })}
-                                    />
-                                ) : (
-                                    <b>{place.name || place.key}</b>
-                                )}
-                                {own ? (
-                                    <span className="pf-pl-mods">
-                                        {PLACE_KINDS.map((module) => (
-                                            <button
-                                                key={module}
-                                                className={`pf-pl-mod${place.modules.includes(module) ? ' is-on' : ''}`}
-                                                aria-pressed={place.modules.includes(module)}
-                                                disabled={!edit.live}
-                                                onClick={() =>
-                                                    patch(place.key, {
-                                                        modules: place.modules.includes(module)
-                                                            ? place.modules.filter((item) => item !== module)
-                                                            : PLACE_KINDS.filter((item) => item === module || place.modules.includes(item)),
-                                                    })
-                                                }
-                                            >
-                                                {MODULE_LABELS[module]}
-                                            </button>
-                                        ))}
-                                    </span>
-                                ) : (
-                                    <span>{place.added && !edit.editing ? 'только на этой машине: ' : ''}{placeModules(place.modules) || 'без модулей'}</span>
-                                )}
+                        <div className={`pf-pl-row${place.online ? '' : ' is-off'}`} key={place.key}>
+                            <div className="pf-pl-l">
+                                <b>
+                                    <span className={`dot${place.online ? ' ok' : ''}`} />
+                                    {place.name}
+                                </b>
+                                <span>
+                                    <span className="num">{place.ip}</span> · {place.online ? 'в сети' : 'не в сети'}
+                                </span>
                             </div>
-                            <Icon name="chev" size={14} />
-                            <Select
-                                className="pf-dev-sel"
-                                value={place.device}
-                                disabled={!edit.live}
-                                display={<span className="pf-dev-v"><DeviceValue device={device} id={place.device} /></span>}
-                                options={[
-                                    ...devices.map((item) => ({
-                                        value: item.id,
-                                        label: item.name || item.id,
-                                        hint: busy.has(item.id) ? `занято: ${busy.get(item.id)}` : item.ip,
-                                        disabled: busy.has(item.id),
-                                        dot: item.status === 'online' ? ('ok' as const) : undefined,
-                                    })),
-                                    ...(place.device && !device ? [{ value: place.device, label: place.device, hint: 'нет в реестре', muted: true }] : []),
-                                    { value: '', label: 'Не привязывать' },
-                                ]}
-                                onChange={(value) => patch(place.key, { device: value })}
-                            />
-                            {own ? (
-                                <button
-                                    className="icon-btn pf-pl-del"
-                                    data-edit-fade
-                                    aria-label="Убрать место"
-                                    data-tip={place.used ? 'На месте есть камеры или модули: сначала уберите их' : 'Убрать место'}
-                                    disabled={place.used || !edit.live}
-                                    onClick={(event) => drop(place.key, event.currentTarget.closest<HTMLElement>('.pf-dev'))}
-                                >
-                                    <Icon name="x" size={14} />
-                                </button>
-                            ) : (
-                                <span />
-                            )}
+                            <div className="pf-pl-m">
+                                {place.available.map((module) => (
+                                    <button
+                                        key={module}
+                                        className={`pf-pl-mod${on.includes(module) ? ' is-on' : ''}`}
+                                        aria-pressed={on.includes(module)}
+                                        disabled={!editing || saving}
+                                        onClick={() => toggle(place, module)}
+                                    >
+                                        {MODULE_LABELS[module] ?? module}
+                                    </button>
+                                ))}
+                                {!place.available.length && <span className="pf-muted">без модулей</span>}
+                            </div>
                         </div>
                     );
                 })}
-                {!list.length && <div className="pf-pl-none">Места не заданы</div>}
+                {!places.length && (
+                    <div className="pf-pl-none">
+                        <Icon name="warn" size={15} />
+                        <span>В системе нет устройств — места появятся, когда их добавят</span>
+                        <Link to="/devices">Устройства</Link>
+                    </div>
+                )}
             </div>
-            {edit.editing && (
-                <button className="pf-pl-add" data-edit-grow disabled={!edit.live} onClick={add}>
-                    <Icon name="plus" size={14} />
-                    Добавить место
-                </button>
-            )}
+            <span className="pf-pl-hint">Устройства добавляются в разделе «Устройства» и сами появляются местами во всех профилях</span>
         </div>
     );
 }
@@ -412,6 +324,11 @@ function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
                         );
                     })}
                     <div className="pf-pop-sep" />
+                    <button className="pf-pop-i is-new" role="menuitem" disabled={!admin || !!lock} onClick={() => pick(actions.onNew)}>
+                        <Icon name="plus" size={15} />
+                        <b>Новый профиль…</b>
+                        <span className="pf-pop-note">ядро и места из устройств</span>
+                    </button>
                     <button className="pf-pop-i" role="menuitem" disabled={!admin} onClick={() => pick(actions.onImport)}>
                         <Icon name="down" size={15} />
                         <b>Загрузить из файла .varan</b>
@@ -425,7 +342,10 @@ function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
 interface MoreItem {
     icon: IconName;
     label: string;
+    // Почему пункт недоступен; пусто — доступен
     hint?: string;
+    // Пояснение справа: «станет v3», «изменений нет»
+    note?: string;
     count?: number;
     onSelect: () => void;
 }
@@ -463,6 +383,7 @@ function MoreMenu({ items }: { items: (MoreItem | null)[] }) {
                             >
                                 <Icon name={item.icon} size={15} />
                                 <b>{item.label}</b>
+                                {item.note && <span className="pf-pop-note">{item.note}</span>}
                                 {item.count !== undefined && <span className="num">{item.count}</span>}
                             </button>
                         ) : (
@@ -571,10 +492,12 @@ export interface HeroProps {
     profile?: Profile;
     profiles: Profile[];
     admin: boolean;
-    // Причина, по которой паспорт сейчас не меняется; пусто — можно
+    // Причина, по которой профиль сейчас не меняется; пусто — можно
     lock: string;
-    // Причина, по которой меню паспорта недоступно
+    // Причина, по которой меню профиля недоступно
     menuLock: string;
+    // Почему профиль нельзя обновить с устройств; пусто — можно
+    pullLock: string;
     tone: '' | 'ok' | 'warn' | 'err';
     status: string;
     detail: string;
@@ -585,15 +508,13 @@ export interface HeroProps {
     alert?: ReactNode;
     metrics: { online: number; devices: number; running: number | null; cameras: number; layouts: number; grid: string };
     modules: HeroModule[];
-    identity: Source;
-    settings: Source;
+    card: MachineCard;
     places: HeroPlace[];
-    devices: Device[];
     timeSource?: string;
-    differences: number;
-    conflicts: number;
-    onSaveCard: (identity: Source, settings: Source) => Promise<boolean>;
-    onSavePlaces: (change: PlacesChange) => Promise<boolean>;
+    // Изменений рабочего состояния после выбранной версии
+    changes: number;
+    onSaveCard: (card: MachineCard) => Promise<boolean>;
+    onSavePlaces: (off: Record<string, string[]>) => Promise<boolean>;
     actions: HeroActions;
 }
 
@@ -608,7 +529,10 @@ export function ProfileHero(props: HeroProps) {
             {unit && <em>{unit}</em>}
         </div>
     );
-    const passportTip = props.menuLock;
+    const version = profile ? versionNumber(profile) : '';
+    const next = profile ? Math.max(0, ...profile.versions.map((item) => item.number)) + 1 : 1;
+    const none = empty ? 'Профиль не выбран' : '';
+    const versionLine = profile ? (props.changes ? `есть изменения после v${version}` : `v${version} · сохранён ${savedAt(profile)}`) : '';
     return (
         <section className={`pf-hero${props.tone === 'err' && !swap ? ' is-err' : ''}${riding ? ' is-swap' : swap ? ' is-reveal' : ''}`}>
             <div className={`pf-h-left${empty && !swap ? ' is-empty' : ''}`}>
@@ -622,7 +546,7 @@ export function ProfileHero(props: HeroProps) {
                             <span className="seps">
                                 <span>{profile.name}</span>
                                 <span className="num">
-                                    {profile.id} v{versionNumber(profile)}
+                                    {profile.id} v{version}
                                 </span>
                             </span>
                         )}
@@ -635,7 +559,7 @@ export function ProfileHero(props: HeroProps) {
                         className={swap?.reveal ? 'is-land' : undefined}
                     />
                 </div>
-                {!empty && <MachineCard identity={props.identity} settings={props.settings} lock={props.lock} onSave={props.onSaveCard} />}
+                {!empty && <MachineCardBlock card={props.card} lock={props.admin ? props.menuLock : 'Нужны права администратора'} onSave={props.onSaveCard} />}
             </div>
             <div className="pf-h-right">
                 <div className="pf-h-stat">
@@ -652,34 +576,24 @@ export function ProfileHero(props: HeroProps) {
                             {props.status}
                         </span>
                     )}
-                    <span className="pf-h-stat-s">{empty ? 'камеры и модули выключены' : props.detail || (profile ? `сохранён ${savedAt(profile)}` : '')}</span>
+                    <span className="pf-h-stat-s">{empty ? 'камеры и модули выключены' : props.detail || versionLine}</span>
                     <div className="pf-h-actions">
                         <ProfileSwitch profiles={props.profiles} empty={empty} current={kind} lock={props.menuLock} admin={props.admin} actions={props.actions} />
                         <MoreMenu
                             items={[
-                                { icon: 'down', label: 'Импорт профиля из файла', hint: props.admin ? '' : 'Нужны права администратора', onSelect: props.actions.onImport },
-                                { icon: 'up', label: 'Экспорт профиля в файл', hint: profile ? '' : 'Профиль не выбран', onSelect: props.actions.onExport },
                                 {
-                                    icon: 'list',
-                                    label: 'Версии профиля',
-                                    hint: profile ? '' : 'Профиль не выбран',
-                                    count: profile?.versions.length,
-                                    onSelect: props.actions.onVersions,
+                                    icon: 'save',
+                                    label: 'Сохранить версию',
+                                    hint: none || props.lock || (props.changes ? '' : 'Изменений после версии нет'),
+                                    note: props.changes ? `станет v${next}` : 'изменений нет',
+                                    onSelect: props.actions.onSave,
                                 },
+                                { icon: 'refresh', label: 'Обновить профиль с устройств', hint: none || props.pullLock, onSelect: props.actions.onPull },
+                                { icon: 'list', label: 'Версии профиля', hint: none, count: profile?.versions.length, onSelect: props.actions.onVersions },
                                 null,
-                                { icon: 'refresh', label: 'Обновить паспорт с устройств', hint: empty ? 'Профиль не выбран' : passportTip, onSelect: props.actions.onUpdate },
-                                {
-                                    icon: 'undo',
-                                    label: 'Вернуть всё как в профиле',
-                                    hint: empty ? 'Профиль не выбран' : passportTip || (props.differences ? '' : 'Паспорт совпадает с профилем'),
-                                    onSelect: props.actions.onResetAll,
-                                },
-                                {
-                                    icon: 'layers',
-                                    label: 'Заменить паспорт по умолчанию',
-                                    hint: empty ? 'Профиль не выбран' : passportTip || (props.differences ? '' : 'Паспорт совпадает с профилем'),
-                                    onSelect: props.actions.onFold,
-                                },
+                                { icon: 'plus', label: 'Новый профиль', hint: props.admin ? props.menuLock : 'Нужны права администратора', onSelect: props.actions.onNew },
+                                { icon: 'down', label: 'Импорт профиля из файла', hint: props.admin ? '' : 'Нужны права администратора', onSelect: props.actions.onImport },
+                                { icon: 'up', label: 'Экспорт профиля в файл', hint: none, onSelect: props.actions.onExport },
                             ]}
                         />
                     </div>
@@ -721,7 +635,7 @@ export function ProfileHero(props: HeroProps) {
                         })}
                     </div>
                 </div>
-                {!empty && <PlacesBlock places={props.places} devices={props.devices} lock={props.lock} onSave={props.onSavePlaces} />}
+                {!empty && <PlacesBlock places={props.places} lock={props.lock} onSave={props.onSavePlaces} />}
                 <div className="pf-h-foot">
                     <div>
                         <span>
@@ -729,19 +643,6 @@ export function ProfileHero(props: HeroProps) {
                             Источник времени
                         </span>
                         <b>{empty ? '—' : props.timeSource || 'определяется при запуске'}</b>
-                    </div>
-                    <div>
-                        <span>
-                            <Icon name="layers" size={14} />
-                            Отличия от профиля
-                        </span>
-                        <b className={props.differences ? 'is-save' : ''}>
-                            {empty
-                                ? '—'
-                                : props.differences
-                                  ? `${props.differences} ${plural(props.differences, 'объект', 'объекта', 'объектов')}${props.conflicts ? `, конфликтов ${props.conflicts}` : ''}`
-                                  : 'нет'}
-                        </b>
                     </div>
                 </div>
             </div>

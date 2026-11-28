@@ -54,48 +54,41 @@
 .pf-h-foot b{font-size:13.5px;font-weight:500}
 .pf-h-foot b.is-save{color:var(--save)}
 
-/* ── Карточка машины: поля одинаковы в просмотре и правке, режим меняет фон и рамку ── */
-.pf-mc{margin:14px -12px 0;padding:10px 12px 12px;border:1px solid transparent;border-top-color:var(--line);border-radius:0;transition:background-color var(--t-mid) var(--ease-out),border-color var(--t-mid) var(--ease-out),border-radius var(--t-mid) var(--ease-out)}
-.pf-mc.is-edit{border-color:var(--acc-edge);border-radius:var(--r-lg);background:rgba(var(--acc-rgb),.04)}
+/* ── Карточка машины: одна на машину, общая для всех профилей; правка — в панели по «Изменить» ── */
+.pf-mc{margin:14px -12px 0;padding:10px 12px 12px;border-top:1px solid var(--line)}
 .pf-mc-h{display:flex;align-items:center;gap:10px;min-height:30px;margin-bottom:4px}
 .pf-mc-h b{font-size:14px;font-weight:600}
 .pf-mc-h>span{font-size:12.5px;color:var(--fg-3)}
-.pf-mc-edit,.pf-mc-act{margin-left:auto}
-.pf-mc-edit{color:var(--fg-2);gap:6px}
-.pf-mc-act{display:flex;align-items:center;gap:6px}
-.pf-mc-err{font-size:12px;color:var(--err);margin-right:4px}
+.pf-mc-shared{display:inline-flex;align-items:center;gap:6px}
+.pf-mc-edit{margin-left:auto;color:var(--fg-2);gap:6px}
 .pf-mc-grid{display:grid;grid-template-columns:1.1fr .8fr 1.5fr .9fr;gap:6px;margin:0 -10px}
 .pf-mc-f{position:relative;display:flex;flex-direction:column;min-width:0}
 .pf-mc-f>span{padding-left:10px;font-size:12.5px;line-height:18px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pf-mc-in{width:100%;height:36px;padding:0 10px;border-radius:7px;background:transparent;border:1px solid transparent;color:var(--fg);font:inherit;font-size:16px;font-weight:650;cursor:default;text-align:left;transition:background-color var(--t-mid) var(--ease-out),border-color var(--t-mid) var(--ease-out),box-shadow var(--t-mid) var(--ease-out)}
 .pf-mc-in.num{font-family:var(--mono);font-size:15px;font-weight:500}
 .pf-mc-in:focus{outline:0}
-.pf-mc.is-edit .pf-mc-in{background:var(--input);border-color:var(--line-hi);cursor:text}
-.pf-mc.is-edit .pf-mc-sel{cursor:pointer}
-.pf-mc.is-edit .pf-mc-in:hover{border-color:var(--acc-dim)}
-.pf-mc.is-edit .pf-mc-in:focus,.pf-mc.is-edit .pf-mc-sel[aria-expanded=true]{border-color:var(--acc);box-shadow:0 0 0 3px rgba(var(--acc-rgb),.16)}
-.pf-mc.is-edit .pf-mc-in.is-err{border-color:var(--err)}
 .pf-mc-sel{display:flex;align-items:center;gap:6px}
 .pf-mc-sel:disabled{opacity:1;color:var(--fg)}
 .pf-mc-sel .ico{margin-left:auto;color:var(--fg-3);transition:opacity var(--t-mid) var(--ease-out)}
 .pf-mc-sel:disabled .ico{opacity:0}
 
-/* ── Места и устройства ── */
-.pf-pl-list{display:flex;flex-direction:column;gap:6px}
-.pf-pl-none{font-size:13px;color:var(--fg-3);padding:6px 0}
-.pf-dev{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.15fr) auto;align-items:center;gap:10px;min-height:54px;padding:8px 10px 8px 14px;border-radius:var(--r);background:var(--surface);border:1px solid var(--line);font-size:13.5px;transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
-.pf-pl.is-edit .pf-dev{border-color:var(--acc-edge);background:rgba(var(--acc-rgb),.04)}
-.pf-dev>.ico{color:var(--fg-3)}
-.pf-dev-l{display:flex;flex-direction:column;gap:1px;min-width:0}
-.pf-dev-l b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pf-dev-l span{font-size:12px;color:var(--fg-3)}
-.pf-dev-v{display:flex;align-items:center;gap:8px;min-width:0}
-.pf-dev-v b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
-.pf-dev-v .num{font-size:12px;color:var(--fg-3)}
-.pf-dev-sel .uisel-btn{height:38px;font-size:13.5px;border-color:var(--line-hi);transition:background-color var(--t-mid) var(--ease-out),border-color var(--t-mid) var(--ease-out)}
-.pf-dev-sel .uisel-btn:disabled{opacity:1;cursor:default;background:transparent;border-color:transparent}
-.pf-dev-sel .uisel-car{transition:opacity var(--t-mid) var(--ease-out)}
-.pf-dev-sel .uisel-btn:disabled .uisel-car{opacity:0}
+/* ── Места — устройства системы: модули мест включаются здесь, устройства добавляются в «Устройствах» ── */
+.pf-pl-list,.pf-devs{display:flex;flex-direction:column;gap:6px}
+.pf-pl-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;min-height:54px;padding:8px 10px 8px 14px;border-radius:var(--r);background:var(--surface);border:1px solid var(--line);font-size:13.5px;transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
+.pf-pl.is-edit .pf-pl-row{border-color:var(--acc-edge);background:rgba(var(--acc-rgb),.04)}
+.pf-pl-row.is-off{opacity:.7}
+.pf-pl-l{display:flex;flex-direction:column;gap:1px;min-width:0}
+.pf-pl-l b{display:flex;align-items:center;gap:8px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pf-pl-l>span{font-size:12px;color:var(--fg-3)}
+.pf-pl-m{display:flex;align-items:center;gap:6px}
+.pf-pl-mod{padding:2px 8px;border-radius:6px;border:1px solid var(--line);font-size:11.5px;color:var(--fg-3);transition:var(--tr-ui)}
+.pf-pl-mod.is-on{color:var(--acc);border-color:var(--acc-edge);background:var(--acc-bg)}
+.pf-pl-mod:disabled{cursor:default;opacity:1}
+.pf-pl.is-edit .pf-pl-mod:not(:disabled){cursor:pointer}
+.pf-pl.is-edit .pf-pl-mod:not(:disabled):hover{border-color:var(--acc)}
+.pf-pl-none{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:var(--r);border:1px dashed var(--warn-edge);color:var(--warn);font-size:13px}
+.pf-pl-none a{color:var(--acc);margin-left:auto;font-weight:600}
+.pf-pl-hint{font-size:12px;color:var(--fg-3);line-height:1.45}
 
 /* ── Меню у кнопок ── */
 .pf-pop{position:fixed;z-index:520;min-width:300px;padding:6px;overflow-y:auto;border-radius:10px;background:var(--panel-2);border:1px solid var(--line-hi);box-shadow:var(--shadow-lg)}
@@ -147,7 +140,7 @@
 .pf-diffs{border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--save) 4%,var(--panel))}
 .pf-diffs-h{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;font-size:12.5px;font-weight:600;color:var(--save);border-bottom:1px solid var(--line)}
 
-/* Места в разделе: устройство и возврат привязки */
+/* Места в разделе: устройство, его модули и возврат к версии */
 .pf-place{grid-template-columns:minmax(200px,1fr) minmax(0,1.4fr) minmax(200px,auto)}
 .pf-place.is-mod{box-shadow:inset 3px 0 0 var(--save)}
 .pf-place .lb-name>span{font-family:var(--ui)}
@@ -234,23 +227,11 @@
   .pf-h-right{border-left:0;border-top:1px solid var(--line)}
 }
 @media (prefers-reduced-motion:reduce){
-  .pf-acc-b,.pf-acc-chev,.pf-mc,.pf-mc-in,.pf-dev,.pf-dev-sel .uisel-btn{transition:none}
+  .pf-acc-b,.pf-acc-chev,.pf-mc-in,.pf-pl-row{transition:none}
 }
 .pf-caret{transform:rotate(90deg)}
 
 
-/* Места только этой машины: название, модули и удаление в правке */
-.pf-dev.is-added{border-style:dashed}
-.pf-pl-name{width:100%;height:30px;padding:0 8px;margin-left:-8px;border-radius:6px;background:var(--input);border:1px solid var(--line-hi);color:var(--fg);font:inherit;font-weight:600;font-size:13.5px;transition:background-color var(--t-mid) var(--ease-out),border-color var(--t-mid) var(--ease-out)}
-.pf-pl-name:focus{outline:0;border-color:var(--acc)}
-.pf-pl:not(.is-edit) .pf-pl-name{background:transparent;border-color:transparent}
-.pf-pl-mods{display:flex;gap:5px;margin-top:4px}
-.pf-pl-mod{padding:2px 8px;border-radius:6px;border:1px solid var(--line);font-size:11.5px;color:var(--fg-3);transition:var(--tr-ui)}
-.pf-pl-mod.is-on{color:var(--acc);border-color:var(--acc-edge);background:var(--acc-bg)}
-.pf-pl-del{width:28px;height:28px;display:grid;place-items:center;border-radius:7px;color:var(--fg-3)}
-.pf-pl-del:hover:not(:disabled){color:var(--fg);background:var(--panel-2)}
-.pf-pl-add{display:flex;align-items:center;justify-content:center;gap:7px;height:38px;margin-top:6px;border-radius:var(--r);border:1px dashed var(--line-hi);color:var(--fg-2);font-size:13px;transition:var(--tr-ui)}
-.pf-pl-add:hover:not(:disabled){border-color:var(--acc);color:var(--acc)}
 
 /* ── Словари и соответствия, М2: блоки слева, подробности справа ── */
 .mp-m2{display:grid;grid-template-columns:320px minmax(0,1fr);gap:16px;align-items:start;width:100%}
@@ -368,3 +349,102 @@
   .mp-dict+.mp-dict{border-left:0;border-top:1px solid var(--line)}
 }
 @media (prefers-reduced-motion:reduce){.mp-nav:hover{transform:none}}
+
+/* ── Меню: пояснение справа и новый профиль ── */
+.pf-pop-i .pf-pop-note{margin-left:auto;font-size:11.5px;color:var(--fg-3);white-space:nowrap}
+.pf-pop-i.is-new b{color:var(--acc)}
+
+/* ── Панель карточки машины по «Изменить» ── */
+.pf-pop.pf-card-pop{width:340px;padding:14px 14px 12px;display:flex;flex-direction:column;gap:12px}
+.pf-card-h{display:flex;flex-direction:column;gap:3px}
+.pf-card-h b{font-size:14px;font-weight:600}
+.pf-card-h span{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-3)}
+.pf-card-pop .pf-f input.inp{max-width:none}
+.pf-card-pop .pf-f input.num{font-family:var(--mono)}
+.pf-card-err{margin-top:-6px;font-size:12px;color:var(--err)}
+.pf-tz{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.pf-tz-i{height:30px;border-radius:6px;border:1px solid var(--line);background:var(--input);color:var(--fg-2);font-size:12px;transition:var(--tr-ui)}
+.pf-tz-i:hover{border-color:var(--line-hi);color:var(--fg)}
+.pf-tz-i.is-on{border-color:var(--acc);background:var(--acc-bg);color:var(--acc);font-weight:600}
+.pf-card-f{display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
+
+/* ── Окна профиля: поля, секции, ядра, начало, пометки ── */
+.pf-f{display:flex;flex-direction:column;gap:7px}
+.pf-f>span{font-size:12.5px;color:var(--fg-3)}
+.pf-f input.inp{flex:none;box-sizing:border-box;width:100%;max-width:460px;height:38px;min-height:0;padding:0 12px;font-size:14px;align-self:flex-start}
+.pf-sect{display:flex;flex-direction:column;gap:10px;margin-top:18px}
+.pf-sect-h{display:flex;align-items:baseline;gap:10px}
+.pf-sect-h b{font-size:13.5px;font-weight:600}
+.pf-sect-h span{font-size:12px;color:var(--fg-3)}
+.pf-cores{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.pf-core{position:relative;display:flex;flex-direction:column;gap:6px;padding:10px 12px 12px;border-radius:12px;border:1px solid var(--line);background:var(--surface);text-align:left;color:var(--fg-2);transition:var(--tr-ui)}
+.pf-core:hover{border-color:var(--line-hi)}
+.pf-core.is-on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 7%,var(--surface));box-shadow:0 0 0 3px rgba(var(--acc-rgb),.12)}
+.pf-core-img{height:56px;display:grid;place-items:center;border-radius:8px;background:radial-gradient(70% 70% at 50% 60%,rgba(var(--acc-rgb),.10),transparent 72%),var(--panel)}
+.pf-core-img img{width:92%;height:auto;filter:drop-shadow(0 6px 8px rgba(0,0,0,.45))}
+.pf-core-img img.is-plan{filter:none;opacity:.85}
+.pf-core-img.is-free{color:var(--fg-3)}
+.pf-core b{font-size:15px;font-weight:650;color:var(--fg)}
+.pf-core>span:last-child{font-size:12px;line-height:1.4;color:var(--fg-3)}
+.pf-core-ck{position:absolute;right:10px;top:10px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:var(--acc);color:var(--surface);opacity:0;transform:scale(.6);transition:var(--tr-ui)}
+.pf-core.is-on .pf-core-ck{opacity:1;transform:none}
+.pf-starts{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pf-start{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);text-align:left;transition:var(--tr-ui)}
+.pf-start:hover:not(:disabled){border-color:var(--line-hi)}
+.pf-start:disabled{opacity:.55;cursor:not-allowed}
+.pf-start.is-on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 6%,var(--surface))}
+.pf-start b{display:block;font-size:13.5px;font-weight:600;color:var(--fg);margin-bottom:3px}
+.pf-start span{font-size:12px;line-height:1.45;color:var(--fg-3)}
+.pf-radio{flex:0 0 18px;width:18px;height:18px;margin-top:1px;border-radius:50%;border:2px solid var(--line-hi);transition:var(--tr-ui)}
+.is-on>.pf-radio{border:5px solid var(--acc)}
+.pf-note{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:var(--r);background:var(--panel-2);font-size:12.5px;line-height:1.5;color:var(--fg-2)}
+.pf-note .ico{flex:0 0 auto;color:var(--fg-3);margin-top:2px}
+.pf-note.is-warn{background:color-mix(in srgb,var(--warn) 8%,var(--surface));color:var(--warn)}
+.pf-note.is-warn .ico{color:var(--warn)}
+.pf-note-gap{margin-top:8px}
+
+/* ── Версии ── */
+.pf-vers{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pf-ver{display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:12px;min-height:58px;padding:8px 12px 8px 14px;border-bottom:1px solid var(--line);font-size:13px}
+.pf-ver:last-child{border-bottom:0}
+.pf-ver-n{font-family:var(--mono);font-size:16px;font-weight:600;color:var(--fg-2)}
+.pf-ver-t{display:flex;flex-direction:column;gap:2px;min-width:0}
+.pf-ver-t b{font-weight:600;color:var(--fg)}
+.pf-ver-t span{font-size:12px;color:var(--fg-3)}
+.pf-ver-a{display:flex;align-items:center;gap:6px}
+.pf-ver.is-cur{background:color-mix(in srgb,var(--save) 5%,var(--panel))}
+.pf-ver.is-cur .pf-ver-n{color:var(--save)}
+.pf-ver.is-sel .pf-ver-n{color:var(--acc)}
+.pf-ver .tag{font-size:11.5px;padding:2px 8px}
+
+/* ── Что войдёт в версию, отличия плат ── */
+.pf-list{display:flex;flex-direction:column;gap:1px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--line)}
+.pf-list--gap{margin:12px 0 14px}
+.pf-li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 14px;background:var(--surface);font-size:13px}
+.pf-li .ico{color:var(--acc)}
+.pf-li b{font-weight:600}
+.pf-li span{font-size:12px;color:var(--fg-3)}
+.pf-li code{font-family:var(--mono);font-size:12px;color:var(--fg-2)}
+.pf-li .pf-arrow{color:var(--fg-3)}
+.pf-li .pf-new{color:var(--save)}
+
+/* ── Файл профиля: места файла → устройства этой машины ── */
+.pf-file{display:flex;align-items:center;gap:14px;margin-top:14px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface)}
+.pf-file img{width:120px;height:auto}
+.pf-file img.is-plan{opacity:.85}
+.pf-file>div{min-width:0;flex:1}
+.pf-file b{font-size:14px}
+.pf-file span{font-size:12px;color:var(--fg-3)}
+.pf-map{display:grid;grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr);align-items:center;gap:12px;padding:10px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--surface)}
+.pf-map-l{display:flex;flex-direction:column;gap:1px;min-width:0}
+.pf-map-l b{font-weight:600}
+.pf-map-l>span{font-size:12px;color:var(--fg-3)}
+.pf-map>.ico{color:var(--fg-3)}
+.pf-map .uisel-btn{height:38px}
+.pf-map.is-auto{border-color:var(--ok-edge,var(--line))}
+.pf-auto{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ok)}
+@media (max-width:900px){
+  .pf-cores{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pf-starts,.pf-map{grid-template-columns:1fr}
+  .pf-map>.ico{transform:rotate(90deg)}
+}

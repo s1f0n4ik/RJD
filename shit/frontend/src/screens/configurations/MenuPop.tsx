@@ -9,12 +9,15 @@ const MARGIN = 8;
 export function MenuPop({
     anchor,
     align = 'start',
+    role = 'menu',
     className,
     onClose,
     children,
 }: {
     anchor: RefObject<HTMLElement | null>;
     align?: 'start' | 'end';
+    // Панель с полями — dialog, список действий — menu
+    role?: 'menu' | 'dialog';
     className?: string;
     onClose: () => void;
     children: ReactNode;
@@ -81,7 +84,7 @@ export function MenuPop({
     }, [anchor]);
 
     return createPortal(
-        <div ref={ref} className={`pf-pop${className ? ` ${className}` : ''}`} role="menu" style={{ visibility: 'hidden' }}>
+        <div ref={ref} className={`pf-pop${className ? ` ${className}` : ''}`} role={role} style={{ visibility: 'hidden' }}>
             {children}
         </div>,
         document.body,

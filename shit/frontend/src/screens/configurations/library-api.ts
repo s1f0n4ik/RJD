@@ -21,9 +21,18 @@ export interface Profile {
     active: boolean;
     version_id: number;
     versions: ProfileVersion[];
-    overrides: number;
-    // Интеграция выбранной версии; пусто — старый бэкенд или профиль без правил
+    // Изменений рабочего состояния после выбранной версии
+    changes: number;
+    // Ядро профиля — интеграция рабочего состояния; пусто — свободный профиль
     integration?: string;
+}
+
+// Карточка машины: одна на машину, общая для всех профилей, вместе с часовым поясом
+export interface MachineCard {
+    series: string;
+    serial: string;
+    imei: string;
+    tz_offset_min: number;
 }
 
 export const versionNumber = (profile: Profile) =>
@@ -37,15 +46,15 @@ export const savedAt = (profile: Profile) => {
 };
 export interface Entry {
     body: Source;
+    // profile — как в выбранной версии; replaced, added — изменено после неё
     state: string;
-    profile_newer?: boolean;
 }
 export interface Workspace {
     profile: { id: string; name: string; version_id: number };
     version: ProfileVersion;
     base: Definition;
     entities: Record<string, Record<string, Entry>>;
-    removed: { kind: string; key: string; profile_newer?: boolean; in_profile: boolean }[];
+    removed: { kind: string; key: string; in_profile: boolean }[];
     broken: { kind: string; key: string; field: string; ref: string }[];
     assets: Record<
         string,
@@ -54,14 +63,17 @@ export interface Workspace {
     context: string;
     revision: string;
     rules_defaults: Record<string, RulesSettings>;
+    machine_card: MachineCard;
 }
 export interface ConfigStatus {
     context: string;
     transition: CfTransition | null;
     devices: { device_id: string; state: string; error?: string | null; applied?: string; wanted?: string }[];
 }
+// Место — устройство системы: модули, которые оно умеет, и включённые в профиле
 export interface Place {
     name: string;
+    available: string[];
     modules: string[];
 }
 export interface CameraSource {
@@ -111,7 +123,6 @@ export interface Change {
     key: string;
     body?: Source;
     reset?: boolean;
-    keep?: boolean;
 }
 
 export interface BoardChange {
@@ -142,20 +153,30 @@ export interface ImportResult {
     broken: Workspace['broken'];
     warnings?: string[];
 }
-export interface ResetResult {
-    ok: boolean;
-    removed: { kind: string; key: string }[];
-    snapshot?: Workspace;
-    application_error?: string | null;
-    transition?: CfTransition;
-}
-
-export interface FoldResult {
-    ok: boolean;
+export interface SavedVersion {
     version: { id: number; number: number; created: boolean };
-    folded: number;
     snapshot: Workspace;
 }
+export interface PullResult extends SavedVersion {
+    pulled: number;
+    application_error: string | null;
+}
+// Файл профиля до загрузки: что в нём и какие места сопоставить с устройствами этой машины
+export interface FilePlace {
+    key: string;
+    name: string;
+    modules: string[];
+}
+export interface FileInspect {
+    profile: { id: string; name: string };
+    version: { number: number; label: string; created: number };
+    integration: string;
+    machine: { series: string; serial: string } | null;
+    places: FilePlace[];
+    exists: boolean;
+    next: number;
+}
+export type ProfileCore = 'rsm-2000' | 'kzt' | 'iskra' | '';
 
 export type RuntimeState = 'running' | 'starting' | 'failed' | 'unknown';
 export interface RuntimeItem {
@@ -219,8 +240,17 @@ async function json<T>(response: Response): Promise<T> {
     return response.json();
 }
 
-const savePassport = (id: string, guard: { context: string; revision: string }, changes: Change[]) =>
-    fetch(`/api/config/profiles/${encodeURIComponent(id)}/passport`, {
+const post = <T>(path: string, body: unknown) =>
+    fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    }).then(json<T>);
+const profilePath = (id: string) => `/api/config/profiles/${encodeURIComponent(id)}`;
+const guardOf = (workspace: Workspace) => ({ context: workspace.context, revision: workspace.revision });
+
+const saveChanges = (id: string, guard: { context: string; revision: string }, changes: Change[]) =>
+    fetch(`${profilePath(id)}/changes`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ context: guard.context, revision: guard.revision, changes }),
@@ -229,39 +259,43 @@ const savePassport = (id: string, guard: { context: string; revision: string }, 
 export const libraryApi = {
     profiles: () => fetch('/api/config/profiles').then(json<{ active: string | null; profiles: Profile[] }>),
     status: () => fetch('/api/config/status').then(json<ConfigStatus>),
-    workspace: (id: string) => fetch(`/api/config/profiles/${encodeURIComponent(id)}/workspace`).then(json<Workspace>),
-    savePassport,
-    save: (workspace: Workspace, changes: Change[]) => savePassport(workspace.profile.id, workspace, changes),
-    activate: (id: string) =>
-        fetch('/api/config/active', {
-            method: 'POST',
+    workspace: (id: string) => fetch(`${profilePath(id)}/workspace`).then(json<Workspace>),
+    save: (workspace: Workspace, changes: Change[]) => saveChanges(workspace.profile.id, workspace, changes),
+    activate: (id: string) => post<{ ok: boolean; transition: CfTransition }>('/api/config/active', { profile_id: id }),
+    boardDiff: (id: string) => fetch(`${profilePath(id)}/board-diff`).then(json<BoardDiff>),
+    // Рабочее состояние становится новой версией; подпись необязательна
+    saveVersion: (workspace: Workspace, label: string) =>
+        post<SavedVersion>(`${profilePath(workspace.profile.id)}/versions`, { ...guardOf(workspace), label }),
+    // То, что стоит на платах, пишется в профиль и сразу сохраняется версией
+    pull: (workspace: Workspace) => post<PullResult>(`${profilePath(workspace.profile.id)}/pull`, guardOf(workspace)),
+    createProfile: (name: string, core: ProfileCore, copyFrom: string | null) =>
+        post<{ profile_id: string; transition: CfTransition | null; error: string | null }>('/api/config/profiles', {
+            name,
+            core,
+            copy_from: copyFrom,
+        }),
+    saveCard: (card: MachineCard) =>
+        fetch('/api/config/machine-card', {
+            method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ profile_id: id }),
-        }).then(json<{ ok: boolean; transition: CfTransition }>),
-    boardDiff: (id: string) =>
-        fetch(`/api/config/profiles/${encodeURIComponent(id)}/board-diff`).then(json<BoardDiff>),
-    resetPassport: (workspace: Workspace) =>
-        fetch(`/api/config/profiles/${encodeURIComponent(workspace.profile.id)}/passport/reset`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ context: workspace.context, revision: workspace.revision }),
-        }).then(json<ResetResult>),
-    foldPassport: (workspace: Workspace) =>
-        fetch(`/api/config/profiles/${encodeURIComponent(workspace.profile.id)}/passport/fold`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ context: workspace.context, revision: workspace.revision }),
-        }).then(json<FoldResult>),
+            body: JSON.stringify(card),
+        }).then(json<{ card: MachineCard; application_error: string | null }>),
     runtime: (boot: string | undefined, since: number | undefined, wait: number, signal: AbortSignal) =>
         fetch(`/api/config/runtime?wait=${wait}${boot === undefined || since === undefined ? '' : `&boot=${boot}&since=${since}`}`, { signal }).then(
             json<RuntimeSnapshot>,
         ),
-    loadFile: (file: File, activate: boolean) => {
+    inspectFile: (file: File) => {
         const form = new FormData();
         form.append('file', file);
-        form.append('activate', String(activate));
+        return fetch('/api/config/load/inspect', { method: 'POST', body: form }).then(json<FileInspect>);
+    },
+    // Места файла → устройства этой машины; пусто — место остаётся без устройства
+    loadFile: (file: File, places: Record<string, string>) => {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('places', JSON.stringify(places));
         return fetch('/api/config/load', { method: 'POST', body: form }).then(
-            json<{ profile: { id: string; name: string }; version: ProfileVersion; broken: Workspace['broken'] }>,
+            json<{ profile: { id: string; name: string }; version: { number: number }; selected: boolean; broken: Workspace['broken'] }>,
         );
     },
     importBackup: (files: File[], profileId: string, name: string, activate: boolean) => {
@@ -272,8 +306,9 @@ export const libraryApi = {
         form.append('activate', String(activate));
         return fetch('/api/config/import', { method: 'POST', body: form }).then(json<ImportResult>);
     },
-    exportProfile: async (id: string, versionId: number, fallbackName: string) => {
-        const response = await fetch(`/api/config/profiles/${encodeURIComponent(id)}/export?version_id=${versionId}`);
+    // Без версии — рабочее состояние профиля вместе с несохранёнными изменениями
+    exportProfile: async (id: string, versionId: number | undefined, fallbackName: string) => {
+        const response = await fetch(`${profilePath(id)}/export${versionId === undefined ? '' : `?version_id=${versionId}`}`);
         if (!response.ok) {
             const body = await response.json().catch(() => ({}));
             throw new LibraryRequestError(response.status, body.detail || `Ошибка ${response.status}`);
@@ -286,18 +321,12 @@ export const libraryApi = {
         window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
         return link.download;
     },
-    selectVersion: (id: string, versionId: number) =>
-        fetch(`/api/config/profiles/${encodeURIComponent(id)}/select`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ version_id: versionId }),
-        }).then(json<{ ok: boolean; transition?: CfTransition }>),
-    removeProfile: (id: string) =>
-        fetch(`/api/config/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(json<{ ok: boolean }>),
+    // Откат: рабочее состояние заменяется версией; несохранённое сначала сохраняется версией или отбрасывается
+    rollback: (id: string, versionId: number, unsaved?: 'save' | 'discard') =>
+        post<{ ok: boolean; transition?: CfTransition }>(`${profilePath(id)}/select`, { version_id: versionId, unsaved }),
+    removeProfile: (id: string) => fetch(profilePath(id), { method: 'DELETE' }).then(json<{ ok: boolean }>),
     removeVersion: (id: string, versionId: number) =>
-        fetch(`/api/config/profiles/${encodeURIComponent(id)}/versions/${versionId}`, { method: 'DELETE' }).then(
-            json<{ ok: boolean }>,
-        ),
+        fetch(`${profilePath(id)}/versions/${versionId}`, { method: 'DELETE' }).then(json<{ ok: boolean }>),
 };
 
 export function effectiveDefinition(workspace: Workspace): Definition {
@@ -372,7 +401,7 @@ export function modelCatalog(definition: Definition): NeuralModel[] {
     }));
 }
 
-export function passportChanges(workspace: Workspace, draft: Definition, resets: Set<string>): Change[] {
+export function draftChanges(workspace: Workspace, draft: Definition, resets: Set<string>): Change[] {
     const saved = effectiveDefinition(workspace);
     const changes: Change[] = [];
     for (const ref of resets) {

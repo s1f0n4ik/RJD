@@ -24,15 +24,15 @@ import {
 import {
     PROFILE_SECTIONS,
     SECTION_OF,
-    passportWas,
+    changedFrom,
     printable,
     targetId,
     type BrokenItem,
-    type PassportDifference,
+    type ProfileChange,
     type SectionId,
 } from './profile-model';
 import { tableCameraCount } from './api';
-import { PassportDiffList, type PassportActions } from './PassportDiffs';
+import { ChangesList, type ChangesActions } from './ProfileChanges';
 import { placeModules } from './ProfileHero';
 
 const num = (value: unknown) => String(value).replace('.', ',');
@@ -55,10 +55,9 @@ interface Shared {
     errors: BrokenItem[];
     // Открыть шторку ошибок на выбранной записи
     onError: (index: number) => void;
-    diffs: PassportDifference[];
-    passport: PassportActions;
-    // Убрать место только этой машины вместе с его привязкой
-    onRemovePlace: (key: string) => void;
+    // Изменения после выбранной версии
+    diffs: ProfileChange[];
+    changes: ChangesActions;
     devices: Device[];
     open: Set<SectionId>;
     onToggle: (id: SectionId) => void;
@@ -84,12 +83,13 @@ function ErrorChip({ shared, kind, id, refTo, tip, children }: { shared: Shared;
     );
 }
 
-// Значение, изменённое паспортом: оранжевое, с точкой и подсказкой «В профиле»
+// Значение, изменённое после версии: оранжевое, с точкой и подсказкой «В vN»
 function Val({ shared, kind, id, path, mono, children }: { shared: Shared; kind: string; id: string; path: string; mono?: boolean; children: ReactNode }) {
-    const diff = passportWas(shared.workspace, kind, id, path);
+    const diff = changedFrom(shared.workspace, kind, id, path);
     const cls = `lb-val${mono ? ' num' : ''}`;
+    const version = `v${shared.workspace.version.number}`;
     return diff ? (
-        <span className={`${cls} lb-pass`} data-tip={`Изменено паспортом. В профиле: ${printable(diff.was, path)}`}>
+        <span className={`${cls} lb-pass`} data-tip={`Изменено после ${version}. В ${version}: ${printable(diff.was, path)}`}>
             {children}
             <i className="lb-pdot" />
         </span>
@@ -98,15 +98,7 @@ function Val({ shared, kind, id, path, mono, children }: { shared: Shared; kind:
     );
 }
 
-function Newer({ shared, kind, id }: { shared: Shared; kind: string; id: string }) {
-    return shared.workspace.entities[kind]?.[id]?.profile_newer ? (
-        <span className="tag is-warn" data-tip="Профиль обновлён после правки паспорта. Решение — в отличиях этого раздела">
-            Профиль обновлён
-        </span>
-    ) : null;
-}
-
-// Раздел свёрнут по умолчанию: в строке — сводка, отличия от профиля и ошибки ссылок
+// Раздел свёрнут по умолчанию: в строке — сводка, метка «изменено с vN» и ошибки ссылок
 function Section({
     id,
     shared,
@@ -117,13 +109,13 @@ function Section({
     id: SectionId;
     shared: Shared;
     summary: string;
-    // Отличий, показанных самим разделом; без числа — из списка отличий паспорта
+    // Изменений, показанных самим разделом; без числа — из списка изменений после версии
     mods?: number;
     children: ReactNode;
 }) {
     const meta = PROFILE_SECTIONS.find((section) => section.id === id)!;
     const own = shared.errors.map((item, index) => ({ item, index })).filter(({ item }) => item.section === id);
-    const refs = shared.diffs.filter((item) => SECTION_OF[item.kind] === id && item.kind !== 'machine' && item.kind !== 'place');
+    const refs = shared.diffs.filter((item) => SECTION_OF[item.kind] === id && item.kind !== 'place');
     const changed = mods ?? refs.length;
     const open = shared.open.has(id);
     const toggle = () => shared.onToggle(id);
@@ -163,12 +155,12 @@ function Section({
                             </span>
                         </button>
                     )}
-                    {changed > 0 && <span className="pf-acc-mod">изменено {changed}</span>}
+                    {changed > 0 && <span className="pf-acc-mod">изменено с v{shared.workspace.version.number}</span>}
                 </span>
             </div>
             <div className="pf-acc-b">
                 <div className="pf-acc-in">
-                    {refs.length > 0 && <PassportDiffList workspace={shared.workspace} refs={refs} actions={shared.passport} />}
+                    {refs.length > 0 && <ChangesList workspace={shared.workspace} refs={refs} actions={shared.changes} />}
                     {children}
                 </div>
             </div>
@@ -176,26 +168,22 @@ function Section({
     );
 }
 
-// Места профиля и машины: устройство у каждого места; привязка не по профилю — с возвратом
+// Места — устройства системы: модули места и возврат к версии, если их меняли после неё
 function Places(shared: Shared) {
     const { definition, workspace, devices } = shared;
     const places = entries<Place>(definition, 'place');
-    const deviceName = (id: string) => devices.find((device) => device.id === id)?.name || id;
-    const moved = places.filter(([key]) => {
-        const entry = workspace.entities.binding?.[key];
-        return !workspace.base.place?.[key] || (!!entry && entry.state !== 'profile');
-    }).length;
+    const version = `v${workspace.version.number}`;
+    const moved = places.filter(([key]) => (workspace.entities.place?.[key]?.state ?? 'profile') !== 'profile').length;
     return (
         <Section
             id="places"
             shared={shared}
             mods={moved}
-            summary={`${counted(places.length, 'место', 'места', 'мест')}: ${places
-                .map(([key, place]) => {
-                    const id = String(definition.binding?.[key]?.device_id ?? '');
-                    return `${place.name || key} → ${id ? deviceName(id) : 'не привязано'}`;
-                })
-                .join(', ')}`}
+            summary={
+                places.length
+                    ? `${counted(places.length, 'место', 'места', 'мест')}: ${places.map(([, place]) => `${place.name} · ${placeModules(place.modules) || 'без модулей'}`).join('; ')}`
+                    : 'мест нет: в системе нет устройств'
+            }
         >
             <div className="lb-row pf-place is-head">
                 <span>Место</span>
@@ -203,58 +191,30 @@ function Places(shared: Shared) {
                 <span />
             </div>
             {places.map(([key, place]) => {
-                const id = String(definition.binding?.[key]?.device_id ?? '');
-                const device = devices.find((item) => item.id === id);
-                const entry = workspace.entities.binding?.[key];
-                const added = !workspace.base.place?.[key];
-                const changed = added || (!!entry && entry.state !== 'profile');
-                const was = String(workspace.base.binding?.[key]?.device_id ?? '');
-                const used =
-                    ['camera', 'video_stream', 'neural_slot', 'calibration', 'correction_link', 'preset', 'projection'].some((kind) =>
-                        Object.values(definition[kind] ?? {}).some((body) => body.place === key),
-                    ) || !!definition.surround_output?.[key];
+                const device = devices.find((item) => item.id === key);
+                const changed = (workspace.entities.place?.[key]?.state ?? 'profile') !== 'profile';
+                const off = (workspace.base.place?.[key]?.off as string[] | undefined) ?? [];
+                const was = place.available.filter((module) => !off.includes(module));
                 return (
-                    <div className={`lb-row pf-place${changed ? ' is-mod' : ''}`} key={key} id={targetId('binding', key)}>
+                    <div className={`lb-row pf-place${changed ? ' is-mod' : ''}`} key={key} id={targetId('place', key)}>
                         <span className="lb-name">
-                            <b>{place.name || key}</b>
-                            <span>
-                                {added ? 'добавлено на машине' : 'место профиля'}: {placeModules(place.modules ?? []) || 'без модулей'}
-                            </span>
+                            <b>{place.name}</b>
+                            <span>{placeModules(place.modules) || 'без модулей'}</span>
                         </span>
                         <span className="pf-place-to">
-                            <Icon name="chev" size={14} />
-                            {id ? (
-                                <>
-                                    <span className={`dot${device?.status === 'online' ? ' ok' : ''}`} />
-                                    <b>{device?.name || id}</b>
-                                    <span className="num">{device?.ip ?? 'нет в реестре'}</span>
-                                </>
-                            ) : (
-                                <b className="pf-muted">не привязано</b>
-                            )}
+                            <span className={`dot${device?.status === 'online' ? ' ok' : ''}`} />
+                            <span className="num">{device?.ip ?? key}</span>
+                            <span>{device?.status === 'online' ? 'в сети' : 'не в сети'}</span>
                         </span>
-                        {added ? (
+                        {changed ? (
                             <span className="pf-mod-act">
-                                <span className="pf-mod">только на этой машине</span>
+                                <span className="pf-mod">в {version}: {placeModules(was) || 'без модулей'}</span>
                                 <button
                                     className="btn btn--sm btn--ghost"
-                                    disabled={!!shared.passport.lock || used}
-                                    data-tip={used ? 'На месте есть камеры или модули: сначала уберите их' : 'Убрать место'}
-                                    aria-label="Убрать место"
-                                    onClick={() => shared.onRemovePlace(key)}
-                                >
-                                    <Icon name="undo" size={14} />
-                                </button>
-                            </span>
-                        ) : changed ? (
-                            <span className="pf-mod-act">
-                                <span className="pf-mod">по профилю «{was ? deviceName(was) : 'не привязано'}»</span>
-                                <button
-                                    className="btn btn--sm btn--ghost"
-                                    disabled={!!shared.passport.lock}
-                                    data-tip="Вернуть как в профиле"
-                                    aria-label="Вернуть как в профиле"
-                                    onClick={() => shared.passport.onReset('binding', key)}
+                                    disabled={!!shared.changes.lock}
+                                    data-tip={`Вернуть как в ${version}`}
+                                    aria-label={`Вернуть как в ${version}`}
+                                    onClick={() => shared.changes.onReset('place', key)}
                                 >
                                     <Icon name="undo" size={14} />
                                 </button>
@@ -265,7 +225,7 @@ function Places(shared: Shared) {
                     </div>
                 );
             })}
-            {!places.length && <div className="lb-empty">Места не заданы в профиле</div>}
+            {!places.length && <div className="lb-empty">В системе нет устройств — места появятся, когда их добавят в разделе «Устройства»</div>}
         </Section>
     );
 }
@@ -357,7 +317,6 @@ function Cameras(shared: Shared) {
                             <span className="lb-name">
                                 <b>{source.camera.display_name || id}</b>
                                 <span>{id}</span>
-                                <Newer shared={shared} kind="camera" id={id} />
                             </span>
                             <Val shared={shared} kind="camera" id={id} path="camera.ip_adress" mono>
                                 {cameraAddress(source.camera)}
@@ -412,7 +371,6 @@ function Neural(shared: Shared) {
                             <div className="t">
                                 <b>{config.name || id}</b>
                                 <span className="lb-id">{id}</span>
-                                <Newer shared={shared} kind="neural_config" id={id} />
                             </div>
                             <Values
                                 values={[
@@ -872,8 +830,8 @@ function Display({ shared, timeSource }: { shared: Shared; timeSource?: string }
             </div>
             <div className="lb-time">
                 <div>
-                    <span>Часовой пояс профиля</span>
-                    <b className="num">{timezoneLabel(Number(definition.machine?.settings?.tz_offset_min ?? 180))}</b>
+                    <span>Часовой пояс машины</span>
+                    <b className="num">{timezoneLabel(shared.workspace.machine_card?.tz_offset_min ?? 180)}</b>
                 </div>
                 <div>
                     <span>Источник времени</span>
@@ -890,8 +848,7 @@ export function ProfileOverview({
     timeSource,
     errors,
     diffs,
-    passport,
-    onRemovePlace,
+    changes,
     devices,
     open,
     onToggle,
@@ -904,9 +861,8 @@ export function ProfileOverview({
     definition: Definition;
     timeSource?: string;
     errors: BrokenItem[];
-    diffs: PassportDifference[];
-    passport: PassportActions;
-    onRemovePlace: (key: string) => void;
+    diffs: ProfileChange[];
+    changes: ChangesActions;
     devices: Device[];
     open: Set<SectionId>;
     onToggle: (id: SectionId) => void;
@@ -916,7 +872,7 @@ export function ProfileOverview({
     // Смена профиля: строки — скелеты, затем по одной возвращаются
     skeleton?: 'on' | 'reveal';
 }) {
-    const shared: Shared = { workspace, definition, errors, onError, diffs, passport, onRemovePlace, devices, open, onToggle };
+    const shared: Shared = { workspace, definition, errors, onError, diffs, changes, devices, open, onToggle };
     const hasSurround = !!Object.keys(definition.projection ?? {}).length || !!Object.keys(definition.calibration ?? {}).length || !!Object.keys(definition.preset ?? {}).length;
     return (
         <div className="pf-ov">

@@ -1,20 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Icon } from '../../app/Icons';
+import { Icon, type IconName } from '../../app/Icons';
 import { Modal, Switch, Seg } from '../../app/Modal';
 import { Select } from '../../app/Select';
 import {
     libraryApi,
+    versionNumber,
     type BoardDiff,
-    type BoardDiffItem,
-    type Change,
+    type FileInspect,
     type Profile,
+    type ProfileCore,
+    type ProfileVersion,
     type Workspace,
 } from './library-api';
-import { KIND_LABELS, paramLabel, passportDifferences, printable } from './profile-model';
-import { versionNumber } from './library-api';
+import { KIND_TITLE, machineImage, machineKind } from './machine-kind';
+import { KIND_LABELS, PROFILE_SECTIONS, changedSections, paramLabel, printable, sectionName, type ProfileChange } from './profile-model';
+import { placeModules, type HeroPlace } from './ProfileHero';
 
 const PROFILE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : 'Ошибка запроса');
+const when = (seconds: number) =>
+    new Date(seconds * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const nextNumber = (profile: Profile) => Math.max(0, ...profile.versions.map((version) => version.number)) + 1;
+const capital = (text: string) => text.replace(/^./, (first) => first.toUpperCase());
 
 function Failure({ text }: { text: string }) {
     return (
@@ -29,15 +36,77 @@ function Buttons({ children }: { children: ReactNode }) {
     return <span className="spacer lb-buttons">{children}</span>;
 }
 
-const sizeOf = (bytes: number) =>
-    bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(1).replace('.', ',')} МБ` : `${Math.max(1, Math.round(bytes / 1024))} КБ`;
+function Note({ icon, warn, children }: { icon: IconName; warn?: boolean; children: ReactNode }) {
+    return (
+        <div className={`pf-note${warn ? ' is-warn' : ''}`}>
+            <Icon name={icon} size={15} />
+            <span>{children}</span>
+        </div>
+    );
+}
+
+// Места — устройства системы: строки только для чтения, модули включены по умолчанию
+function PlaceRows({ places }: { places: HeroPlace[] }) {
+    return (
+        <div className="pf-devs">
+            {places.map((place) => (
+                <div className={`pf-pl-row${place.online ? '' : ' is-off'}`} key={place.key}>
+                    <div className="pf-pl-l">
+                        <b>
+                            <span className={`dot${place.online ? ' ok' : ''}`} />
+                            {place.name}
+                        </b>
+                        <span>
+                            <span className="num">{place.ip}</span> · {place.online ? 'в сети' : 'не в сети'}
+                        </span>
+                    </div>
+                    <div className="pf-pl-m">
+                        {place.available.map((module) => (
+                            <span key={module} className="pf-pl-mod is-on">
+                                {placeModules([module])}
+                            </span>
+                        ))}
+                        {!place.available.length && <span className="pf-muted">без модулей</span>}
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+const SECTION_ICON = Object.fromEntries(PROFILE_SECTIONS.map((section) => [section.id, section.icon])) as Record<string, IconName>;
+const names = (items: ProfileChange[]) =>
+    `${items.slice(0, 3).map((item) => `«${item.name}»`).join(', ')}${items.length > 3 ? ` и ещё ${items.length - 3}` : ''}`;
+
+// Изменения после версии по разделам: раздел, иконка и что в нём изменено
+function ChangeRows({ changes }: { changes: ProfileChange[] }) {
+    return (
+        <div className="pf-list">
+            {changedSections(changes).map(({ section, items }) => (
+                <div className="pf-li" key={section}>
+                    <Icon name={SECTION_ICON[section]} size={16} />
+                    <span>
+                        <b>{sectionName(section)}</b>
+                        <br />
+                        <span>{names(items)}</span>
+                    </span>
+                    <span />
+                </div>
+            ))}
+        </div>
+    );
+}
+
+const sectionsLine = (changes: ProfileChange[]) => changedSections(changes).map(({ section }) => sectionName(section)).join(', ');
 
 export function ImportDialog({
     profiles,
+    places,
     onClose,
     onImported,
 }: {
     profiles: Profile[];
+    places: HeroPlace[];
     onClose: () => void;
     onImported: (title: string, description: string) => void;
 }) {
@@ -46,21 +115,43 @@ export function ImportDialog({
     const [name, setName] = useState('');
     const [id, setId] = useState('');
     const [activate, setActivate] = useState(false);
+    const [inspect, setInspect] = useState<FileInspect | null>(null);
+    const [mapping, setMapping] = useState<Record<string, string>>({});
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const input = useRef<HTMLInputElement>(null);
     const idValid = PROFILE_ID.test(id);
     const exists = profiles.some((profile) => profile.id === id);
-    const ready = files.length > 0 && (tab === 'file' || (name.trim() && idValid));
+    const auto = !!inspect && inspect.places.length === 1 && places.length === 1;
+    const ready = tab === 'file' ? !!inspect && places.length > 0 : files.length > 0 && !!name.trim() && idValid;
+
+    // Файл читается сразу: что в нём и какие места сопоставить с устройствами этой машины
+    const pick = async (picked: File[]) => {
+        setFiles(picked);
+        setInspect(null);
+        setError('');
+        if (tab !== 'file' || !picked.length) return;
+        setBusy(true);
+        try {
+            const result = await libraryApi.inspectFile(picked[0]);
+            setInspect(result);
+            const one = result.places.length === 1 && places.length === 1;
+            setMapping(Object.fromEntries(result.places.map((place) => [place.key, one ? places[0].key : places.some((item) => item.key === place.key) ? place.key : ''])));
+        } catch (failure) {
+            setError(message(failure));
+        } finally {
+            setBusy(false);
+        }
+    };
 
     const submit = async () => {
         setBusy(true);
         setError('');
         try {
             if (tab === 'file') {
-                const result = await libraryApi.loadFile(files[0], activate);
+                const result = await libraryApi.loadFile(files[0], mapping);
                 onImported(
-                    'Профиль импортирован',
+                    result.selected ? 'Профиль загружен из файла' : 'Версия загружена из файла',
                     `${result.profile.name}: версия v${result.version.number}${result.broken.length ? `, ошибок ссылок: ${result.broken.length}` : ''}`,
                 );
             } else {
@@ -76,9 +167,13 @@ export function ImportDialog({
         }
     };
 
+    const fileKind = machineKind(inspect?.integration);
+    const source = inspect?.machine && (inspect.machine.series || inspect.machine.serial) ? [inspect.machine.series, inspect.machine.serial && `№ ${inspect.machine.serial}`].filter(Boolean).join(' ') : '';
+    const taken = (key: string) => new Set(Object.entries(mapping).filter(([other, device]) => other !== key && device).map(([, device]) => device));
     return (
         <Modal
-            title="Импорт профиля"
+            title={tab === 'file' ? 'Загрузить профиль из файла' : 'Импорт резервной копии'}
+            size={inspect ? 'mid' : 'default'}
             onClose={busy ? () => undefined : onClose}
             footer={
                 <Buttons>
@@ -86,7 +181,7 @@ export function ImportDialog({
                         Отмена
                     </button>
                     <button className="btn btn--acc" disabled={!ready || busy} onClick={() => void submit()}>
-                        {busy ? 'Импорт…' : 'Импортировать'}
+                        {busy && (tab === 'backup' || inspect) ? 'Загрузка…' : 'Загрузить'}
                     </button>
                 </Buttons>
             }
@@ -101,6 +196,7 @@ export function ImportDialog({
                             onClick={() => {
                                 setTab(value);
                                 setFiles([]);
+                                setInspect(null);
                                 setError('');
                             }}
                         >
@@ -134,7 +230,7 @@ export function ImportDialog({
                             {id && !idValid && (
                                 <span className="hint is-err">Латиница в нижнем регистре, цифры, дефис и подчёркивание</span>
                             )}
-                            {exists && <span className="hint">Профиль уже есть: будет добавлена новая версия</span>}
+                            {exists && <span className="hint">Профиль уже есть: копия станет его новой версией, откатиться к ней — в «Версиях профиля»</span>}
                         </div>
                     </>
                 )}
@@ -145,16 +241,95 @@ export function ImportDialog({
                     multiple={tab === 'backup'}
                     accept={tab === 'file' ? '.varan' : undefined}
                     onChange={(event) => {
-                        setFiles(Array.from(event.target.files ?? []));
+                        void pick(Array.from(event.target.files ?? []));
                         event.target.value = '';
                     }}
                 />
-                {files.length ? (
+                {tab === 'file' && inspect ? (
+                    <>
+                        <div className="pf-file">
+                            <img src={machineImage(fileKind)} alt="" className={fileKind === 'rsm' || fileKind === 'iskra' ? '' : 'is-plan'} />
+                            <div>
+                                <b>{inspect.profile.name}</b>
+                                <br />
+                                <span>
+                                    {files[0]?.name} · ядро {KIND_TITLE[fileKind]} · версия {inspect.version.number}
+                                    {source ? ` · с машины «${source}»` : ''}
+                                </span>
+                            </div>
+                            <button className="btn btn--sm btn--ghost" disabled={busy} onClick={() => input.current?.click()}>
+                                Другой файл
+                            </button>
+                        </div>
+                        <div className="pf-sect">
+                            <div className="pf-sect-h">
+                                <b>Места файла → устройства этой машины</b>
+                                {!auto && inspect.places.length > 1 && <span>выберите, на какое устройство встаёт каждое место</span>}
+                            </div>
+                            <div className="pf-devs">
+                                {!places.length ? (
+                                    <Note icon="warn" warn>
+                                        В системе нет устройств — сначала добавьте их в разделе «Устройства», иначе местам профиля не на что встать.
+                                    </Note>
+                                ) : !inspect.places.length ? (
+                                    <Note icon="check">Мест в файле нет: профиль не ставит ничего на устройства.</Note>
+                                ) : (
+                                    inspect.places.map((place) => {
+                                        const hint = `в файле: ${place.name}${place.modules.length ? ` · ${placeModules(place.modules)}` : ''}`;
+                                        const device = places.find((item) => item.key === mapping[place.key]);
+                                        return (
+                                            <div className={`pf-map${auto ? ' is-auto' : ''}`} key={place.key}>
+                                                <span className="pf-map-l">
+                                                    <b>{place.name}</b>
+                                                    <span>{hint}</span>
+                                                </span>
+                                                <Icon name="chev" size={16} />
+                                                {auto && device ? (
+                                                    <span className="pf-map-l">
+                                                        <b>
+                                                            {device.name} <span className="num pf-muted">{device.ip}</span>
+                                                        </b>
+                                                        <span className="pf-auto">
+                                                            <Icon name="check" size={12} />
+                                                            сопоставлено автоматически: одно устройство
+                                                        </span>
+                                                    </span>
+                                                ) : (
+                                                    <Select
+                                                        value={mapping[place.key] ?? ''}
+                                                        disabled={busy}
+                                                        options={[
+                                                            ...places.map((item) => ({
+                                                                value: item.key,
+                                                                label: item.name,
+                                                                hint: taken(place.key).has(item.key) ? 'занято другим местом' : item.ip,
+                                                                disabled: taken(place.key).has(item.key),
+                                                                dot: item.online ? ('ok' as const) : undefined,
+                                                            })),
+                                                            { value: '', label: 'Без устройства', hint: 'камеры места станут ошибками', muted: true },
+                                                        ]}
+                                                        onChange={(value) => setMapping((previous) => ({ ...previous, [place.key]: value }))}
+                                                    />
+                                                )}
+                                            </div>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        </div>
+                        <div className="pf-sect">
+                            <Note icon="file">
+                                {inspect.exists
+                                    ? `Файл станет версией v${inspect.next} профиля «${inspect.profile.name}»; рабочее состояние профиля не изменится. Перейти на эту версию — откатом в «Версиях профиля».`
+                                    : `Файл станет новым профилем «${inspect.profile.name}» с версией v1. Загрузить его на машину — отдельно, из меню «Сменить профиль».`}
+                            </Note>
+                        </div>
+                    </>
+                ) : files.length && tab === 'backup' ? (
                     <div className="lb-file">
                         <Icon name="file" size={22} />
                         <span className="nm">
                             <b>{files.length === 1 ? files[0].name : `Архивов: ${files.length}`}</b>
-                            <span>{sizeOf(files.reduce((sum, file) => sum + file.size, 0))}</span>
                         </span>
                         <button className="btn btn--sm btn--ghost" disabled={busy} onClick={() => setFiles([])}>
                             Другой файл
@@ -163,30 +338,30 @@ export function ImportDialog({
                 ) : (
                     <div className="lb-drop">
                         <Icon name="down" size={28} />
-                        <b>{tab === 'file' ? 'Выберите файл профиля .varan' : 'Выберите архив резервной копии'}</b>
-                        <span>
-                            {tab === 'file'
-                                ? 'Файл создаёт кнопка «Экспорт» на другом мастере'
-                                : 'Архив делает scripts/backup-config.sh на плате'}
-                        </span>
-                        <button className="btn" onClick={() => input.current?.click()}>
+                        <b>{busy ? 'Читаю файл…' : tab === 'file' ? 'Выберите файл профиля .varan' : 'Выберите архив резервной копии'}</b>
+                        <span>{tab === 'file' ? 'Файл создаёт «Экспорт профиля в файл» на этой или другой машине' : 'Архив делает scripts/backup-config.sh на плате'}</span>
+                        <button className="btn" disabled={busy} onClick={() => input.current?.click()}>
                             {tab === 'file' ? 'Выбрать файл' : 'Выбрать архив'}
                         </button>
                     </div>
                 )}
-                <div className="lb-sum">
-                    <div>
-                        <span>Загрузить профиль после импорта</span>
-                        <Switch on={activate} disabled={busy} onToggle={setActivate}>
-                            {null}
-                        </Switch>
-                    </div>
-                </div>
-                {activate && (
-                    <div className="banner">
-                        <Icon name="warn" size={16} />
-                        <span>Камеры, запись, техзрение и 360 остановятся на время загрузки.</span>
-                    </div>
+                {tab === 'backup' && (
+                    <>
+                        <div className="lb-sum">
+                            <div>
+                                <span>Загрузить профиль после импорта</span>
+                                <Switch on={activate} disabled={busy} onToggle={setActivate}>
+                                    {null}
+                                </Switch>
+                            </div>
+                        </div>
+                        {activate && (
+                            <div className="banner">
+                                <Icon name="warn" size={16} />
+                                <span>Камеры, запись, техзрение и 360 остановятся на время загрузки.</span>
+                            </div>
+                        )}
+                    </>
                 )}
                 {error && <Failure text={error} />}
             </div>
@@ -194,17 +369,16 @@ export function ImportDialog({
     );
 }
 
-export function ExportDialog({ profile, onClose }: { profile: Profile; onClose: () => void }) {
-    const [versionId, setVersionId] = useState(profile.version_id);
+// Экспорт — рабочее состояние профиля; конкретная версия выгружается из «Версий профиля»
+export function ExportDialog({ profile, changes, onClose }: { profile: Profile; changes: number; onClose: () => void }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const version = profile.versions.find((item) => item.id === versionId) ?? profile.versions[0];
-    const fileName = `${profile.id}-v${version?.number}.varan`;
+    const fileName = `${profile.id}-v${versionNumber(profile)}${changes ? '+' : ''}.varan`;
     const download = async () => {
         setBusy(true);
         setError('');
         try {
-            await libraryApi.exportProfile(profile.id, versionId, fileName);
+            await libraryApi.exportProfile(profile.id, undefined, fileName);
             onClose();
         } catch (failure) {
             setError(message(failure));
@@ -232,28 +406,14 @@ export function ExportDialog({ profile, onClose }: { profile: Profile; onClose: 
                     <Icon name="warn" size={16} />
                     <span>Пароли камер сохраняются в файле открытым текстом. Храните файл как секретный.</span>
                 </div>
-                <div className="lb-fl">
-                    <span className="cap">Версия</span>
-                    <Select
-                        value={String(versionId)}
-                        options={[...profile.versions]
-                            .sort((a, b) => b.number - a.number)
-                            .map((item) => ({
-                                value: String(item.id),
-                                label: `v${item.number}${item.id === profile.version_id ? ' · выбрана в профиле' : ''}`,
-                                hint: item.label,
-                            }))}
-                        onChange={(value) => setVersionId(Number(value))}
-                    />
-                </div>
                 <div className="lb-sum">
                     <div>
                         Файл<b>{fileName}</b>
                     </div>
                 </div>
                 <p>
-                    В файл входит сохранённая версия профиля. Изменения паспорта и привязки к устройствам не входят: они
-                    принадлежат машине.
+                    В файл входит текущее состояние профиля{changes ? `, вместе с изменениями после v${versionNumber(profile)}` : ''}. Карточка машины и часовой
+                    пояс не входят: они принадлежат машине. На другой машине места файла сопоставят с её устройствами при загрузке.
                 </p>
                 {error && <Failure text={error} />}
             </div>
@@ -301,6 +461,7 @@ export function LoadDialog({
                         <span>После загрузки</span>
                         <b>
                             {target.name} / v{versionNumber(target)}
+                            {target.changes ? ' с изменениями' : ''}
                         </b>
                     </div>
                 </div>
@@ -308,7 +469,7 @@ export function LoadDialog({
                     Камеры, запись, техническое зрение, 360 и передача обнаружений остановятся на время загрузки. После
                     применения профиля модули запустятся снова.
                 </p>
-                <p className="muted">Загрузится сохранённый паспорт этого профиля.</p>
+                <p className="muted">Загрузится текущее состояние профиля{target.changes ? ', вместе с несохранёнными изменениями' : ''}.</p>
             </div>
         </Modal>
     );
@@ -353,7 +514,7 @@ export function DeleteDialog({
         >
             <div className="modal-b">
                 <p>
-                    Будут удалены все версии профиля ({profile.versions.length}) и привязки к устройствам. Файлы моделей
+                    Будут удалены все версии профиля ({profile.versions.length}) и его несохранённые изменения. Файлы моделей
                     останутся, пока их использует другой профиль.
                 </p>
                 <p className="muted">Перед удалением можно сохранить файл кнопкой «Экспорт».</p>
@@ -363,91 +524,147 @@ export function DeleteDialog({
     );
 }
 
-export function VersionsDialog({
-    profile,
-    lock,
+const CORES: { id: ProfileCore; title: string; sub: string }[] = [
+    { id: 'rsm-2000', title: 'РСМ-2000', sub: 'CAN: типы и опасности обнаружений, номера камер' },
+    { id: 'kzt', title: 'КЖТ', sub: 'Modbus: навесное и грузы в рабочей зоне' },
+    { id: 'iskra', title: 'Искра', sub: 'Modbus: запись 28163, коды и зоны' },
+    { id: '', title: 'Свободная', sub: 'Без АС КРСПС: камеры, тех. зрение, 360, запись и отображения' },
+];
+
+function FreeMachine() {
+    return (
+        <svg viewBox="0 0 220 64" width="92%" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden>
+            <path d="M14 44h192M24 44V24h40l8-8h66l10 8h38v20" />
+            <circle cx="52" cy="50" r="7" />
+            <circle cx="168" cy="50" r="7" />
+            <path d="M92 24h28M150 24v-6" strokeDasharray="4 4" />
+        </svg>
+    );
+}
+
+// Новый профиль: ядро задаёт правила АС КРСПС и не меняется; места — все устройства системы; после создания сразу загружается
+export function NewProfileDialog({
+    current,
+    places,
     onClose,
-    onSelect,
-    onRemove,
+    onCreate,
 }: {
-    profile: Profile;
-    lock: string;
+    current?: Profile;
+    places: HeroPlace[];
     onClose: () => void;
-    onSelect: (versionId: number) => Promise<void>;
-    onRemove: (versionId: number) => Promise<void>;
+    onCreate: (name: string, core: ProfileCore, copyFrom: string | null) => Promise<string | null>;
 }) {
-    const [busy, setBusy] = useState(0);
+    const currentCore = (current?.integration ?? '') as ProfileCore;
+    const [name, setName] = useState('');
+    const [core, setCore] = useState<ProfileCore>(CORES.some((item) => item.id === currentCore) ? currentCore : 'rsm-2000');
+    const [copy, setCopy] = useState(false);
+    const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const run = (versionId: number, action: (id: number) => Promise<void>) => {
-        setBusy(versionId);
+    const sameCore = core === currentCore;
+    const create = async () => {
+        setBusy(true);
         setError('');
-        action(versionId)
-            .catch((failure) => setError(message(failure)))
-            .finally(() => setBusy(0));
+        const failure = await onCreate(name.trim(), core, copy && current ? current.id : null);
+        if (failure) {
+            setError(failure);
+            setBusy(false);
+        }
     };
     return (
         <Modal
-            title="Версии профиля"
-            onClose={onClose}
+            title="Новый профиль"
+            size="wide"
+            onClose={busy ? () => undefined : onClose}
             footer={
                 <Buttons>
-                    <button className="btn" onClick={onClose}>
-                        Закрыть
+                    <button className="btn" disabled={busy} onClick={onClose}>
+                        Отмена
+                    </button>
+                    <button className="btn btn--acc" disabled={busy || !name.trim() || !places.length} onClick={() => void create()}>
+                        {busy ? 'Создание…' : 'Создать и загрузить'}
                     </button>
                 </Buttons>
             }
         >
             <div className="modal-b">
-                {profile.active && (
-                    <div className="banner">
-                        <Icon name="warn" size={16} />
-                        <span>Профиль загружен: смена версии остановит модули и загрузит конфигурацию заново.</span>
+                <label className="pf-f">
+                    <span>Название профиля</span>
+                    <input
+                        className="inp inp--text"
+                        value={name}
+                        maxLength={64}
+                        autoFocus
+                        placeholder="Например, РСМ-2000 № 017"
+                        onChange={(event) => setName(event.target.value)}
+                    />
+                </label>
+                <div className="pf-sect">
+                    <div className="pf-sect-h">
+                        <b>Ядро конфигурации</b>
+                        <span>правила АС КРСПС; выбирается один раз — другое ядро будет другим профилем</span>
                     </div>
-                )}
-                <div className="lb-vlist">
-                    {[...profile.versions]
-                        .sort((a, b) => b.number - a.number)
-                        .map((version) => {
-                            const current = version.id === profile.version_id;
+                    <div className="pf-cores" role="radiogroup" aria-label="Ядро конфигурации">
+                        {CORES.map((item) => {
+                            const kind = machineKind(item.id);
                             return (
-                                <div className="lb-vl" key={version.id}>
-                                    <span className="n num">v{version.number}</span>
-                                    <span className="d">
-                                        <b>{version.label || 'резервная копия'}</b>
-                                        <span>
-                                            {new Date(version.created * 1000).toLocaleString('ru-RU', {
-                                                day: 'numeric',
-                                                month: 'short',
-                                                hour: '2-digit',
-                                                minute: '2-digit',
-                                            })}
-                                        </span>
+                                <button key={item.id || 'free'} className={`pf-core${core === item.id ? ' is-on' : ''}`} role="radio" aria-checked={core === item.id} disabled={busy} onClick={() => setCore(item.id)}>
+                                    <span className="pf-core-ck">
+                                        <Icon name="check" size={12} />
                                     </span>
-                                    {current ? (
-                                        <span className="tag is-acc">Выбрана</span>
-                                    ) : (
-                                        <>
-                                            <button
-                                                className="btn btn--sm"
-                                                disabled={!!lock || !!busy}
-                                                data-tip={lock || undefined}
-                                                onClick={() => run(version.id, onSelect)}
-                                            >
-                                                Выбрать
-                                            </button>
-                                            <button
-                                                className="icon-btn"
-                                                aria-label={`Удалить версию v${version.number}`}
-                                                disabled={!!lock || !!busy}
-                                                onClick={() => run(version.id, onRemove)}
-                                            >
-                                                <Icon name="trash" size={14} />
-                                            </button>
-                                        </>
-                                    )}
-                                </div>
+                                    <span className={`pf-core-img${item.id ? '' : ' is-free'}`}>
+                                        {item.id ? <img src={machineImage(kind)} alt="" className={kind === 'kzt' ? 'is-plan' : ''} /> : <FreeMachine />}
+                                    </span>
+                                    <b>{item.title}</b>
+                                    <span>{item.sub}</span>
+                                </button>
                             );
                         })}
+                    </div>
+                </div>
+                <div className="pf-sect">
+                    <div className="pf-sect-h">
+                        <b>Начать с</b>
+                    </div>
+                    <div className="pf-starts">
+                        <button className={`pf-start${copy ? '' : ' is-on'}`} disabled={busy} onClick={() => setCopy(false)}>
+                            <span className="pf-radio" />
+                            <span>
+                                <b>Пустой профиль</b>
+                                <span>Места из устройств и умолчания ядра. Камеры, тех. зрение, 360 и отображения настраиваются в модулях.</span>
+                            </span>
+                        </button>
+                        <button className={`pf-start${copy ? ' is-on' : ''}`} disabled={busy || !current} onClick={() => setCopy(true)}>
+                            <span className="pf-radio" />
+                            <span>
+                                <b>{current ? `Копия «${current.name}»` : 'Копия текущего профиля'}</b>
+                                <span>
+                                    {!current
+                                        ? 'Профиль не загружен — копировать нечего.'
+                                        : sameCore
+                                          ? 'Всё как в текущем, включая правила и словари АС КРСПС.'
+                                          : 'Камеры, тех. зрение, 360 и отображения копируются; правила АС КРСПС — умолчания нового ядра.'}
+                                </span>
+                            </span>
+                        </button>
+                    </div>
+                </div>
+                <div className="pf-sect">
+                    <div className="pf-sect-h">
+                        <b>Места</b>
+                        <span>все устройства системы; модули можно выключить позже в карточке</span>
+                    </div>
+                    {places.length ? (
+                        <PlaceRows places={places} />
+                    ) : (
+                        <Note icon="warn" warn>
+                            Устройств нет. Сначала добавьте устройства в разделе «Устройства» — профилю нужны места.
+                        </Note>
+                    )}
+                </div>
+                <div className="pf-sect">
+                    <Note icon="play">
+                        После создания профиль сразу загрузится{current ? ` вместо «${current.name}»` : ''} — с анимацией смены.
+                    </Note>
                 </div>
                 {error && <Failure text={error} />}
             </div>
@@ -455,28 +672,267 @@ export function VersionsDialog({
     );
 }
 
-type Phase =
-    | { kind: 'checking' }
-    | { kind: 'error'; text: string }
-    | { kind: 'none' }
-    | { kind: 'result'; diff: BoardDiff };
-
-const itemKey = (item: BoardDiffItem) => `${item.device_id}/${item.kind}/${item.key}`;
-
-export function UpdatePassportDialog({
+// Версии: сверху — рабочее состояние, если оно ушло от версии; откат заменяет его версией
+export function VersionsDialog({
     profile,
+    changes,
+    lock,
     onClose,
-    onApplied,
+    onRollback,
+    onRemove,
 }: {
     profile: Profile;
+    changes: ProfileChange[];
+    lock: string;
     onClose: () => void;
-    onApplied: (snapshot: Workspace, count: number, applicationError: string | null) => void;
+    onRollback: (versionId: number, unsaved?: 'save' | 'discard') => Promise<void>;
+    onRemove: (versionId: number) => Promise<void>;
+}) {
+    const [busy, setBusy] = useState(0);
+    const [error, setError] = useState('');
+    const [target, setTarget] = useState<ProfileVersion | null>(null);
+    const base = versionNumber(profile);
+    const run = (versionId: number, action: () => Promise<void>) => {
+        setBusy(versionId);
+        setError('');
+        action()
+            .catch((failure) => setError(message(failure)))
+            .finally(() => setBusy(0));
+    };
+    const exportVersion = (version: ProfileVersion) =>
+        run(version.id, () => libraryApi.exportProfile(profile.id, version.id, `${profile.id}-v${version.number}.varan`).then(() => undefined));
+    const rollback = (unsaved?: 'save' | 'discard') => {
+        const version = target!;
+        setTarget(null);
+        run(version.id, () => onRollback(version.id, unsaved));
+    };
+    const sections = sectionsLine(changes);
+    return (
+        <>
+            <Modal
+                title={`Версии профиля «${profile.name}»`}
+                size="mid"
+                onClose={onClose}
+                footer={
+                    <Buttons>
+                        <button className="btn" onClick={onClose}>
+                            Закрыть
+                        </button>
+                    </Buttons>
+                }
+            >
+                <div className="modal-b">
+                    <div className="pf-vers">
+                        {!!changes.length && (
+                            <div className="pf-ver is-cur">
+                                <span className="pf-ver-n">•</span>
+                                <span className="pf-ver-t">
+                                    <b>Текущее состояние · изменения после v{base}</b>
+                                    <span>{sections} — не сохранены в версию</span>
+                                </span>
+                                <span className="pf-ver-a">
+                                    <span className="tag is-warn">не сохранено</span>
+                                </span>
+                            </div>
+                        )}
+                        {[...profile.versions]
+                            .sort((a, b) => b.number - a.number)
+                            .map((version) => {
+                                const selected = version.id === profile.version_id;
+                                return (
+                                    <div className={`pf-ver${selected ? ' is-sel' : ''}`} key={version.id}>
+                                        <span className="pf-ver-n">v{version.number}</span>
+                                        <span className="pf-ver-t">
+                                            <b>{version.label ? capital(version.label) : `Версия v${version.number}`}</b>
+                                            <span>
+                                                {when(version.created)}
+                                                {selected ? (changes.length ? ' · основа текущего состояния' : ' · совпадает с текущим состоянием') : ''}
+                                            </span>
+                                        </span>
+                                        <span className="pf-ver-a">
+                                            {selected ? (
+                                                <span className="tag is-ok">текущая</span>
+                                            ) : (
+                                                <button
+                                                    className="btn btn--sm"
+                                                    disabled={!!lock || !!busy}
+                                                    data-tip={lock || undefined}
+                                                    onClick={() => setTarget(version)}
+                                                >
+                                                    <Icon name="undo" size={14} />
+                                                    Откатить к v{version.number}
+                                                </button>
+                                            )}
+                                            <button
+                                                className="icon-btn"
+                                                aria-label={`Экспорт v${version.number}`}
+                                                data-tip={`Экспорт v${version.number}`}
+                                                disabled={!!busy}
+                                                onClick={() => exportVersion(version)}
+                                            >
+                                                <Icon name="up" size={15} />
+                                            </button>
+                                            {!selected && (
+                                                <button
+                                                    className="icon-btn"
+                                                    aria-label={`Удалить v${version.number}`}
+                                                    data-tip={`Удалить v${version.number}`}
+                                                    disabled={!!lock || !!busy}
+                                                    onClick={() => run(version.id, () => onRemove(version.id))}
+                                                >
+                                                    <Icon name="trash" size={15} />
+                                                </button>
+                                            )}
+                                        </span>
+                                    </div>
+                                );
+                            })}
+                    </div>
+                    {error && <Failure text={error} />}
+                </div>
+            </Modal>
+            {target && (
+                <Modal
+                    title={`Откатить профиль к v${target.number}?`}
+                    size={changes.length ? 'mid' : 'default'}
+                    className={changes.length ? undefined : 'modal--confirm'}
+                    onClose={() => setTarget(null)}
+                    footer={
+                        <Buttons>
+                            <button className="btn" onClick={() => setTarget(null)}>
+                                Отмена
+                            </button>
+                            {changes.length ? (
+                                <>
+                                    <button className="btn btn--err" onClick={() => rollback('discard')}>
+                                        Отбросить и откатить
+                                    </button>
+                                    <button className="btn btn--acc" onClick={() => rollback('save')}>
+                                        Сохранить v{nextNumber(profile)} и откатить
+                                    </button>
+                                </>
+                            ) : (
+                                <button className="btn btn--acc" onClick={() => rollback()}>
+                                    Откатить к v{target.number}
+                                </button>
+                            )}
+                        </Buttons>
+                    }
+                >
+                    <div className="modal-b">
+                        <p>
+                            {changes.length
+                                ? `Изменения после v${base} ещё не сохранены в версию: ${sections}.`
+                                : `Текущее состояние совпадает с v${base} и останется в списке версий.`}
+                        </p>
+                        {profile.active && <p className="muted">Профиль активен — после отката он загрузится заново.</p>}
+                    </div>
+                </Modal>
+            )}
+        </>
+    );
+}
+
+// «Сохранить версию»: снимок рабочего состояния с необязательной подписью; метки «изменено» после этого исчезают
+export function SaveVersionDialog({
+    profile,
+    changes,
+    onClose,
+    onSave,
+}: {
+    profile: Profile;
+    changes: ProfileChange[];
+    onClose: () => void;
+    onSave: (label: string) => Promise<void>;
+}) {
+    const [label, setLabel] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const next = nextNumber(profile);
+    return (
+        <Modal
+            title={`Сохранить версию v${next}`}
+            size="mid"
+            onClose={busy ? () => undefined : onClose}
+            footer={
+                <Buttons>
+                    <button className="btn" disabled={busy} onClick={onClose}>
+                        Отмена
+                    </button>
+                    <button
+                        className="btn btn--save"
+                        disabled={busy || !changes.length}
+                        onClick={() => {
+                            setBusy(true);
+                            setError('');
+                            onSave(label.trim()).catch((failure) => {
+                                setError(message(failure));
+                                setBusy(false);
+                            });
+                        }}
+                    >
+                        <Icon name="save" size={14} />
+                        {busy ? 'Сохранение…' : `Сохранить v${next}`}
+                    </button>
+                </Buttons>
+            }
+        >
+            <div className="modal-b">
+                {changes.length ? (
+                    <>
+                        <label className="pf-f">
+                            <span>Подпись версии, необязательно</span>
+                            <input
+                                className="inp inp--text"
+                                value={label}
+                                maxLength={120}
+                                autoFocus
+                                placeholder="Что изменилось, например «Порог тех. зрения»"
+                                onChange={(event) => setLabel(event.target.value)}
+                            />
+                        </label>
+                        <div className="pf-sect">
+                            <div className="pf-sect-h">
+                                <b>Что войдёт в v{next}</b>
+                                <span>изменения после v{versionNumber(profile)}</span>
+                            </div>
+                            <ChangeRows changes={changes} />
+                        </div>
+                    </>
+                ) : (
+                    <Note icon="check">Изменений после v{versionNumber(profile)} нет — профиль уже совпадает с последней версией.</Note>
+                )}
+                {error && <Failure text={error} />}
+            </div>
+        </Modal>
+    );
+}
+
+type Phase = { kind: 'checking' } | { kind: 'error'; text: string } | { kind: 'none' } | { kind: 'result'; diff: BoardDiff };
+const ITEM_ICON: Record<string, IconName> = { camera: 'cam', neural_config: 'eye', video_stream: 'eye', neural_slot: 'eye', projection: '360', surround_output: '360' };
+
+// «Обновить профиль с устройств»: то, что стоит на платах, записывается в профиль и сразу сохраняется версией
+export function PullDialog({
+    profile,
+    workspace,
+    changes,
+    places,
+    onClose,
+    onPull,
+}: {
+    profile: Profile;
+    workspace: Workspace;
+    changes: ProfileChange[];
+    places: HeroPlace[];
+    onClose: () => void;
+    onPull: () => Promise<void>;
 }) {
     const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
     const [attempt, setAttempt] = useState(0);
-    const [checked, setChecked] = useState<Set<string>>(new Set());
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const next = nextNumber(profile);
+    const base = versionNumber(profile);
 
     useEffect(() => {
         let stale = false;
@@ -487,47 +943,17 @@ export function UpdatePassportDialog({
                 if (stale) return;
                 const failed = diff.devices.filter((device) => device.state === 'error');
                 if (diff.devices.length && failed.length === diff.devices.length)
-                    setPhase({ kind: 'error', text: `Устройство ${failed[0].device_id} не ответило: ${failed[0].error}. Паспорт не изменён.` });
+                    setPhase({ kind: 'error', text: `Устройство ${failed[0].device_id} не ответило: ${failed[0].error}. Профиль не изменён.` });
                 else if (!diff.items.length) setPhase({ kind: 'none' });
-                else {
-                    setChecked(new Set(diff.items.map(itemKey)));
-                    setPhase({ kind: 'result', diff });
-                }
+                else setPhase({ kind: 'result', diff });
             })
-            .catch((failure) => !stale && setPhase({ kind: 'error', text: `${message(failure)}. Паспорт не изменён.` }));
+            .catch((failure) => !stale && setPhase({ kind: 'error', text: `${message(failure)}. Профиль не изменён.` }));
         return () => {
             stale = true;
         };
-    }, [profile.id, attempt]);
+    }, [profile.id, attempt, workspace.revision]);
 
-    const apply = async () => {
-        if (phase.kind !== 'result') return;
-        const diff = phase.diff;
-        const changes: Change[] = [];
-        const seen = new Set<string>();
-        for (const item of diff.items) {
-            const ref = `${item.kind}/${item.key}`;
-            if (!checked.has(itemKey(item)) || seen.has(ref)) continue;
-            seen.add(ref);
-            changes.push({ kind: item.kind, key: item.key, body: item.body });
-        }
-        setBusy(true);
-        setError('');
-        try {
-            const result = await libraryApi.savePassport(profile.id, diff, changes);
-            onApplied(result.snapshot, changes.length, result.application_error);
-        } catch (failure) {
-            setError(message(failure));
-            setBusy(false);
-        }
-    };
-
-    const title = 'Обновить паспорт';
-    const closer = (
-        <button className="btn" disabled={busy} onClick={onClose}>
-            {phase.kind === 'none' ? 'Закрыть' : 'Отмена'}
-        </button>
-    );
+    const deviceName = (id: string) => places.find((place) => place.key === id)?.name || id;
     let body: ReactNode;
     let footer: ReactNode;
     if (phase.kind === 'checking') {
@@ -535,13 +961,19 @@ export function UpdatePassportDialog({
             <div className="lb-wait" role="status">
                 <span className="spin" />
                 <span>
-                    <b>Сравниваю машину с профилем</b>
+                    <b>Сравниваю профиль с устройствами</b>
                     <br />
-                    Читаю настройки с устройств
+                    Читаю настройки с плат
                 </span>
             </div>
         );
-        footer = <Buttons>{closer}</Buttons>;
+        footer = (
+            <Buttons>
+                <button className="btn" onClick={onClose}>
+                    Отмена
+                </button>
+            </Buttons>
+        );
     } else if (phase.kind === 'none') {
         body = (
             <div className="lb-wait">
@@ -549,7 +981,7 @@ export function UpdatePassportDialog({
                 <span>
                     <b>Отличий нет</b>
                     <br />
-                    Настройки машины совпадают с профилем «{profile.name}» v{versionNumber(profile)} и паспортом.
+                    На платах стоит то же, что в профиле «{profile.name}».
                 </span>
             </div>
         );
@@ -573,213 +1005,78 @@ export function UpdatePassportDialog({
             </Buttons>
         );
     } else {
-        const { diff } = phase;
-        const all = diff.items.length;
-        const failed = diff.devices.filter((device) => device.state === 'error');
+        const failed = phase.diff.devices.filter((device) => device.state === 'error');
         body = (
             <>
-                <div className="lb-pu-h">
-                    <span>
-                        Найдено отличий: <b>{all}</b>
-                    </span>
-                    <button
-                        className="btn btn--sm btn--ghost"
-                        onClick={() => setChecked(checked.size === all ? new Set() : new Set(diff.items.map(itemKey)))}
-                    >
-                        {checked.size === all ? 'Снять все' : 'Выбрать все'}
-                    </button>
-                </div>
-                <div className="lb-pu">
-                    {diff.items.map((item) => {
-                        const on = checked.has(itemKey(item));
+                <p>На платах стоит конфигурация, которая отличается от профиля:</p>
+                <div className="pf-list pf-list--gap">
+                    {phase.diff.items.map((item) => {
                         const first = item.changes[0];
                         return (
-                            <button
-                                key={itemKey(item)}
-                                className={`lb-pu-r${on ? ' is-on' : ''}`}
-                                role="checkbox"
-                                aria-checked={on}
-                                onClick={() =>
-                                    setChecked((previous) => {
-                                        const next = new Set(previous);
-                                        next.has(itemKey(item)) ? next.delete(itemKey(item)) : next.add(itemKey(item));
-                                        return next;
-                                    })
-                                }
-                            >
-                                <span className={`lb-cb${on ? ' is-on' : ''}`}>{on && <Icon name="check" size={13} />}</span>
-                                <span className="lb-name">
-                                    <b>{item.name}</b>
-                                    <span>{KIND_LABELS[item.kind] ?? item.kind}</span>
-                                </span>
-                                <span className="par">
-                                    {item.state === 'add' ? 'Новая сущность' : paramLabel(first.path)}
-                                    {item.changes.length > 1 && <small> и ещё {item.changes.length - 1}</small>}
-                                </span>
-                                <span className="chg">
+                            <div className="pf-li" key={`${item.device_id}/${item.kind}/${item.key}`}>
+                                <Icon name={ITEM_ICON[item.kind] ?? 'dev'} size={16} />
+                                <b>
+                                    {deviceName(item.device_id)} · {item.name}
+                                </b>
+                                <span>
                                     {item.state === 'add' ? (
-                                        <span className="b">нет в профиле</span>
+                                        <>
+                                            {KIND_LABELS[item.kind] ?? item.kind}: <code className="pf-new">нет в профиле</code>
+                                        </>
                                     ) : (
                                         <>
-                                            <span className="a">{printable(first.was, first.path)}</span>
-                                            <Icon name="arr" size={14} />
-                                            <span className="b">{printable(first.now, first.path)}</span>
+                                            <code>{paramLabel(first.path)}</code> <span className="pf-arrow">{printable(first.was, first.path)} →</span>{' '}
+                                            <code className="pf-new">{printable(first.now, first.path)}</code>
+                                            {item.changes.length > 1 && <small> и ещё {item.changes.length - 1}</small>}
                                         </>
                                     )}
                                 </span>
-                            </button>
+                            </div>
                         );
                     })}
                 </div>
-                {!!failed.length && <Failure text={`Не ответили устройства: ${failed.map((device) => device.device_id).join(', ')}`} />}
-                {!!diff.skipped.length && (
-                    <p className="muted">Сущностей профиля нет на плате: {diff.skipped.length}. В паспорт они не записываются.</p>
+                <Note icon="save">
+                    Состояние плат запишется в профиль и сразу сохранится версией <b>v{next} «с устройств»</b>. Прежнее состояние останется версией v{base} — к нему можно откатиться.
+                </Note>
+                {!!changes.length && (
+                    <div className="pf-note-gap">
+                        <Note icon="warn" warn>
+                            Несохранённые изменения после v{base} ({sectionsLine(changes)}) тоже войдут в v{next}.
+                        </Note>
+                    </div>
                 )}
-                <p className="lb-pu-n">
-                    <Icon name="lock" size={13} />
-                    Профиль «{profile.name}» v{versionNumber(profile)} не меняется. Отмеченные значения запишутся только в паспорт этой машины.
-                </p>
+                {!!failed.length && <Failure text={`Не ответили устройства: ${failed.map((device) => deviceName(device.device_id)).join(', ')}`} />}
+                {!!phase.diff.skipped.length && (
+                    <p className="muted">Сущностей профиля нет на платах: {phase.diff.skipped.length}. Из профиля они не убираются.</p>
+                )}
                 {error && <Failure text={error} />}
             </>
         );
         footer = (
             <Buttons>
-                {closer}
-                <button className="btn btn--acc" disabled={!checked.size || busy} onClick={() => void apply()}>
-                    {busy ? 'Запись…' : `Записать в паспорт${checked.size ? ` · ${checked.size}` : ''}`}
+                <button className="btn" disabled={busy} onClick={onClose}>
+                    Отмена
+                </button>
+                <button
+                    className="btn btn--acc"
+                    disabled={busy}
+                    onClick={() => {
+                        setBusy(true);
+                        setError('');
+                        onPull().catch((failure) => {
+                            setError(message(failure));
+                            setBusy(false);
+                        });
+                    }}
+                >
+                    {busy ? 'Запись…' : `Записать и сохранить v${next}`}
                 </button>
             </Buttons>
         );
     }
     return (
-        <Modal title={title} size={phase.kind === 'result' ? 'mid' : 'default'} onClose={busy ? () => undefined : onClose} footer={footer}>
+        <Modal title="Обновить профиль с устройств" size={phase.kind === 'result' ? 'mid' : 'default'} onClose={busy ? () => undefined : onClose} footer={footer}>
             <div className="modal-b">{body}</div>
-        </Modal>
-    );
-}
-
-export function FoldPassportDialog({
-    workspace,
-    profile,
-    onClose,
-    onConfirm,
-}: {
-    workspace: Workspace;
-    profile: Profile;
-    onClose: () => void;
-    onConfirm: () => Promise<void>;
-}) {
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
-    const list = passportDifferences(workspace);
-    const next = Math.max(0, ...profile.versions.map((version) => version.number)) + 1;
-    return (
-        <Modal
-            title="Заменить паспорт по умолчанию?"
-            className="modal--confirm"
-            onClose={busy ? () => undefined : onClose}
-            footer={
-                <Buttons>
-                    <button className="btn" disabled={busy} onClick={onClose}>
-                        Отмена
-                    </button>
-                    <button
-                        className="btn btn--acc"
-                        disabled={busy || !list.length}
-                        onClick={() => {
-                            setBusy(true);
-                            onConfirm().catch((failure) => {
-                                setError(message(failure));
-                                setBusy(false);
-                            });
-                        }}
-                    >
-                        {busy ? 'Замена…' : `Заменить · ${list.length}`}
-                    </button>
-                </Buttons>
-            }
-        >
-            <div className="modal-b">
-                <p>
-                    Значения профиля «{workspace.profile.name}» v{workspace.version.number} будут заменены текущим состоянием машины:
-                    отличий <b>{list.length}</b> станут новой версией <b>v{next}</b>, паспорт после этого совпадёт с профилем.
-                </p>
-                <div className="lb-vlist lb-reset-list">
-                    {list.map((item) => (
-                        <div className="lb-vl" key={`${item.kind}/${item.key}`}>
-                            <span className="d">
-                                <b>{item.name}</b>
-                                <span>{KIND_LABELS[item.kind] ?? item.kind}</span>
-                            </span>
-                        </div>
-                    ))}
-                </div>
-                <p className="muted">
-                    Версия v{workspace.version.number} сохранится в «Версиях профиля», к ней можно вернуться. Привязки устройств и
-                    карточка машины в профиль не попадают. Работающая конфигурация на устройствах не меняется.
-                </p>
-                {error && <Failure text={error} />}
-            </div>
-        </Modal>
-    );
-}
-
-export function ResetPassportDialog({
-    workspace,
-    onClose,
-    onConfirm,
-}: {
-    workspace: Workspace;
-    onClose: () => void;
-    onConfirm: () => Promise<void>;
-}) {
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
-    const list = passportDifferences(workspace);
-    return (
-        <Modal
-            title="Сбросить весь паспорт к профилю?"
-            className="modal--confirm"
-            onClose={busy ? () => undefined : onClose}
-            footer={
-                <Buttons>
-                    <button className="btn" disabled={busy} onClick={onClose}>
-                        Отмена
-                    </button>
-                    <button
-                        className="btn btn--err"
-                        disabled={busy || !list.length}
-                        onClick={() => {
-                            setBusy(true);
-                            onConfirm().catch((failure) => {
-                                setError(message(failure));
-                                setBusy(false);
-                            });
-                        }}
-                    >
-                        {busy ? 'Сброс…' : `Сбросить · ${list.length}`}
-                    </button>
-                </Buttons>
-            }
-        >
-            <div className="modal-b">
-                <p>
-                    Отличий от профиля: <b>{list.length}</b>. Все они вернутся к значениям профиля «{workspace.profile.name}» v
-                    {workspace.version.number}. Привязки устройств и карточка машины не меняются.
-                </p>
-                <div className="lb-vlist lb-reset-list">
-                    {list.map((item) => (
-                        <div className="lb-vl" key={`${item.kind}/${item.key}`}>
-                            <span className="d">
-                                <b>{item.name}</b>
-                                <span>{KIND_LABELS[item.kind] ?? item.kind}</span>
-                            </span>
-                        </div>
-                    ))}
-                </div>
-                <p className="muted">Если профиль загружен, значения сразу применятся на устройствах.</p>
-                {error && <Failure text={error} />}
-            </div>
         </Modal>
     );
 }
