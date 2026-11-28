@@ -242,7 +242,8 @@ async def save_passport(profile_id: str, request: SavePassport):
                 if change.key not in snapshot["entities"].get("integration", {}):
                     raise HTTPException(422, "Unknown integration")
                 change.body = await _master("POST", f"/rules/{change.key}/validate", change.body)
-        with store.transaction():
+
+        def apply() -> None:
             latest = _library_snapshot(profile_id)
             if request.context != latest["context"] or request.revision != latest["revision"]:
                 raise HTTPException(409, "Profile or passport changed during validation; reload before saving")
@@ -270,8 +271,27 @@ async def save_passport(profile_id: str, request: SavePassport):
                 ref = (item["kind"], item["key"], item.get("field"), item.get("ref"))
                 if ref not in before:
                     raise HTTPException(422, f"New broken reference: {item}")
-        error = await sync.push_checked() if profile_id == store.active_profile() and request.changes else None
-        return {"snapshot": result, "application_error": error}
+
+        def bound(change) -> str | None:
+            if change.reset:
+                return None
+            if change.keep:
+                return snapshot["entities"].get("binding", {}).get(change.key, {}).get("body", {}).get("device_id")
+            return change.body.get("device_id")
+
+        active = profile_id == store.active_profile()
+        # Привязка решает, какие платы работают в профиле: её смена — переход, иначе привязанная плата не запустится, а отвязанная не встанет
+        rebound = any(
+            change.kind == "binding" and bound(change) != snapshot["entities"].get("binding", {}).get(change.key, {}).get("body", {}).get("device_id")
+            for change in request.changes
+        )
+        if active and rebound:
+            await lifecycle.switch(profile_id, edit=apply)
+            return {"snapshot": _library_snapshot(profile_id), "application_error": None}
+        with store.transaction():
+            apply()
+        error = await sync.push_checked() if active and request.changes else None
+        return {"snapshot": _library_snapshot(profile_id), "application_error": error}
     except ConfigError as error:
         raise _fail(error)
 
@@ -308,7 +328,9 @@ async def reset_passport(profile_id: str, request: ResetPassport):
             raise HTTPException(409, "Profile or passport changed; reload before resetting")
         target = snapshot["base"].get("machine", {}).get("settings", {}).get("active_integration")
         current = snapshot["entities"].get("machine", {}).get("settings", {}).get("body", {}).get("active_integration")
-        if profile_id == store.active_profile() and not store.is_repairing(profile_id) and target != current:
+        # Сброс снимает привязки мест только этой машины: их платы останавливаются переходом
+        unbinds = any(key not in snapshot["base"].get("place", {}) for key in snapshot["entities"].get("binding", {}))
+        if profile_id == store.active_profile() and not store.is_repairing(profile_id) and (target != current or unbinds):
             transition = await lifecycle.switch(profile_id, edit=reset)
             return {"ok": transition["phase"] == "complete", "transition": transition, "removed": removed}
         with store.transaction():

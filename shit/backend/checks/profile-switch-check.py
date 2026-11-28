@@ -197,11 +197,19 @@ async def main():
         assert (await upload("test-iskra-v1.varan"))["version"]["created"] is False
         assert len((await call("GET", "/config/profiles")).json()["profiles"][1]["versions"]) == 1
 
-        # Привязка места к плате: у каждого профиля своя, активному сразу уходит пакет
+        # Привязка места к плате: у каждого профиля своя; активный профиль загружен без привязки — плата не участвовала,
+        # привязка в паспорте проводит переход и запускает плату, а не только доставляет пакет
         for profile in (ISKRA, RSM):
             snapshot = await workspace(profile)
             await call("PUT", f"/config/profiles/{profile}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
+        state = await settle()
+        assert state["profile_id"] == RSM and [item["id"] for item in state["participants"]] == [BOARD, "gateway", "detection"]
         assert board_cameras() == RSM_CAMERAS and fake.board["applied"]["parts"].keys() == {"cameras", "neural"}
+        assert fake.board["held"] is False and fake.board["modules"] == ["cameras", "neural"]
+        # Та же привязка повторно перехода не запускает
+        snapshot = await workspace(RSM)
+        await call("PUT", f"/config/profiles/{RSM}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
+        assert store.profile_transition()["id"] == state["id"]
 
         # Переключения: РСМ → Искра → РСМ → Искра; плата получает именно набор выбранного профиля
         for target, expected, integration, offset in ((ISKRA, ISKRA_CAMERAS, "iskra", 300), (RSM, RSM_CAMERAS, "rsm-2000", 180), (ISKRA, ISKRA_CAMERAS, "iskra", 300), (RSM, RSM_CAMERAS, "rsm-2000", 180)):
@@ -314,6 +322,17 @@ async def main():
         await call("POST", "/config/transition/retry", json={"transition_id": stuck["id"], "profile_id": ISKRA})
         await settle()
         assert store.active_profile() == ISKRA and board_cameras() == ISKRA_CAMERAS
+
+        # Отвязка в активном профиле останавливает плату переходом; привязка обратно запускает её
+        snapshot = await workspace(ISKRA)
+        await call("PUT", f"/config/profiles/{ISKRA}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "reset": True}]})
+        state = await settle()
+        assert state["participants"][0]["id"] == BOARD and state["participants"][0]["modules"] == [] and fake.board["held"] is True
+        assert "binding" not in (await workspace(ISKRA))["entities"]
+        snapshot = await workspace(ISKRA)
+        await call("PUT", f"/config/profiles/{ISKRA}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
+        await settle()
+        assert fake.board["held"] is False and board_cameras() == ISKRA_CAMERAS
 
         await api.aclose()
         for item in patches:

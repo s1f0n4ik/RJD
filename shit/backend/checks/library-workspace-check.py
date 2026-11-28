@@ -36,10 +36,29 @@ class Sync:
         return [{"device_id": "fixture-device", "state": "ok"}]
 
 
+class Lifecycle:
+    # Переход профиля: правка применяется в транзакции, вызовы считаются
+    switches = 0
+
+    def __init__(self, store):
+        self.store = store
+
+    def status(self):
+        return self.store.profile_transition()
+
+    async def switch(self, profile_id, integration_id=None, edit=None, expected_transition_id=None):
+        self.switches += 1
+        with self.store.transaction():
+            if edit:
+                edit()
+        return {"phase": "complete"}
+
+
 with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, ExitStack() as cleanup:
     store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"))
     cleanup.callback(store.close)
     sync = Sync()
+    lifecycle = Lifecycle(store)
     camera = {"place": "main", "camera": {"id": "camera_1", "display_name": "Камера, вперёд", "ip_adress": "192.0.2.41", "port": "554", "user": "operator", "password": "fixture-only", "production": 2},
               "streams": {"stream_1": {"channel": 1, "substream": 1, "purposes": ["view", "neural", "record", "birdview"], "latency": 0, "use_udp": False, "reconnect": 10, "record_path": "/storage/internal", "segment": 600}}}
     neural = {"name": "Объекты пути", "model_file": "fixture.rknn", "classes": {"0": {"name": "Предмет", "superclass": "obstacle"}}, "superclasses": {"obstacle": {"name": "Препятствие", "color": "#9f93f5"}}, "thresholds": {"confidence": .45, "nms": .5}, "tracker": {"type": "iou", "min_hits": 3}, "zones": [{"id": 1, "name": "На пути", "color": "#68a5ff", "threshold": .2}]}
@@ -83,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
 
     app = FastAPI()
     app.include_router(machine_config.router, prefix="/api")
-    with patch.object(machine_config, "get_store", lambda: store), patch.object(machine_config, "sync", sync), patch.object(machine_config, "_master", master), patch.object(machine_config.lifecycle, "status", store.profile_transition), TestClient(app) as client:
+    with patch.object(machine_config, "get_store", lambda: store), patch.object(machine_config, "sync", sync), patch.object(machine_config, "_master", master), patch.object(machine_config, "lifecycle", lifecycle), TestClient(app) as client:
         def workspace(profile="profile-a"):
             response = client.get(f"/api/config/profiles/{profile}/workspace")
             assert response.status_code == 200, response.text
@@ -174,15 +193,25 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         assert save([{"kind": "place", "key": "rear", "body": {"name": " ", "modules": []}}]).status_code == 422
         assert save([{"kind": "place", "key": "rear", "body": {"name": "Задний пост", "modules": ["record"]}}]).status_code == 422
         assert save([{"kind": "place", "key": "Задний", "body": rear}]).status_code == 422
+        # Привязка в активном профиле меняет состав плат — проводится переходом, а не доставкой
+        pushes = sync.pushes
         assert save([{"kind": "place", "key": "rear", "body": rear}, {"kind": "binding", "key": "rear", "body": {"device_id": "fixture-rear"}}]).status_code == 200
+        assert lifecycle.switches == 1 and sync.pushes == pushes
         added = workspace()["entities"]
         assert added["place"]["rear"]["state"] == "added" and added["binding"]["rear"]["body"]["device_id"] == "fixture-rear"
+        # Та же привязка повторно — без перехода; в неактивном профиле — без перехода
+        assert save([{"kind": "binding", "key": "rear", "body": {"device_id": "fixture-rear"}}]).status_code == 200
+        assert save([{"kind": "binding", "key": "main", "body": {"device_id": "fixture-other"}}], "profile-b").status_code == 200
+        assert lifecycle.switches == 1
+        store.put("profile-b", "binding", "main", {"device_id": "fixture-device"})
         assert save([{"kind": "place", "key": "rear", "reset": True}, {"kind": "binding", "key": "rear", "reset": True}]).status_code == 200
+        assert lifecycle.switches == 2
         assert ("place", "rear") not in store.passport("profile-a") and ("binding", "rear") not in store.passport("profile-a")
         assert save([{"kind": "place", "key": "rear", "body": rear}, {"kind": "binding", "key": "rear", "body": {"device_id": "fixture-rear"}}]).status_code == 200
         snapshot = workspace()
         response = client.post("/api/config/profiles/profile-a/passport/reset", json={"context": snapshot["context"], "revision": snapshot["revision"]})
         assert response.status_code == 200, response.text
+        assert lifecycle.switches == 4 and response.json()["transition"]["phase"] == "complete"
         assert {"kind": "binding", "key": "rear"} in response.json()["removed"]
         assert ("binding", "rear") not in store.passport("profile-a") and ("binding", "main") in store.passport("profile-a")
         assert not [item for item in workspace()["broken"] if item["kind"] == "binding"]
