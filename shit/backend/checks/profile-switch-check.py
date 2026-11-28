@@ -50,7 +50,7 @@ ISKRA_CAMERAS = {"camera_3", "camera_1", "camera_4", "camera_5", "camera_6"}
 class Fake:
     # Плата, шлюз и детекции по протоколу мастера: hold, /config, /runtime
     def __init__(self):
-        self.board = {"transition_id": "", "held": False, "modules": [], "available": ["cameras", "neural", "surround"], "applied": None, "assets": set(), "state": "running"}
+        self.board = {"transition_id": "", "held": False, "modules": [], "available": ["cameras", "neural", "surround", "webrtc"], "applied": None, "assets": set(), "state": "running"}
         self.services = {name: {"state": "running", "transition_id": "", "revision": "", "applied": None} for name in ("gateway", "detection")}
         self.down = False
         self.log = []

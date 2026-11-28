@@ -14,6 +14,8 @@ from app.services.devices import registry
 
 logger = logging.getLogger(__name__)
 BOARD_MODULES = {"cameras": "/camera", "neural": "/neural", "surround": "/linker"}
+# Части конфигурации платы без своего модуля: известны мастеру, в остановке не участвуют
+BOARD_CONFIG_PARTS = {"webrtc"}
 # Сколько раз подряд повторять загрузку, которую исполнитель отверг
 MAX_LOAD_REJECTIONS = 3
 
@@ -182,7 +184,13 @@ class ProfileLifecycle:
                     raise RuntimeError("Configuration hold was not confirmed")
             except Exception as error:
                 errors.append(f"hold: {error}")
-            modules = current["available"]
+            unknown = [module for module in current["available"] if module not in BOARD_MODULES and module not in BOARD_CONFIG_PARTS]
+            if unknown:
+                logger.warning("Board %s reports modules the master does not know, ignored in transition %s: %s",
+                               item["id"], state["id"], ", ".join(unknown))
+            modules = [module for module in current["available"] if module in BOARD_MODULES]
+            if "cameras" not in modules:
+                errors.append("Board reports no cameras module")
         else:
             if current["transition_id"] != state["id"] or current["revision"] != revision:
                 raise RuntimeError(f"{item['id']} start belongs to another configuration")
@@ -191,10 +199,6 @@ class ProfileLifecycle:
                     raise RuntimeError(f"{item['id']} started with unexpected modules")
                 return
             modules = item["modules"]
-        if any(module not in BOARD_MODULES for module in modules) or (action == "stop" and "cameras" not in modules):
-            if action == "start":
-                raise RuntimeError(f"{item['id']} reports unsupported modules")
-            errors.append("Unsupported or missing board modules")
         order = list(BOARD_MODULES) if action == "start" else list(reversed(BOARD_MODULES))
         for module in order:
             if module not in modules:

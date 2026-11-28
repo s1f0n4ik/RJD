@@ -2,6 +2,7 @@ import asyncio
 import atexit
 import copy
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -21,7 +22,18 @@ from app.services.config_store import ConfigError, ConfigStore
 from app.services.lifecycle import ProfileLifecycle
 
 
+class Records(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.lines: list[tuple[int, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append((record.levelno, record.getMessage()))
+
+
 async def main():
+    records = Records()
+    lifecycle_module.logger.addHandler(records)
     store = ConfigStore(str(Path(temporary.name) / "config.db"), str(Path(temporary.name) / "assets"))
     atexit.register(store.close)
     for name in ("old", "new"):
@@ -34,8 +46,9 @@ async def main():
     live = {item["id"]: {"state": "running", "revision": "old-revision"} for item in participants}
     calls = []
     fail_stop, fail_load = {"board"}, {"detection"}
-    board = {"transition_id": "", "held": False, "modules": [], "available": ["cameras", "neural", "surround"]}
-    module_states = {name: "running" for name in board["available"]}
+    # Как отдаёт media-center: части конфигурации, включая webrtc без модуля и неизвестный мастеру модуль future
+    board = {"transition_id": "", "held": False, "modules": [], "available": ["cameras", "neural", "surround", "webrtc", "future"]}
+    module_states = {name: "running" for name in ("cameras", "neural", "surround")}
     bad_ack, fail_start = {}, set()
     faults = {"hold": False, "release": False}
 
@@ -224,6 +237,10 @@ async def main():
     assert any(item["kind"] == "projection" and item["key"] == "p1" and item["field"] == "preset" for item in store.effective("surround")["broken"])
     store.put("surround", "projection", "p1", {"place": "board", "preset": "p"})
     ProfileLifecycle(lambda: store)._participants("surround", {})
+    # Неизвестный мастеру модуль платы — предупреждение в журнале; webrtc — известная часть без модуля, о ней молчим
+    unknown = [text for level, text in records.lines if level == logging.WARNING and "does not know" in text]
+    assert unknown and all("future" in text and "board" in text for text in unknown), records.lines
+    assert not any("webrtc" in text for _, text in records.lines), records.lines
     await client.aclose()
     store.close()
     print("lifecycle-check: OK")
