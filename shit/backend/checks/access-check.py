@@ -122,6 +122,8 @@ HTTP_CASES = [
     (Access.PUBLIC, "GET", "/d/dev1/storage/api/archive/day?date=2026-11-25", {}),
     (Access.PUBLIC, "GET", "/d/dev1/storage/api/recordings/cam1", {}),
     (Access.ADMIN, "GET", "/d/dev1/storage/api/recordings/jobs", {}),
+    (Access.ADMIN, "GET", "/d/dev1/storage/api/recordings/jobs%23", {}),
+    (Access.ADMIN, "GET", "/d/dev1/storage/api/recordings/jobs%23x", {}),
     (Access.ADMIN, "GET", "/d/dev1/storage/api/archive/zip", {}),
     (Access.PUBLIC, "GET", "/d/dev1/storage/api/storage/pool", {}),
     (Access.ADMIN, "PUT", "/d/dev1/storage/api/storage/order", {"json": {}}),

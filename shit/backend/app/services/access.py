@@ -85,12 +85,12 @@ _ENCODED_SEPARATOR = re.compile(r"%(2f|5c|2e)", re.IGNORECASE)
 
 
 def path_access(method: str, path: str) -> Access:
-    # Класс пути по таблице; пути с «..», «//» или закодированными разделителями — только администратору
+    # Класс пути по таблице; пути с «..», «//», «#» или закодированными разделителями — только администратору
     path = path.split("?", 1)[0]
     if _ENCODED_SEPARATOR.search(path):
         return Access.ADMIN
     decoded = unquote(path)
-    if "//" in decoded or "\\" in decoded or ".." in decoded.split("/"):
+    if "//" in decoded or "\\" in decoded or "#" in decoded or ".." in decoded.split("/"):
         return Access.ADMIN
     method = method.upper()
     for methods, pattern, access in _COMPILED:
