@@ -65,14 +65,12 @@ function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefi
     const k = KIND[kind];
     const t = table.models[model.id] ?? EMPTY;
     const b = base?.models[model.id] ?? EMPTY;
-    const override = kind === 'rsm' ? (table as RsmTable).danger_override?.[model.id] ?? {} : {};
-    const baseOverride = kind === 'rsm' ? (base as RsmTable | undefined)?.danger_override?.[model.id] ?? {} : {};
     const kzt = kind === 'kzt' ? (table as KztTable) : null;
     return model.classes.map((cls) => {
         const place = model.superclasses.findIndex((group) => group.key === cls.superclass);
         const group = place >= 0 ? model.superclasses[place] : undefined;
         const id = String(cls.id);
-        const changed = t.classes[id] !== b.classes[id] || override[id] !== baseOverride[id];
+        const changed = t.classes[id] !== b.classes[id];
         if (kzt && group) {
             const cargo = group.key === kzt.cargo_superclass;
             const code = autoNo(t.superclasses, place);
@@ -191,10 +189,6 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
             (!find.trim() || row.cls.name.toLowerCase().includes(find.trim().toLowerCase()) || String(row.cls.id) === find.trim()),
     );
     const setModel = (value: ModelTable) => onTable({ ...table, models: { ...table.models, [model.id]: value } });
-    const rsm = kind === 'rsm' ? (table as RsmTable) : null;
-    const override = rsm?.danger_override?.[model.id] ?? {};
-    const setOverride = (value: Record<string, number>) =>
-        rsm && onTable({ ...rsm, danger_override: put(rsm.danger_override ?? {}, model.id, Object.keys(value).length ? value : undefined) });
     const kzt = kind === 'kzt' ? (table as KztTable) : null;
     const sent = rows.filter((row) => row.sent).length;
 
@@ -268,7 +262,7 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                                         value={own}
                                         auto={index + 1}
                                         autoLabel="По умолчанию · № + 1"
-                                        autoMark={<span className="mt-plus">+1</span>}
+                                        autoMark={null}
                                         empty={k.empty}
                                         onChange={(value) => setModel({ ...t, superclasses: put(t.superclasses, String(index), value) })}
                                     />
@@ -303,7 +297,7 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                 value={row.own}
                 auto={row.cls.id + 1}
                 autoLabel="По умолчанию · id + 1"
-                autoMark={<span className="mt-plus">+1</span>}
+                autoMark={null}
                 empty={k.empty}
                 onChange={(value) => setModel({ ...t, classes: put(t.classes, String(row.cls.id), value) })}
             />
@@ -356,31 +350,18 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                     />
                 </div>
                 <div className="mp-table">
-                    <div className={`mp-t-head mp-t-c${rsm ? ' has-danger' : ''}`}>
+                    <div className="mp-t-head mp-t-c">
                         <span>id</span>
                         <span>Класс нейросети</span>
                         <span>Группа</span>
                         <span>{dictMeta(k.cls).title}</span>
-                        {rsm && <span>Опасность класса</span>}
                     </div>
                     {shown.map((row) => (
-                        <div key={row.cls.id} className={`mp-t-row mp-t-c${rsm ? ' has-danger' : ''}${row.changed ? ' is-mod' : ''}${row.sent ? '' : ' is-out'}`}>
+                        <div key={row.cls.id} className={`mp-t-row mp-t-c${row.changed ? ' is-mod' : ''}${row.sent ? '' : ' is-out'}`}>
                             <span className="num mp-muted">{row.cls.id}</span>
                             <b>{row.cls.name}</b>
                             <Chip group={row.group} />
                             {outcome(row)}
-                            {rsm && (
-                                <NumberSelect
-                                    entries={dicts.danger ?? []}
-                                    value={override[String(row.cls.id)]}
-                                    auto={row.group ? autoNo(t.superclasses, row.place) : 0}
-                                    autoLabel="От группы"
-                                    autoMark={row.group ? <span className="mt-from">↳</span> : null}
-                                    autoEmpty="пусто · нет группы"
-                                    empty="пусто"
-                                    onChange={(value) => setOverride(put(override, String(row.cls.id), value))}
-                                />
-                            )}
                         </div>
                     ))}
                     {!shown.length && <div className="mp-more">{rows.length ? 'Нет классов под фильтр' : 'Классов в конфигурации нет'}</div>}
@@ -537,7 +518,7 @@ function DictionaryEditor({ title, settings, base, usage, onChange }: {
                         <p>
                             «{target?.name || 'без названия'}» исчезнет из словаря «{dictMeta(confirm.key).title}».{' '}
                             {uses
-                                ? `${uses} ${plural(uses, 'строка соответствий получит', 'строки соответствий получат', 'строк соответствий получат')} «нет в протоколе» и перестанет уходить в АС КРСПС, пока им не назначат другой код.`
+                                ? `${uses} ${plural(uses, 'строка соответствий получит', 'строки соответствий получат', 'строк соответствий получат')} жёлтую полосу «нет в протоколе» и перестанет уходить в АС КРСПС, пока им не назначат другой код.`
                                 : 'Соответствия этот код не используют.'}
                         </p>
                     </div>

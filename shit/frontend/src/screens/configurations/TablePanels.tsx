@@ -91,17 +91,27 @@ export function NumberSelect({ entries, value, auto, autoLabel, autoMark, autoEm
     ];
     const isAuto = value === undefined;
     const n = isAuto ? auto : value;
+    // Числа нет в словаре протокола — жёлтая полоса слева у поля
+    const unknown = n !== 0 && !name(n);
     const display = (
         <span className={`mt-v${isAuto ? ' is-auto' : ''}`}>
             {isAuto && autoMark}
             {n === 0 ? (
                 <span className="mt-empty">{isAuto && autoEmpty ? autoEmpty : empty}</span>
             ) : (
-                <><span className="k">{n}</span>{name(n) ?? <span className="tag is-warn">нет в протоколе</span>}</>
+                <><span className="k">{n}</span>{name(n)}</>
             )}
         </span>
     );
-    return <Select value={isAuto ? '' : String(value)} options={options} display={display} onChange={v => onChange(v === '' ? undefined : Number(v))} />;
+    return (
+        <Select
+            className={unknown ? 'is-unknown' : undefined}
+            value={isAuto ? '' : String(value)}
+            options={options}
+            display={display}
+            onChange={v => onChange(v === '' ? undefined : Number(v))}
+        />
+    );
 }
 
 export const autoNo = (rec: Record<string, number>, i: number) => rec[String(i)] ?? i + 1;
