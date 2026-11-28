@@ -7,20 +7,25 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from app.config import settings
 
 # Виды сущностей конфигурации машины
 KINDS = (
-    "place", "binding", "camera",
+    "place", "camera",
     "neural_config", "video_stream", "neural_slot", "tracker_defaults",
     "calibration", "correction_link", "preset", "projection", "surround_output",
     "integration", "rules", "layout", "machine",
 )
-# Виды, которые живут только в паспорте машины и не попадают в профиль
-PASSPORT_ONLY = ("binding",)
 OPS = ("replace", "add", "remove")
+# Модули места, которые профиль может выключить у устройства
+PLACE_MODULES = ("neural", "birdview")
+# Виды с полем place: место — id устройства
+PLACED_KINDS = ("camera", "video_stream", "neural_slot", "calibration", "correction_link", "preset", "projection")
+# Карточка машины: одна на машину, вместе с часовым поясом
+CARD_FIELDS = ("series", "serial", "imei")
+DEFAULT_CARD = {"series": "", "serial": "", "imei": "", "tz_offset_min": 180}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS profiles (
@@ -45,7 +50,7 @@ CREATE TABLE IF NOT EXISTS entities (
     body TEXT NOT NULL,
     PRIMARY KEY(version_id, kind, key)
 );
-CREATE TABLE IF NOT EXISTS passport (
+CREATE TABLE IF NOT EXISTS changes (
     profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -88,11 +93,46 @@ def nest(flat: dict[tuple[str, str], Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def version_hash(entities: dict[tuple[str, str], Any]) -> str:
+    return digest(sorted([k, key, body] for (k, key), body in entities.items()))
+
+
+# Место в профиле хранит только выключенные модули; старое {name, modules} переводится
+def place_body(body: Any) -> Any:
+    if isinstance(body, dict) and "off" not in body and isinstance(body.get("modules"), list):
+        return {"off": [module for module in PLACE_MODULES if module not in body["modules"]]}
+    return body
+
+
+# Места переводятся на устройства: ключ места, вывод 360 места и поле place сущностей
+def rename_places(entities: dict[tuple[str, str], Any], mapping: dict[str, str]) -> dict[tuple[str, str], Any]:
+    out: dict[tuple[str, str], Any] = {}
+    for (kind, key), body in entities.items():
+        if kind in ("place", "surround_output"):
+            key = mapping.get(key, key)
+        if kind == "place":
+            body = place_body(body)
+        elif kind in PLACED_KINDS and isinstance(body, dict) and body.get("place") in mapping:
+            body = {**body, "place": mapping[body["place"]]}
+        out[(kind, key)] = body
+    return out
+
+
+# Сущности прежней модели и старых файлов: без привязок и карточки, места — устройства, пояс — у машины
+def profile_entities(entities: dict[tuple[str, str], Any], mapping: dict[str, str]) -> dict[tuple[str, str], Any]:
+    result = rename_places({ref: body for ref, body in entities.items() if ref[0] != "binding" and ref != ("machine", "identity")}, mapping)
+    if isinstance(result.get(("machine", "settings")), dict):
+        result[("machine", "settings")] = {k: v for k, v in result[("machine", "settings")].items() if k != "tz_offset_min"}
+    return result
+
+
 class ConfigStore:
-    def __init__(self, db_path: str, assets_dir: str):
+    def __init__(self, db_path: str, assets_dir: str, devices: Callable[[], Iterable[dict]] = lambda: ()):
         self._assets = Path(assets_dir)
         self._assets.mkdir(parents=True, exist_ok=True)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        # Устройства системы: из них строятся места всех профилей
+        self._devices = devices
         # Одно соединение на процесс: чтения и записи из любых потоков идут под этой блокировкой
         self._lock = threading.RLock()
         self._depth = 0
@@ -102,7 +142,49 @@ class ConfigStore:
         # Борт штатно теряет питание: каждая транзакция доходит до диска
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute("PRAGMA foreign_keys=ON")
+        if self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='passport'").fetchone():
+            self._migrate()
         self._db.executescript(SCHEMA)
+
+    # Паспорт уходит: привязки — места-устройства, карточка и пояс активного профиля — машине, прочие отличия — новой версией
+    def _migrate(self) -> None:
+        db = self._db
+        with self._tx():
+            db.execute("ALTER TABLE passport RENAME TO changes")
+            row = db.execute("SELECT value FROM machine WHERE key='active_profile'").fetchone()
+            active = row["value"] if row else None
+            card = dict(DEFAULT_CARD)
+            for profile in db.execute("SELECT id, name, version_id FROM profiles").fetchall():
+                changes = {(r["kind"], r["key"]): r for r in db.execute("SELECT * FROM changes WHERE profile_id=?", (profile["id"],)).fetchall()}
+                mapping: dict[str, str] = {}
+                for (kind, key), change in changes.items():
+                    device = (json.loads(change["body"]) or {}).get("device_id") if kind == "binding" and change["body"] else None
+                    if device and device not in mapping.values():
+                        mapping[key] = device
+                base = self.version_entities(profile["version_id"])
+                overlay = dict(base)
+                for ref, change in changes.items():
+                    if change["op"] == "remove":
+                        overlay.pop(ref, None)
+                    else:
+                        overlay[ref] = json.loads(change["body"])
+                if profile["id"] == active:
+                    identity = overlay.get(("machine", "identity")) or {}
+                    card.update({key: str(identity[key]) for key in CARD_FIELDS if isinstance(identity, dict) and identity.get(key)})
+                    tz = (overlay.get(("machine", "settings")) or {}).get("tz_offset_min")
+                    if type(tz) is int and -720 <= tz <= 840:
+                        card["tz_offset_min"] = tz
+                for version in db.execute("SELECT id FROM versions WHERE profile_id=?", (profile["id"],)).fetchall():
+                    entities = profile_entities(self.version_entities(version["id"]), mapping)
+                    db.execute("DELETE FROM entities WHERE version_id=?", (version["id"],))
+                    db.executemany("INSERT INTO entities(version_id, kind, key, body) VALUES (?,?,?,?)",
+                                   [(version["id"], kind, key, canon(body)) for (kind, key), body in entities.items()])
+                    db.execute("UPDATE versions SET hash=? WHERE id=?", (version_hash(entities), version["id"]))
+                db.execute("DELETE FROM changes WHERE profile_id=?", (profile["id"],))
+                folded = profile_entities(overlay, mapping)
+                if version_hash(folded) != version_hash(profile_entities(base, mapping)):
+                    self._write_version(db, profile["id"], profile["name"], folded, "перенос паспорта", True)
+            db.execute("INSERT INTO machine(key, value) VALUES ('card', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (canon(card),))
 
     def close(self) -> None:
         self._db.close()
@@ -170,18 +252,17 @@ class ConfigStore:
                         "SELECT * FROM versions WHERE profile_id=? ORDER BY number", (p["id"],)
                     ).fetchall()
                 ]
-                overrides = self._db.execute(
-                    "SELECT COUNT(*) FROM passport WHERE profile_id=? AND kind NOT IN (%s)"
-                    % ",".join("?" * len(PASSPORT_ONLY)), (p["id"], *PASSPORT_ONLY),
-                ).fetchone()[0]
-                # Интеграция выбранной версии: по ней интерфейс узнаёт тип машины
+                changes = self._db.execute("SELECT COUNT(*) FROM changes WHERE profile_id=?", (p["id"],)).fetchone()[0]
+                # Ядро профиля — интеграция рабочего состояния: по ней интерфейс узнаёт тип машины
                 settings = self._db.execute(
+                    "SELECT body FROM changes WHERE profile_id=? AND kind='machine' AND key='settings' AND op!='remove'", (p["id"],)
+                ).fetchone() or self._db.execute(
                     "SELECT body FROM entities WHERE version_id=? AND kind='machine' AND key='settings'", (p["version_id"],)
                 ).fetchone()
                 integration = (json.loads(settings["body"]) or {}).get("active_integration") or "" if settings else ""
                 out.append({
                     "id": p["id"], "name": p["name"], "version_id": p["version_id"],
-                    "active": p["id"] == active, "versions": versions, "overrides": overrides,
+                    "active": p["id"] == active, "versions": versions, "changes": changes,
                     "integration": integration,
                 })
         return out
@@ -198,37 +279,42 @@ class ConfigStore:
     ) -> dict:
         self._assert_editable()
         for kind, _ in entities:
-            if kind not in KINDS or kind in PASSPORT_ONLY:
+            if kind not in KINDS:
                 raise ConfigError(f"kind {kind!r} is not allowed in a profile")
-        vhash = digest(sorted([k, key, body] for (k, key), body in entities.items()))
         with self._tx() as db:
             self._assert_editable()
-            if not db.execute("SELECT 1 FROM profiles WHERE id=?", (profile_id,)).fetchone():
-                db.execute(
-                    "INSERT INTO profiles(id, name, version_id, created) VALUES (?,?,NULL,?)",
-                    (profile_id, name, time.time()),
-                )
-            same = db.execute(
-                "SELECT * FROM versions WHERE profile_id=? AND hash=?", (profile_id, vhash)
-            ).fetchone()
-            if same:
-                if select:
-                    db.execute("UPDATE profiles SET version_id=? WHERE id=?", (same["id"], profile_id))
-                return {"id": same["id"], "number": same["number"], "hash": vhash, "created": False}
-            number = db.execute(
-                "SELECT COALESCE(MAX(number), 0) + 1 FROM versions WHERE profile_id=?", (profile_id,)
-            ).fetchone()[0]
-            cur = db.execute(
-                "INSERT INTO versions(profile_id, number, hash, label, created) VALUES (?,?,?,?,?)",
-                (profile_id, number, vhash, label, time.time()),
+            return self._write_version(db, profile_id, name, entities, label, select)
+
+    def _write_version(
+        self, db: sqlite3.Connection, profile_id: str, name: str, entities: dict[tuple[str, str], Any], label: str, select: bool
+    ) -> dict:
+        vhash = version_hash(entities)
+        if not db.execute("SELECT 1 FROM profiles WHERE id=?", (profile_id,)).fetchone():
+            db.execute(
+                "INSERT INTO profiles(id, name, version_id, created) VALUES (?,?,NULL,?)",
+                (profile_id, name, time.time()),
             )
-            version_id = cur.lastrowid
-            db.executemany(
-                "INSERT INTO entities(version_id, kind, key, body) VALUES (?,?,?,?)",
-                [(version_id, kind, key, canon(body)) for (kind, key), body in entities.items()],
-            )
-            db.execute("UPDATE profiles SET version_id=? WHERE id=? AND (? OR version_id IS NULL)", (version_id, profile_id, select))
-            return {"id": version_id, "number": number, "hash": vhash, "created": True}
+        same = db.execute(
+            "SELECT * FROM versions WHERE profile_id=? AND hash=?", (profile_id, vhash)
+        ).fetchone()
+        if same:
+            if select:
+                db.execute("UPDATE profiles SET version_id=? WHERE id=?", (same["id"], profile_id))
+            return {"id": same["id"], "number": same["number"], "hash": vhash, "created": False}
+        number = db.execute(
+            "SELECT COALESCE(MAX(number), 0) + 1 FROM versions WHERE profile_id=?", (profile_id,)
+        ).fetchone()[0]
+        cur = db.execute(
+            "INSERT INTO versions(profile_id, number, hash, label, created) VALUES (?,?,?,?,?)",
+            (profile_id, number, vhash, label, time.time()),
+        )
+        version_id = cur.lastrowid
+        db.executemany(
+            "INSERT INTO entities(version_id, kind, key, body) VALUES (?,?,?,?)",
+            [(version_id, kind, key, canon(body)) for (kind, key), body in entities.items()],
+        )
+        db.execute("UPDATE profiles SET version_id=? WHERE id=? AND (? OR version_id IS NULL)", (version_id, profile_id, select))
+        return {"id": version_id, "number": number, "hash": vhash, "created": True}
 
     def select_version(self, profile_id: str, version_id: int) -> None:
         self._assert_editable()
@@ -277,12 +363,25 @@ class ConfigStore:
         transition = self.profile_transition()
         return bool(transition and transition["phase"] == "repairing" and transition["profile_id"] == profile_id)
 
-    def _assert_editable(self, passport_profile: Optional[str] = None) -> None:
+    # Цель сорванного перехода правится во время исправления; остальное ждёт конца перехода
+    def _assert_editable(self, profile_id: Optional[str] = None) -> None:
         transition = self.profile_transition()
         if transition and transition["phase"] != "complete":
-            if passport_profile and self.is_repairing(passport_profile):
+            if profile_id and self.is_repairing(profile_id):
                 return
             raise ConfigError("A profile transition is in progress")
+
+    def machine_card(self) -> dict:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM machine WHERE key='card'").fetchone()
+        return {**DEFAULT_CARD, **(json.loads(row["value"]) if row and row["value"] else {})}
+
+    def set_machine_card(self, card: dict) -> None:
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO machine(key, value) VALUES ('card', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (canon({**DEFAULT_CARD, **card}),),
+            )
 
     def save_profile_transition(self, state: dict) -> None:
         with self._tx() as db:
@@ -315,15 +414,15 @@ class ConfigStore:
             raise ConfigError(f"version {version_id} not found")
         return dict(row)
 
-    # ── Паспорт ──
+    # ── Рабочее состояние: изменения профиля после выбранной версии ──
 
-    def passport(self, profile_id: str) -> dict[tuple[str, str], dict]:
+    def changes(self, profile_id: str) -> dict[tuple[str, str], dict]:
         with self._lock:
-            rows = self._db.execute("SELECT * FROM passport WHERE profile_id=?", (profile_id,)).fetchall()
+            rows = self._db.execute("SELECT * FROM changes WHERE profile_id=?", (profile_id,)).fetchall()
         return {
             (r["kind"], r["key"]): {
                 "op": r["op"], "body": json.loads(r["body"]) if r["body"] is not None else None,
-                "base_hash": r["base_hash"], "updated": r["updated"],
+                "updated": r["updated"],
             }
             for r in rows
         }
@@ -348,7 +447,7 @@ class ConfigStore:
         with self._tx() as db:
             self._assert_editable(profile_id)
             db.execute(
-                "INSERT INTO passport(profile_id, kind, key, op, body, base_hash, updated) VALUES (?,?,?,?,?,?,?) "
+                "INSERT INTO changes(profile_id, kind, key, op, body, base_hash, updated) VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(profile_id, kind, key) DO UPDATE SET op=excluded.op, body=excluded.body, "
                 "base_hash=excluded.base_hash, updated=excluded.updated",
                 (profile_id, kind, key, op, canon(body), digest(base) if base is not None else None, time.time()),
@@ -364,7 +463,7 @@ class ConfigStore:
         with self._tx() as db:
             self._assert_editable(profile_id)
             db.execute(
-                "INSERT INTO passport(profile_id, kind, key, op, body, base_hash, updated) VALUES (?,?,?,?,NULL,?,?) "
+                "INSERT INTO changes(profile_id, kind, key, op, body, base_hash, updated) VALUES (?,?,?,?,NULL,?,?) "
                 "ON CONFLICT(profile_id, kind, key) DO UPDATE SET op=excluded.op, body=NULL, "
                 "base_hash=excluded.base_hash, updated=excluded.updated",
                 (profile_id, kind, key, "remove", digest(base), time.time()),
@@ -376,69 +475,32 @@ class ConfigStore:
         with self._tx() as db:
             self._assert_editable(profile_id)
             db.execute(
-                "DELETE FROM passport WHERE profile_id=? AND kind=? AND key=?", (profile_id, kind, key)
+                "DELETE FROM changes WHERE profile_id=? AND kind=? AND key=?", (profile_id, kind, key)
             )
 
-    # Сбрасывает отличия от профиля; привязки и карточка машины остаются
-    def reset_all(self, profile_id: str) -> list[dict]:
-        self._assert_editable(profile_id)
-        keep = "kind NOT IN (%s) AND NOT (kind='machine' AND key='identity')" % ",".join("?" * len(PASSPORT_ONLY))
-        with self._tx() as db:
-            self._assert_editable(profile_id)
-            rows = db.execute(
-                f"SELECT kind, key FROM passport WHERE profile_id=? AND {keep}", (profile_id, *PASSPORT_ONLY)
-            ).fetchall()
-            db.execute(f"DELETE FROM passport WHERE profile_id=? AND {keep}", (profile_id, *PASSPORT_ONLY))
-            # Привязка места, которого нет в профиле, уходит вместе с ним
-            places = {r["key"] for r in db.execute(
-                "SELECT key FROM entities WHERE version_id=? AND kind='place'", (self.profile(profile_id)["version_id"],)
-            ).fetchall()}
-            orphans = [r for r in db.execute(
-                "SELECT kind, key FROM passport WHERE profile_id=? AND kind='binding'", (profile_id,)
-            ).fetchall() if r["key"] not in places]
-            for r in orphans:
-                db.execute("DELETE FROM passport WHERE profile_id=? AND kind='binding' AND key=?", (profile_id, r["key"]))
-        return [{"kind": r["kind"], "key": r["key"]} for r in [*rows, *orphans]]
-
-    def promote(self, profile_id: str, kind: str, key: str) -> dict:
-        if kind in PASSPORT_ONLY:
-            raise ConfigError(f"{kind!r} lives only in the passport")
-        with self._tx():
-            override = self.passport(profile_id).get((kind, key))
-            if not override:
-                raise ConfigError(f"{kind}/{key} has no machine override")
-            prof = self.profile(profile_id)
-            entities = self.version_entities(prof["version_id"])
-            if override["op"] == "remove":
-                entities.pop((kind, key), None)
-            else:
-                entities[(kind, key)] = override["body"]
-            version = self.create_version(profile_id, prof["name"], entities, label=f"{kind}/{key}")
-            self.reset(profile_id, kind, key)
-            return version
-
-    # Паспорт по умолчанию профиля заменяется текущим состоянием: новая выбранная версия; привязки и карточка машины остаются в паспорте
-    def fold(self, profile_id: str, label: str = "") -> dict:
+    # Рабочее состояние становится новой выбранной версией; изменений после неё нет
+    def save_version(self, profile_id: str, label: str = "") -> dict:
         with self._tx() as db:
             prof = self.profile(profile_id)
-            entities = {
-                (kind, key): body
-                for (kind, key), body in self._overlay(profile_id).items()
-                if kind not in PASSPORT_ONLY and (kind, key) != ("machine", "identity")
-            }
-            version = self.create_version(profile_id, prof["name"], entities, label=label)
-            db.execute(
-                "DELETE FROM passport WHERE profile_id=? AND kind NOT IN (%s) AND NOT (kind='machine' AND key='identity')"
-                % ",".join("?" * len(PASSPORT_ONLY)),
-                (profile_id, *PASSPORT_ONLY),
-            )
+            version = self.create_version(profile_id, prof["name"], self._overlay(profile_id), label=label)
+            db.execute("DELETE FROM changes WHERE profile_id=?", (profile_id,))
             return version
+
+    # Откат: рабочее состояние заменяется версией, несохранённые изменения отбрасываются
+    def rollback(self, profile_id: str, version_id: int) -> None:
+        with self._tx() as db:
+            self.select_version(profile_id, version_id)
+            db.execute("DELETE FROM changes WHERE profile_id=?", (profile_id,))
+
+    # Рабочее состояние профиля без мест из устройств: им пишутся версии и файлы
+    def working(self, profile_id: str) -> dict[tuple[str, str], Any]:
+        return self._overlay(profile_id)
 
     # ── Действующая конфигурация ──
 
     def _overlay(self, profile_id: str) -> dict[tuple[str, str], Any]:
         flat = self.version_entities(self.profile(profile_id)["version_id"])
-        for (kind, key), ov in self.passport(profile_id).items():
+        for (kind, key), ov in self.changes(profile_id).items():
             if ov["op"] == "remove":
                 flat.pop((kind, key), None)
             else:
@@ -451,27 +513,32 @@ class ConfigStore:
             return {"profile": None, "entities": {}, "removed": [], "broken": []}
         prof = self.profile(profile_id)
         base = self.version_entities(prof["version_id"])
-        overrides = self.passport(profile_id)
 
         entities: dict[str, dict[str, dict]] = {}
         for (kind, key), body in base.items():
             entities.setdefault(kind, {})[key] = {"body": body, "state": "profile"}
         removed = []
-        for (kind, key), ov in overrides.items():
+        for (kind, key), ov in self.changes(profile_id).items():
             in_profile = (kind, key) in base
-            newer = in_profile and ov["base_hash"] != digest(base[(kind, key)])
             if ov["op"] == "remove":
                 entities.get(kind, {}).pop(key, None)
-                removed.append({"kind": kind, "key": key, "profile_newer": newer, "in_profile": in_profile})
+                removed.append({"kind": kind, "key": key, "in_profile": in_profile})
                 continue
-            if in_profile:
-                state = "replaced"
-            else:
-                state = "machine_only" if ov["op"] == "replace" else "added"
-            entry = {"body": ov["body"], "state": state}
-            if newer:
-                entry["profile_newer"] = True
-            entities.setdefault(kind, {})[key] = entry
+            entities.setdefault(kind, {})[key] = {"body": ov["body"], "state": "replaced" if in_profile else "added"}
+
+        # Места — устройства системы: модули по отчёту устройства без выключенных в профиле; убранное устройство — места нет
+        stored = entities.pop("place", {})
+        places = {}
+        for device in self._devices():
+            entry = stored.get(device["id"])
+            available = [module for module in PLACE_MODULES if module in (device.get("modules") or [])]
+            off = set(((entry or {}).get("body") or {}).get("off") or [])
+            places[device["id"]] = {
+                "body": {"name": device.get("name") or device["id"], "available": available, "modules": [m for m in available if m not in off]},
+                "state": entry["state"] if entry else "profile",
+            }
+        if places:
+            entities["place"] = places
 
         bodies = {kind: {key: e["body"] for key, e in items.items()} for kind, items in entities.items()}
         broken = check_refs(bodies) + self._missing_assets(bodies)
@@ -527,10 +594,7 @@ def check_refs(bodies: dict[str, dict[str, Any]]) -> list[dict]:
     def items(kind: str):
         return bodies.get(kind, {}).items()
 
-    for key, _ in items("binding"):
-        need("binding", key, "place", key, "key")
-
-    for kind in ("camera", "video_stream", "neural_slot", "calibration", "correction_link", "preset", "projection"):
+    for kind in PLACED_KINDS:
         for key, body in items(kind):
             if body.get("place") is not None:
                 need(kind, key, "place", body["place"], "place")
@@ -633,5 +697,7 @@ _store: Optional[ConfigStore] = None
 def get_store() -> ConfigStore:
     global _store
     if _store is None:
-        _store = ConfigStore(settings.CONFIG_DB, settings.CONFIG_ASSETS_DIR)
+        from app.services.devices import registry
+
+        _store = ConfigStore(settings.CONFIG_DB, settings.CONFIG_ASSETS_DIR, registry.devices)
     return _store

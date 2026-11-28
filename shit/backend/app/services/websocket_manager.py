@@ -97,12 +97,7 @@ def _active_modules() -> Optional[Dict[str, List[str]]]:
         if not effective["profile"]:
             return None
         bodies = {kind: {key: e["body"] for key, e in items.items()} for kind, items in effective["entities"].items()}
-        places = bodies.get("place", {})
-        return {
-            binding["device_id"]: list((places[place] or {}).get("modules") or [])
-            for place, binding in bodies.get("binding", {}).items()
-            if binding.get("device_id") and place in places
-        }
+        return {place: list((body or {}).get("modules") or []) for place, body in bodies.get("place", {}).items()}
     except Exception as e:
         logger.debug(f"Active modules failed: {e}")
         return None

@@ -48,12 +48,13 @@ class ProfileLifecycle:
         state["updated"] = time.time()
         self._store().save_profile_transition(state)
 
-    def _participants(self, profile_id: str, previous: dict) -> list[dict]:
+    def _participants(self, profile_id: str, previous: dict, known: dict[str, dict]) -> list[dict]:
         store = self._store()
         target = build_packages(store, profile_id)
         result = []
         for device_id in sorted(previous.keys() | target.keys()):
-            device = registry.get(device_id)
+            # Устройство, убранное правкой перехода, останавливается по прежнему адресу
+            device = registry.get(device_id) or known.get(device_id)
             if not device:
                 raise ConfigError(f"Device {device_id} is not registered")
             entry = target.get(device_id)
@@ -87,12 +88,13 @@ class ProfileLifecycle:
                     raise ConfigError("Another profile transition is in progress")
                 return self.status()
             if recovering and (edit or integration_id is not None) and not store.is_repairing(profile_id):
-                raise ConfigError("Stop modules for passport repair before editing the failed target")
+                raise ConfigError("Stop modules for profile repair before editing the failed target")
             if sync._inflight:
                 raise ConfigError("Configuration delivery is still in progress")
             store.profile(profile_id)
             with store.transaction():
                 previous = build_packages(store) if store.active_profile() and not recovering else {}
+                known = {device_id: registry.get(device_id) for device_id in previous if registry.get(device_id)}
                 previous_profile_id = current.get("previous_profile_id") if recovering else store.active_profile()
                 previous_profile_name = current.get("previous_profile_name") if recovering else (
                     store.profile(previous_profile_id)["name"] if previous_profile_id else None)
@@ -106,7 +108,7 @@ class ProfileLifecycle:
                     machine["active_integration"] = integration_id
                     store.put(profile_id, "machine", "settings", machine)
                 try:
-                    participants = self._participants(profile_id, previous)
+                    participants = self._participants(profile_id, previous, known)
                 except (AttributeError, KeyError, TypeError, ValueError) as error:
                     raise ConfigError(f"Cannot build configuration packages: {error}") from error
                 if recovering:

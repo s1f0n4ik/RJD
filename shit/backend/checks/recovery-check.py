@@ -36,9 +36,10 @@ async def main():
     live = {name: {"transition_id": "", "state": "running", "revision": "old"} for name in ("old-board", "new-board", "gateway", "detection")}
     calls, fault = [], {"stop": set(), "load": {"detection"}, "start": set()}
 
-    def participants(profile, previous):
+    # Плата участника — по записи профиля: исправление может заменить её
+    def participants(profile, previous, known):
         entities = store.effective(profile)["entities"]
-        board = entities.get("binding", {}).get("board", {}).get("body", {}).get("device_id", profile + "-board")
+        board = entities.get("layout", {}).get("board", {}).get("body", {}).get("device", profile + "-board")
         return [{"id": name, "base": "http://" + name, "modules": [name] if name in ("gateway", "detection") else ["cameras", "neural", "surround"],
                  "package": {"revision": profile + ":" + name + ":" + entities.get("layout", {}).get("fix", {}).get("body", {}).get("value", "original")}}
                 for name in (board, "gateway", "detection")]
@@ -103,7 +104,7 @@ async def main():
         return result
 
     lifecycle = controller()
-    lifecycle._participants = lambda profile, previous: participants(profile, previous) + [
+    lifecycle._participants = lambda profile, previous, known: participants(profile, previous, known) + [
         {"id": "old-board", "base": "http://old-board", "modules": [], "package": None}]
     first = await lifecycle.switch("new")
     await lifecycle.advance()
@@ -123,7 +124,7 @@ async def main():
     assert lifecycle.status()["phase"] == "repairing" and store.active_profile() == "new"
     count = len(calls)
     store.put("new", "layout", "fix", {"value": "fixed"})
-    store.put("new", "binding", "board", {"device_id": "replacement-board"})
+    store.put("new", "layout", "board", {"device": "replacement-board"})
     live["replacement-board"] = {"transition_id": "", "state": "running", "revision": "unrelated"}
     store.remove("new", "layout", "fix")
     store.put("new", "layout", "fix", {"value": "fixed"})

@@ -92,6 +92,10 @@ class DeviceRegistry:
     def get(self, device_id: str) -> Optional[dict]:
         return self._devices.get(device_id)
 
+    # Устройства системы: из них строятся места профилей
+    def devices(self) -> list[dict]:
+        return list(self._devices.values())
+
     async def add(self, device_id: str, ip: str, name: str, modules: list[str]) -> dict:
         async with self._lock:
             device = {"id": device_id, "ip": ip, "name": name, "modules": modules}
@@ -113,16 +117,20 @@ class DeviceRegistry:
 
     async def remove(self, device_id: str) -> bool:
         async with self._lock:
-            if device_id not in self._devices:
-                return False
-            del self._devices[device_id]
-            self._state.pop(device_id, None)
-            # Ссылки маршрутов на удалённое устройство очищаются
-            for slot in ROUTING_SLOTS:
-                if self._routing.get(slot) == device_id:
-                    self._routing[slot] = None
-            self._save()
-            return True
+            return self.forget(device_id)
+
+    # Удаление без ожидания: внутри перехода профиля, между остановкой и загрузкой
+    def forget(self, device_id: str) -> bool:
+        if device_id not in self._devices:
+            return False
+        del self._devices[device_id]
+        self._state.pop(device_id, None)
+        # Ссылки маршрутов на удалённое устройство очищаются
+        for slot in ROUTING_SLOTS:
+            if self._routing.get(slot) == device_id:
+                self._routing[slot] = None
+        self._save()
+        return True
 
     # ── Таблица маршрутизации ──
 

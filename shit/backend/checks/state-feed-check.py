@@ -74,14 +74,13 @@ async def main():
     # Профиля нет — модули по профилю неизвестны
     assert state["active_modules"] is None, state["active_modules"]
 
-    # Профиль есть: модули устройства — модули его места; устройство без места не несёт ничего
+    # Профиль есть: модули устройства — модули его места; место без модулей не несёт ничего
     from app.services import config_store
 
     class Store:
         def effective(self):
             return {"profile": {"id": "kzt"}, "entities": {
-                "place": {"board-1": {"body": {"modules": ["neural"]}}, "empty": {"body": {}}},
-                "binding": {"board-1": {"body": {"device_id": "a"}}, "empty": {"body": {"device_id": "b"}}},
+                "place": {"a": {"body": {"modules": ["neural"]}}, "b": {"body": {}}},
             }}
 
     real_store = config_store.get_store

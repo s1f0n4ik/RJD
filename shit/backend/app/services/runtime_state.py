@@ -39,11 +39,9 @@ def expected_plan(store: ConfigStore) -> dict[str, dict]:
         return {}
     bodies = {kind: {key: item["body"] for key, item in items.items()} for kind, items in effective["entities"].items()}
     plan: dict[str, dict] = {}
-    for place, binding in bodies.get("binding", {}).items():
-        device_id = (binding or {}).get("device_id")
-        if not device_id or place not in bodies.get("place", {}):
-            continue
-        modules = bodies["place"][place].get("modules") or []
+    for place, body in bodies.get("place", {}).items():
+        device_id = place
+        modules = body.get("modules") or []
         cameras = {
             key: [stream for stream, body in (camera.get("streams") or {}).items() if body.get("purposes")]
             for key, camera in bodies.get("camera", {}).items() if camera.get("place") == place

@@ -108,7 +108,7 @@ async def get_configuration_rules(config_id: str) -> dict:
     source = entry["body"] if entry else state["defaults"]
     state["settings"] = merge(state["defaults"], source) if store.is_repairing(store.active_profile()) else (
         await _master("POST", f"/rules/{config_id}/validate", source))
-    override = store.passport(store.active_profile()).get(("rules", config_id)) if store.active_profile() else None
+    override = store.changes(store.active_profile()).get(("rules", config_id)) if store.active_profile() else None
     state["saved_at"] = int(override["updated"] * 1000) if override else None
     if context != store.context():
         raise HTTPException(409, "Machine profile changed; reload rules")

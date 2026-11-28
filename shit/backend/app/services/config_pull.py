@@ -93,10 +93,8 @@ def diff_package(bodies: dict[str, dict[str, Any]], place: str, parts: dict) -> 
 async def board_diff(effective: dict, client: httpx.AsyncClient) -> dict:
     bodies = {kind: {key: entry["body"] for key, entry in entries.items()} for kind, entries in effective["entities"].items()}
     devices, items, skipped = [], [], []
-    for place, binding in sorted(bodies.get("binding", {}).items()):
-        device_id = (binding or {}).get("device_id")
-        if not device_id or place not in bodies.get("place", {}):
-            continue
+    for place in sorted(bodies.get("place", {})):
+        device_id = place
         state: dict[str, Any] = {"device_id": device_id, "place": place, "state": "ok", "error": None}
         devices.append(state)
         device = registry.get(device_id)

@@ -21,9 +21,9 @@ def _context(device: str) -> tuple[str, str, dict]:
     if not effective["profile"]:
         raise HTTPException(409, "No active configuration profile")
     bodies = {kind: {key: e["body"] for key, e in entries.items()} for kind, entries in effective["entities"].items()}
-    place = next((key for key, binding in bodies.get("binding", {}).items() if binding.get("device_id") == device), None)
-    if not place or "birdview" not in (bodies.get("place", {}).get(place, {}).get("modules") or []):
-        raise HTTPException(409, "Device is not bound to a birdview place")
+    place = device
+    if "birdview" not in (bodies.get("place", {}).get(place, {}).get("modules") or []):
+        raise HTTPException(409, "Device is not a birdview place")
     return effective["profile"]["id"], place, bodies
 
 

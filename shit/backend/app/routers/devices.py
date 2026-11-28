@@ -12,9 +12,10 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.services.config_cameras import camera_entry, patched_entry
-from app.services.config_store import get_store
+from app.services.config_store import ConfigError, get_store
 from app.services.config_sync import sync as config_sync
 from app.services.devices import registry
+from app.services.lifecycle import lifecycle
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -65,10 +66,28 @@ async def probe_device(body: DeviceProbeRequest):
     return {"device": passport, "conflicts": conflicts, "duplicates": duplicates}
 
 
+# Устройство — место всех профилей: у загруженного профиля его появление или уход проводится переходом
+async def _reload_profile(edit=None) -> tuple[Optional[dict], Optional[str]]:
+    active = get_store().active_profile()
+    if not active:
+        if edit:
+            edit()
+        return None, None
+    try:
+        return await lifecycle.switch(active, edit=edit), None
+    except ConfigError as error:
+        if edit:
+            edit()
+        return None, str(error)
+
+
 @router.post("/devices")
 async def add_device(body: DeviceAddRequest):
     device = await registry.add(body.id, body.ip, body.name, body.modules)
-    return {"device": device, "routing": registry.get_routing()}
+    online = (registry.snapshot_one(device["id"]) or {}).get("status") == "online"
+    # Не на связи — переход на нём не остановится; модули он получит со следующим переходом
+    transition, error = await _reload_profile() if online else (None, None)
+    return {"device": device, "routing": registry.get_routing(), "transition": transition, "transition_error": error}
 
 
 @router.patch("/devices/{device_id}")
@@ -81,9 +100,16 @@ async def rename_device(device_id: str, body: DeviceRenameRequest):
 
 @router.delete("/devices/{device_id}")
 async def remove_device(device_id: str):
-    if not await registry.remove(device_id):
+    device = registry.snapshot_one(device_id)
+    if not device:
         raise HTTPException(status_code=404, detail="Device not found")
-    return {"result": "success", "routing": registry.get_routing()}
+    transition, error = None, None
+    if device.get("status") == "online":
+        # Плата на связи останавливается переходом; места на ней у профилей пропадают, их камеры остаются ошибками
+        transition, error = await _reload_profile(lambda: registry.forget(device_id))
+    else:
+        await registry.remove(device_id)
+    return {"result": "success", "routing": registry.get_routing(), "transition": transition, "transition_error": error}
 
 
 @router.post("/devices/{device_id}/poll")
@@ -208,13 +234,13 @@ def _error(status: int, message: str, details: str) -> JSONResponse:
     })
 
 
-# Действующие камеры профиля и место привязанного устройства
+# Действующие камеры профиля и места: место устройства — само устройство
 def _config_cameras() -> tuple[str, dict[str, dict], dict[str, str]]:
     eff = get_store().effective()
     if not eff["profile"]:
         raise HTTPException(status_code=409, detail="No active configuration profile")
     cameras = {key: e["body"] for key, e in eff["entities"].get("camera", {}).items()}
-    places = {e["body"].get("device_id"): key for key, e in eff["entities"].get("binding", {}).items()}
+    places = {key: key for key in eff["entities"].get("place", {})}
     return eff["profile"]["id"], cameras, places
 
 
@@ -264,7 +290,7 @@ async def _save_camera(camera: dict, camera_id: str, device: str, replaces: Opti
     profile_id, cameras, places = _config_cameras()
     place = places.get(device)
     if not place:
-        return _error(409, "Device is not bound to a place of the active profile", _device_name(device))
+        return _error(409, "Device is not a place of the active profile", _device_name(device))
     try:
         entry = camera_entry(camera, place)
     except ValueError as e:

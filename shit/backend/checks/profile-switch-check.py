@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException
 from app.config import settings
 from app.routers import machine_config
 from app.services import config_sync
-from app.services.config_store import ConfigStore, digest
+from app.services.config_store import ConfigStore, digest, profile_entities
 from app.services.devices import registry
 from app.services.lifecycle import ProfileLifecycle
 
@@ -104,7 +104,9 @@ def zip_doc(path: Path) -> dict:
 
 async def main():
     with tempfile.TemporaryDirectory(prefix="profile-switch-check-") as folder:
-        store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"))
+        # Плата — устройство системы и место всех профилей
+        devices = [{"id": BOARD, "name": "Стенд", "modules": ["neural", "birdview"]}]
+        store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"), lambda: devices)
         fake = Fake()
         client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
         sync = config_sync.ConfigSync()
@@ -145,10 +147,11 @@ async def main():
             assert state["phase"] == expect, state
             return state
 
-        async def upload(name, activate=False):
+        # Место файла board-1 встаёт на плату этой машины
+        async def upload(name):
             path = FILES / name
             with open(path, "rb") as source:
-                response = await call("POST", "/config/load", files={"file": (name, source.read())}, data={"activate": str(activate).lower()})
+                response = await call("POST", "/config/load", files={"file": (name, source.read())}, data={"places": json.dumps({"board-1": BOARD})})
             return response.json()
 
         async def workspace(profile):
@@ -160,22 +163,23 @@ async def main():
         def board_cameras():
             return {item["camera"]["id"] for item in fake.board["applied"]["parts"]["cameras"]}
 
-        # Импорт: первый профиль становится активным и переходит через шлюз и детекции
+        # Файл становится профилем с версией v1; на машину профиль загружается отдельно, сменой профиля
         loaded = await upload("test-rsm-2000-v1.varan")
-        assert loaded["profile"]["id"] == RSM and loaded["broken"] == []
-        await settle()
-        assert store.active_profile() == RSM
+        assert loaded["profile"]["id"] == RSM and loaded["broken"] == [] and loaded["selected"] is True
+        assert store.active_profile() is None
         loaded = await upload("test-iskra-v1.varan")
-        assert loaded["profile"]["id"] == ISKRA and loaded["broken"] == [] and store.active_profile() == RSM
+        assert loaded["profile"]["id"] == ISKRA and loaded["broken"] == []
         listing = (await call("GET", "/config/profiles")).json()
-        assert [item["id"] for item in listing["profiles"]] == [RSM, ISKRA] and listing["active"] == RSM
+        assert [item["id"] for item in listing["profiles"]] == [RSM, ISKRA] and listing["active"] is None
 
-        # Состав профилей различается: камеры, нейроконфигурации, интеграция, пояс, раскладки, правила
+        # Состав профилей различается: камеры, нейроконфигурации, интеграция, модули места, раскладки, правила; пояс — у машины
         rsm, iskra = await workspace(RSM), await workspace(ISKRA)
         assert cameras(rsm) == RSM_CAMERAS and cameras(iskra) == ISKRA_CAMERAS
         assert set(rsm["entities"]["neural_config"]) == {"railway_camera"} and set(iskra["entities"]["neural_config"]) == {"railway_camera_seg"}
-        assert rsm["entities"]["machine"]["settings"]["body"] == {"active_integration": "rsm-2000", "tz_offset_min": 180}
-        assert iskra["entities"]["machine"]["settings"]["body"] == {"active_integration": "iskra", "tz_offset_min": 300}
+        assert rsm["entities"]["machine"]["settings"]["body"] == {"active_integration": "rsm-2000"}
+        assert iskra["entities"]["machine"]["settings"]["body"] == {"active_integration": "iskra"}
+        assert rsm["entities"]["place"][BOARD]["body"]["modules"] == ["neural"] and iskra["entities"]["place"][BOARD]["body"]["modules"] == ["neural", "birdview"]
+        assert rsm["machine_card"]["tz_offset_min"] == 180
         assert set(rsm["entities"]["layout"]) == {"РСМ-2000"} and set(iskra["entities"]["layout"]) == {"Искра 360"}
         assert "projection" not in rsm["entities"] and set(iskra["entities"]["projection"]) == {"test_v2_new"}
         assert rsm["entities"]["rules"]["rsm-2000"]["body"]["table"]["cameras"] == {"camera_2": 1, "camera_3": 2}
@@ -189,7 +193,9 @@ async def main():
             exported = Path(folder) / name
             exported.write_bytes(response.content)
             original, again = zip_doc(FILES / name), zip_doc(exported)
-            assert again["entities"] == original["entities"] and set(again["assets"]) == set(original["assets"])
+            expected = profile_entities({(e["kind"], e["key"]): e["body"] for e in original["entities"]}, {"board-1": BOARD})
+            assert {(e["kind"], e["key"]): e["body"] for e in again["entities"]} == expected and set(again["assets"]) == set(original["assets"])
+            assert again["format"] == 2 and again["places"][BOARD]["name"] == "Стенд"
             with zipfile.ZipFile(exported) as z:
                 assert {f"assets/{sha}" for sha in again["assets"]} <= set(z.namelist())
 
@@ -197,22 +203,15 @@ async def main():
         assert (await upload("test-iskra-v1.varan"))["version"]["created"] is False
         assert len((await call("GET", "/config/profiles")).json()["profiles"][1]["versions"]) == 1
 
-        # Привязка места к плате: у каждого профиля своя; активный профиль загружен без привязки — плата не участвовала,
-        # привязка в паспорте проводит переход и запускает плату, а не только доставляет пакет
-        for profile in (ISKRA, RSM):
-            snapshot = await workspace(profile)
-            await call("PUT", f"/config/profiles/{profile}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
+        # Первая загрузка: плата — место профиля, переход запускает её с модулями места
+        await call("POST", "/config/active", json={"profile_id": RSM})
         state = await settle()
         assert state["profile_id"] == RSM and [item["id"] for item in state["participants"]] == [BOARD, "gateway", "detection"]
         assert board_cameras() == RSM_CAMERAS and fake.board["applied"]["parts"].keys() == {"cameras", "neural"}
         assert fake.board["held"] is False and fake.board["modules"] == ["cameras", "neural"]
-        # Та же привязка повторно перехода не запускает
-        snapshot = await workspace(RSM)
-        await call("PUT", f"/config/profiles/{RSM}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
-        assert store.profile_transition()["id"] == state["id"]
 
-        # Переключения: РСМ → Искра → РСМ → Искра; плата получает именно набор выбранного профиля
-        for target, expected, integration, offset in ((ISKRA, ISKRA_CAMERAS, "iskra", 300), (RSM, RSM_CAMERAS, "rsm-2000", 180), (ISKRA, ISKRA_CAMERAS, "iskra", 300), (RSM, RSM_CAMERAS, "rsm-2000", 180)):
+        # Переключения: РСМ → Искра → РСМ → Искра; плата получает именно набор выбранного профиля, пояс шлюза — машины
+        for target, expected, integration, offset in ((ISKRA, ISKRA_CAMERAS, "iskra", 180), (RSM, RSM_CAMERAS, "rsm-2000", 180), (ISKRA, ISKRA_CAMERAS, "iskra", 180), (RSM, RSM_CAMERAS, "rsm-2000", 180)):
             response = (await call("POST", "/config/active", json={"profile_id": target})).json()
             assert response["transition"]["phase"] == "stopping"
             await settle()
@@ -228,11 +227,11 @@ async def main():
             assert status["transition"]["profile_id"] == target and status["transition"]["phase"] == "complete"
             assert fake.board["applied"]["revision"] == config_sync.build_packages(store)[BOARD]["package"]["revision"]
 
-        # Паспорт у каждого профиля свой: правка РСМ не видна в Искре и переживает переключения
+        # Рабочее состояние у каждого профиля своё: правка РСМ не видна в Искре и переживает переключения
         snapshot = await workspace(RSM)
         config = copy.deepcopy(snapshot["entities"]["neural_config"]["railway_camera"]["body"])
         config["thresholds"]["confidence"] = 0.55
-        response = (await call("PUT", f"/config/profiles/{RSM}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "neural_config", "key": "railway_camera", "body": config}]})).json()
+        response = (await call("PUT", f"/config/profiles/{RSM}/changes", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "neural_config", "key": "railway_camera", "body": config}]})).json()
         assert response["application_error"] is None
         assert fake.board["applied"]["parts"]["neural"]["configurations"]["railway_camera"]["thresholds"]["confidence"] == 0.55
         await call("POST", "/config/active", json={"profile_id": ISKRA})
@@ -241,48 +240,60 @@ async def main():
         await call("POST", "/config/active", json={"profile_id": RSM})
         await settle()
         assert fake.board["applied"]["parts"]["neural"]["configurations"]["railway_camera"]["thresholds"]["confidence"] == 0.55
-        counts = {item["id"]: item["overrides"] for item in (await call("GET", "/config/profiles")).json()["profiles"]}
+        counts = {item["id"]: item["changes"] for item in (await call("GET", "/config/profiles")).json()["profiles"]}
         assert counts == {RSM: 1, ISKRA: 0}
 
-        # Сравнение с платой: совпадает, затем плата уходит вперёд, отличие пишется в паспорт
+        # Сравнение с платой: совпадает, затем плата уходит вперёд, отличие пишется в профиль
         diff = (await call("GET", f"/config/profiles/{RSM}/board-diff")).json()
         assert diff["items"] == [] and diff["devices"][0]["state"] == "ok"
         fake.board["applied"]["parts"]["cameras"][0]["camera"]["port"] = "8554"
         diff = (await call("GET", f"/config/profiles/{RSM}/board-diff")).json()
         assert [(item["kind"], item["key"], item["changes"][0]["path"]) for item in diff["items"]] == [("camera", "camera_2", "camera.port")]
         item = diff["items"][0]
-        await call("PUT", f"/config/profiles/{RSM}/passport", json={"context": diff["context"], "revision": diff["revision"], "changes": [{"kind": "camera", "key": "camera_2", "body": item["body"]}]})
+        await call("PUT", f"/config/profiles/{RSM}/changes", json={"context": diff["context"], "revision": diff["revision"], "changes": [{"kind": "camera", "key": "camera_2", "body": item["body"]}]})
         assert (await workspace(RSM))["entities"]["camera"]["camera_2"]["body"]["camera"]["port"] == "8554"
         assert (await call("GET", f"/config/profiles/{RSM}/board-diff")).json()["items"] == []
         assert (await call("GET", f"/config/profiles/{ISKRA}/board-diff", expect=409)).status_code == 409
 
-        # Версия v2 того же профиля: на активном идёт переход, камер три, паспорт получает конфликт
+        # «Обновить профиль с устройств»: состояние платы пишется в профиль вместе с несохранённым и сразу сохраняется версией
+        fake.board["applied"]["parts"]["cameras"][0]["camera"]["port"] = "9554"
+        snapshot = await workspace(RSM)
+        guard = {"context": snapshot["context"], "revision": snapshot["revision"]}
+        pulled = (await call("POST", f"/config/profiles/{RSM}/pull", json=guard)).json()
+        assert pulled["pulled"] == 1 and pulled["version"]["number"] == 2 and pulled["snapshot"]["version"]["label"] == "с устройств"
+        assert pulled["snapshot"]["entities"]["camera"]["camera_2"]["body"]["camera"]["port"] == "9554" and store.changes(RSM) == {}
+        assert pulled["snapshot"]["entities"]["neural_config"]["railway_camera"]["body"]["thresholds"]["confidence"] == 0.55
+        snapshot = await workspace(RSM)
+        await call("POST", f"/config/profiles/{RSM}/pull", expect=409, json={"context": snapshot["context"], "revision": snapshot["revision"]})
+        await call("POST", f"/config/profiles/{ISKRA}/pull", expect=409, json=guard)
+
+        # Файл v2 того же профиля — ещё одна версия; рабочее состояние и плата не меняются
         loaded = await upload("test-rsm-2000-v2.varan")
-        assert loaded["version"]["number"] == 2 and loaded["version"]["created"] is True
+        assert loaded["version"]["number"] == 3 and loaded["version"]["created"] is True and loaded["selected"] is False
+        assert store.profile_transition()["phase"] == "complete" and board_cameras() == RSM_CAMERAS
+        versions = {version["number"]: version["id"] for version in (await call("GET", "/config/profiles")).json()["profiles"][0]["versions"]}
+        # Откат с несохранёнными изменениями — только с решением о них: сохранить версией или отбросить
+        snapshot = await workspace(RSM)
+        config = copy.deepcopy(snapshot["entities"]["neural_config"]["railway_camera"]["body"])
+        config["thresholds"]["confidence"] = 0.6
+        await call("PUT", f"/config/profiles/{RSM}/changes", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "neural_config", "key": "railway_camera", "body": config}]})
+        await call("POST", f"/config/profiles/{RSM}/select", expect=409, json={"version_id": versions[3]})
+        await call("POST", f"/config/profiles/{RSM}/select", json={"version_id": versions[3], "unsaved": "save", "label": "перед откатом"})
         await settle()
-        assert board_cameras() == RSM_CAMERAS | {"camera_6"}
         after = await workspace(RSM)
-        assert cameras(after) == RSM_CAMERAS | {"camera_6"} and after["version"]["number"] == 2
-        assert after["entities"]["neural_config"]["railway_camera"].get("profile_newer") is True
-        assert after["entities"]["camera"]["camera_2"].get("profile_newer") is None
-        # «Оставить своё»: значение паспорта остаётся, конфликт снят
-        await call("PUT", f"/config/profiles/{RSM}/passport", json={"context": after["context"], "revision": after["revision"], "changes": [{"kind": "neural_config", "key": "railway_camera", "keep": True}]})
-        kept = await workspace(RSM)
-        assert "profile_newer" not in kept["entities"]["neural_config"]["railway_camera"]
-        assert kept["entities"]["neural_config"]["railway_camera"]["body"]["thresholds"] == {**config["thresholds"]}
-        # Сброс всего паспорта: отличия уходят, привязка остаётся, плата получает значения профиля v2
-        removed = (await call("POST", f"/config/profiles/{RSM}/passport/reset", json={"context": kept["context"], "revision": kept["revision"]})).json()
-        assert sorted(item["kind"] for item in removed["removed"]) == ["camera", "neural_config"]
-        reset = await workspace(RSM)
-        assert reset["entities"]["binding"]["board-1"]["body"] == {"device_id": BOARD}
-        assert all(entry["state"] == "profile" for kind, entries in reset["entities"].items() if kind != "binding" for entry in entries.values())
+        assert cameras(after) == RSM_CAMERAS | {"camera_6"} and after["version"]["number"] == 3 and store.changes(RSM) == {}
+        assert board_cameras() == RSM_CAMERAS | {"camera_6"}
         thresholds = fake.board["applied"]["parts"]["neural"]["configurations"]["railway_camera"]["thresholds"]
         assert thresholds["confidence"] == 0.4 and thresholds["nms"] == 0.5
+        listed = (await call("GET", "/config/profiles")).json()["profiles"][0]["versions"]
+        assert [(version["number"], version["label"]) for version in listed][-1] == (4, "перед откатом")
+        saved = store.version_entities(listed[-1]["id"])
+        assert saved[("neural_config", "railway_camera")]["thresholds"]["confidence"] == 0.6
 
-        # Версии: выбор v1 возвращает две камеры, экспорт v1 и v2 различается
-        versions = {version["number"]: version["id"] for version in (await call("GET", "/config/profiles")).json()["profiles"][0]["versions"]}
+        # Версии: откат к v1 возвращает две камеры, экспорт v1 и v3 различается
+        versions = {version["number"]: version["id"] for version in listed}
         old = (await call("GET", f"/config/profiles/{RSM}/export", params={"version_id": versions[1]})).content
-        new = (await call("GET", f"/config/profiles/{RSM}/export", params={"version_id": versions[2]})).content
+        new = (await call("GET", f"/config/profiles/{RSM}/export", params={"version_id": versions[3]})).content
         for content, count in ((old, 2), (new, 3)):
             path = Path(folder) / "version.varan"
             path.write_bytes(content)
@@ -290,17 +301,15 @@ async def main():
         await call("POST", f"/config/profiles/{RSM}/select", json={"version_id": versions[1]})
         await settle()
         assert board_cameras() == RSM_CAMERAS and (await workspace(RSM))["version"]["number"] == 1
-        await call("DELETE", f"/config/profiles/{RSM}/versions/{versions[2]}")
+        await call("DELETE", f"/config/profiles/{RSM}/versions/{versions[3]}")
         await call("DELETE", f"/config/profiles/{RSM}", expect=409)
 
-        # Сбои: привязка к незарегистрированному устройству отказывает до остановки модулей
-        snapshot = await workspace(ISKRA)
-        await call("PUT", f"/config/profiles/{ISKRA}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": "ghost-board"}}]})
+        # Сбои: место на устройстве, которого нет в реестре, отказывает до остановки модулей
+        devices.append({"id": "ghost-board", "name": "Призрак", "modules": []})
         calls = len(fake.log)
         response = await call("POST", "/config/active", json={"profile_id": ISKRA}, expect=409)
         assert "not registered" in response.json()["detail"] and len(fake.log) == calls and store.active_profile() == RSM
-        snapshot = await workspace(ISKRA)
-        await call("PUT", f"/config/profiles/{ISKRA}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
+        devices.pop()
 
         # Плата не отвечает: переход встаёт на остановке с ошибкой, профиль не меняется; после возврата платы повтор доводит до конца
         fake.down = True
@@ -323,16 +332,16 @@ async def main():
         await settle()
         assert store.active_profile() == ISKRA and board_cameras() == ISKRA_CAMERAS
 
-        # Отвязка в активном профиле останавливает плату переходом; привязка обратно запускает её
+        # Выключение модуля места у загруженного профиля проводится переходом: 360 на плате не запускается; включение возвращает
         snapshot = await workspace(ISKRA)
-        await call("PUT", f"/config/profiles/{ISKRA}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "reset": True}]})
+        await call("PUT", f"/config/profiles/{ISKRA}/changes", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "place", "key": BOARD, "body": {"off": ["birdview"]}}]})
         state = await settle()
-        assert state["participants"][0]["id"] == BOARD and state["participants"][0]["modules"] == [] and fake.board["held"] is True
-        assert "binding" not in (await workspace(ISKRA))["entities"]
+        assert state["participants"][0]["id"] == BOARD and state["participants"][0]["modules"] == ["cameras", "neural"]
+        assert fake.board["modules"] == ["cameras", "neural"] and "surround" not in fake.board["applied"]["parts"]
         snapshot = await workspace(ISKRA)
-        await call("PUT", f"/config/profiles/{ISKRA}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "binding", "key": "board-1", "body": {"device_id": BOARD}}]})
+        await call("PUT", f"/config/profiles/{ISKRA}/changes", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "place", "key": BOARD, "reset": True}]})
         await settle()
-        assert fake.board["held"] is False and board_cameras() == ISKRA_CAMERAS
+        assert fake.board["held"] is False and fake.board["modules"] == ["cameras", "neural", "surround"] and board_cameras() == ISKRA_CAMERAS
 
         await api.aclose()
         for item in patches:
