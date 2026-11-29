@@ -1,0 +1,50 @@
+# Сервер парка машин: приложение и coturn в сети хоста; данные, сертификаты и релизы — /var/lib/monitor
+# Наружу: 443/TCP (туннели агентов), 8443/TCP (портал), 3478/UDP+TCP и 49160-49200/UDP (coturn)
+services:
+  monitor:
+    image: varan/server-monitor:${TAG:-latest}
+    build:
+      context: ..
+      dockerfile: server-monitor/backend/Dockerfile
+    container_name: server-monitor
+    network_mode: host
+    volumes:
+      - ${MONITOR_HOST_DATA:-/var/lib/monitor}:/var/lib/monitor
+    environment:
+      MONITOR_TURN_EXTERNAL_IP: ${MONITOR_TURN_EXTERNAL_IP:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-m", "monitor", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    container_name: server-monitor-coturn
+    network_mode: host
+    # Конфиг с общим секретом собирает monitor при старте; без него coturn ждёт перезапуском
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    volumes:
+      - ${MONITOR_HOST_DATA:-/var/lib/monitor}/coturn:/etc/coturn:ro
+    depends_on:
+      monitor:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "turnutils_stunclient -p 3478 127.0.0.1 >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,166 @@
+# SQLite в режиме WAL: соединение на поток, схема меняется только миграциями с номером в meta
+
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+# Каждая миграция — набор команд; номер версии = индекс + 1
+MIGRATIONS: list[str] = [
+    """
+    CREATE TABLE admins (
+        id INTEGER PRIMARY KEY,
+        login TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_login_at INTEGER,
+        disabled INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        ip TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX sessions_admin ON sessions(admin_id);
+    CREATE TABLE login_attempts (
+        login TEXT NOT NULL,
+        ip TEXT NOT NULL,
+        at INTEGER NOT NULL
+    );
+    CREATE INDEX login_attempts_at ON login_attempts(at);
+    CREATE TABLE audit (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        admin_id INTEGER,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        machine_id INTEGER,
+        details_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX audit_at ON audit(at);
+    CREATE INDEX audit_machine ON audit(machine_id, at);
+    """,
+    # B2: ключи машин, заявки неизвестных ключей, карточки и последний снимок состояния
+    """
+    CREATE TABLE keys (
+        fingerprint TEXT PRIMARY KEY,
+        public_key TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL
+    );
+    CREATE TABLE requests (
+        id INTEGER PRIMARY KEY,
+        key_fp TEXT NOT NULL UNIQUE REFERENCES keys(fingerprint),
+        identity_json TEXT NOT NULL DEFAULT '{}',
+        host TEXT NOT NULL DEFAULT '',
+        tag TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'wait'
+    );
+    CREATE TABLE machines (
+        id INTEGER PRIMARY KEY,
+        key_fp TEXT UNIQUE REFERENCES keys(fingerprint),
+        identity_json TEXT NOT NULL DEFAULT '{}',
+        org TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        host_name TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL DEFAULT 'active',
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER,
+        last_ip TEXT NOT NULL DEFAULT '',
+        turn_user TEXT,
+        turn_secret TEXT
+    );
+    CREATE TABLE snapshots (
+        machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+        at INTEGER NOT NULL,
+        body_json TEXT NOT NULL
+    );
+    """,
+    # Вход: попытки с устойчивым идентификатором и признаком завершения, срок блокировки отдельно от истории,
+    # версия полномочий администратора (меняется при смене пароля, отключении и включении)
+    """
+    DROP TABLE login_attempts;
+    CREATE TABLE login_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        login TEXT NOT NULL,
+        ip TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX login_attempts_at ON login_attempts(at);
+    CREATE TABLE login_locks (
+        key TEXT PRIMARY KEY,
+        until INTEGER NOT NULL
+    );
+    ALTER TABLE admins ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0;
+    """,
+]
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+        self._local = threading.local()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(str(self.path), timeout=10, isolation_level=None, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=10000")
+            self._local.conn = conn
+        return conn
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        # Транзакция с немедленной блокировкой записи: чтение и запись внутри видят одно состояние
+        conn = self._connect()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    def close(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    def query(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        return self._connect().execute(sql, args).fetchall()
+
+    def one(self, sql: str, args: tuple = ()) -> sqlite3.Row | None:
+        return self._connect().execute(sql, args).fetchone()
+
+    def migrate(self) -> int:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = self._connect()
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+        version = int(row["value"]) if row else 0
+        if version > len(MIGRATIONS):
+            raise RuntimeError(f"Database schema {version} is newer than this server ({len(MIGRATIONS)})")
+        for number in range(version + 1, len(MIGRATIONS) + 1):
+            with self.tx() as tx:
+                for statement in MIGRATIONS[number - 1].split(";"):
+                    if statement.strip():
+                        tx.execute(statement)
+                tx.execute("INSERT INTO meta(key, value) VALUES('schema', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(number),))
+        return len(MIGRATIONS)

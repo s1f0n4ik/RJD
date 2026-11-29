@@ -1,0 +1,15 @@
+/* Портал сервера парка: только то, чего нет в дизайн-системе RJD; классы с префиксом sm- */
+
+#root{height:100vh}
+
+/* ── Общие куски экранов ── */
+.sm-scroll{position:relative;flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.sm-count{font-family:var(--mono);font-size:12px;color:var(--fg-3);padding:2px 6px;border-radius:6px}
+.sm-ok{color:var(--ok)}
+.sm-err{color:var(--err)}
+.sm-warn{color:var(--warn)}
+.sm-acc{color:var(--acc)}
+
+/* ── Вход на портал ── */
+.sm-login .login-wrap{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(1100px 560px at 50% -240px,var(--acc-glow),transparent 70%),var(--bg)}
+.sm-login .login .hint{margin:-4px 0 14px}
