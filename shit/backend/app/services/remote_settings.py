@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -71,6 +72,16 @@ def split_server(value: str) -> Optional[tuple[str, int]]:
     if port and (not _ICE_PORT.fullmatch(port) or not 1 <= int(port) <= 65535):
         return None
     return host, int(port) if port else DEFAULT_SERVER_PORT
+
+
+def server_endpoint(address: str) -> tuple[str, int]:
+    # Один адрес в разных написаниях: имя без учёта регистра, порт по умолчанию, формы записи IPv6
+    host, port = split_server(address)
+    try:
+        host = str(ipaddress.ip_address(host))
+    except ValueError:
+        host = host.lower()
+    return host, port
 
 
 def _ipv6(host: str) -> bool:
@@ -309,12 +320,8 @@ def _check_servers(rows: list[dict], current: list[dict]) -> list[dict]:
     if foreign(result) != foreign(current):
         raise ValueError("Server and default addresses changed meanwhile, reload the settings")
     # monitor.example и monitor.example:443 — один адрес для агента
-    def endpoint(address: str) -> tuple[str, int]:
-        host, port = split_server(address)
-        return host.lower(), port
-
-    seen = [endpoint(row["address"]) for row in result]
-    if any(seen.count(endpoint(row["address"])) > 1 for row in result if row["source"] == "manual"):
+    seen = [server_endpoint(row["address"]) for row in result]
+    if any(seen.count(server_endpoint(row["address"])) > 1 for row in result if row["source"] == "manual"):
         raise ValueError("Duplicate server address")
     return result
 
@@ -354,9 +361,62 @@ def _load_ca(ca_pem: str) -> x509.Certificate:
     return cert
 
 
+# Раздел и агент (строки от сервера) пишут remote.json по очереди
+_WRITE_LOCK = threading.Lock()
+SERVER_ROWS_MAX = 20
+
+
+def set_server_rows(addresses: list[str]) -> list[dict]:
+    # Строки сервера заменяются на прежних местах, новые встают после последней строки сервера (без них — в начало),
+    # пропавшие удаляются; выключенная строка остаётся выключенной. Адрес сравнивается по хосту без учёта регистра
+    # и порту: monitor.example и MONITOR.example:443 — одна строка. Адрес, уже записанный вручную или по умолчанию,
+    # строкой сервера не дублируется. Всего строк не больше, чем принимает раздел: лишние строки сервера отбрасываются
+    endpoint = server_endpoint
+    declared: dict[tuple[str, int], str] = {}
+    for address in addresses:
+        address = address.strip() if isinstance(address, str) else ""
+        if split_server(address) and endpoint(address) not in declared:
+            declared[endpoint(address)] = address
+    # Непустое объявление без единого годного адреса — ошибка отправителя: рабочий список не трогается
+    if addresses and not declared:
+        raise ValueError("No usable server address in the list")
+    with _WRITE_LOCK:
+        stored = _stored()
+        rows = stored["servers"]
+        others = [row for row in rows if row["source"] != "server"]
+        taken = {endpoint(row["address"]) for row in others}
+        room = max(0, SERVER_ROWS_MAX - len(others))
+        wanted = [key for key in declared if key not in taken][:room]
+        result, anchor, placed = [], 0, set()
+        for row in rows:
+            if row["source"] != "server":
+                result.append(row)
+                continue
+            key = endpoint(row["address"])
+            if key not in wanted or key in placed:
+                continue
+            placed.add(key)
+            result.append(row)
+            anchor = len(result)
+        result[anchor:anchor] = [{"address": declared[key], "source": "server", "enabled": True} for key in wanted if key not in placed]
+        if result == rows:
+            return rows
+        data = _read(settings.REMOTE_SETTINGS_FILE)
+        data = data if isinstance(data, dict) else {}
+        data.pop("server", None)
+        data.update({"servers": result, "ice": stored["ice"]})
+        write_file(settings.REMOTE_SETTINGS_FILE, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), 0o600)
+        return result
+
+
 # Проверяет и записывает настройки; ValueError — причина по-английски, файлы не меняются.
 # Корневой сертификат: ca_pem — новый, ca_remove — убрать (проверка по публичным УЦ), иначе прежний.
 def save_settings(values: dict, ca_pem: Optional[str], ca_remove: bool = False) -> None:
+    with _WRITE_LOCK:
+        _save_settings(values, ca_pem, ca_remove)
+
+
+def _save_settings(values: dict, ca_pem: Optional[str], ca_remove: bool) -> None:
     stored = _stored()
     servers = _check_servers(values["servers"], stored["servers"])
     if ca_pem is not None and ca_remove:

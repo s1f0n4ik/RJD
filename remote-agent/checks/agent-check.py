@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -18,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from app import tunnel
 from app.api import serve
 from app.keys import MachineKey
 from app.link import Link
@@ -59,6 +62,8 @@ def make_server(ca, names: list[str], folder: Path) -> ssl.SSLContext:
     (folder / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    # Отпечаток сертификата для hello поддельного сервера
+    context.rjd_fp = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
     return context
 
 
@@ -75,6 +80,16 @@ class FakeServer:
         self.paths.append(socket.path)
         self.sockets.add(socket)
         try:
+            # Минимум протокола туннеля (этап B2): hello с отпечатком своего сертификата, на подпись — «ждёт подтверждения»
+            await socket.send(tunnel.pack(0, tunnel.CTL, json.dumps({"t": "hello", "v": 1, "nonce": base64.b64encode(os.urandom(32)).decode(), "server_fp": self.fp}).encode()))
+            auth = json.loads(tunnel.unpack(await socket.recv())[3])
+            if auth.get("t") == "auth":
+                await socket.send(tunnel.pack(0, tunnel.CTL, json.dumps({"t": "welcome", "state": "wait"}).encode()))
+            async for _ in socket:
+                pass
+        except websockets.ConnectionClosed:
+            pass
+        try:
             await socket.wait_closed()
         finally:
             self.sockets.discard(socket)
@@ -86,6 +101,7 @@ class FakeServer:
             await open_socket.close()
 
     async def start(self, context: ssl.SSLContext):
+        self.fp = getattr(context, "rjd_fp", "")
         server = await websockets.serve(self.handler, "127.0.0.1", 0, ssl=context)
         self.port = server.sockets[0].getsockname()[1]
         return server
@@ -180,7 +196,8 @@ async def main() -> None:
     # Файл этапа A3 (одно поле server) тоже читается; соединение на /agent держится
     settings(enabled=True, server=f"localhost:{good.port}")
     await until(connected, what="connected by A3 file")
-    assert good.opened == 1 and good.paths == ["/agent"] and link.status["state"] == "connecting"
+    await until(lambda: link.status["state"] == "wait", what="agent waits for the card")
+    assert good.opened == 1 and good.paths == ["/agent"]
     assert link.status["last_ok_at"]
     # Тот же адрес в новом виде файла связь не рвёт
     settings(enabled=True, servers=[row(good)])

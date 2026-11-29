@@ -54,6 +54,9 @@ class MachineKey:
         self.created_at = self.path.stat().st_mtime
         logger.info(f"New machine key created, {self.fingerprint}")
 
+    def sign(self, data: bytes) -> bytes:
+        return self._key.sign(data)
+
     @property
     def public_raw(self) -> bytes:
         return self._key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)

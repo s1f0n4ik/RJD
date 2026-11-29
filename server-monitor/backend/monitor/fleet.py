@@ -1,0 +1,650 @@
+# Парк машин: живые соединения агентов по ключу, заявки, карточки, снимки состояния и неполадки, события для портала
+
+import asyncio
+import json
+import logging
+import math
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+from monitor import audit
+from monitor.db import Database, now_ms
+
+logger = logging.getLogger(__name__)
+
+# Машина на связи, пока сигнал приходил за последние 45 с
+ONLINE_MS = 45_000
+# Время последнего сигнала пишется в базу не чаще раза в минуту: после сбоя сервера «нет связи» считается от него
+SEEN_SAVE_MS = 60_000
+HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+TEXT_MAX = 300
+SNAPSHOT_MAX = 256 * 1024
+# Тревога второго соединения ключа пишется в журнал не чаще раза в 10 минут на ключ
+ALARM_EVERY_MS = 10 * 60_000
+# Положение старше часа — устаревшее
+POSITION_STALE_MS = 3600_000
+# Предельные размеры списков снимка
+LIMITS = {"boards": 32, "cameras": 64, "services": 32, "disks": 32, "last": 10}
+TIME_MAX = 10 ** 13
+TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                    ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t",
+                     "u", "f", "h", "c", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+
+
+class FleetError(ValueError):
+    def __init__(self, text: str, status: int = 400):
+        super().__init__(text)
+        self.status = status
+
+
+@dataclass
+class Conn:
+    fp: str
+    ip: str
+    mux: object
+    close: object
+    connected_at: int
+    machine_id: Optional[int] = None
+    request_id: Optional[int] = None
+    last_beat: float = field(default_factory=time.monotonic)
+    # Время последнего принятого сигнала и последней записи его в базу
+    last_beat_ms: int = 0
+    saved_ms: int = 0
+    rtt_ms: Optional[int] = None
+    agent: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.last_beat_ms = self.saved_ms = self.connected_at
+
+    def send(self, message: dict, key: Optional[str] = None) -> None:
+        self.mux.send_ctl(message, key)
+
+
+class Listener:
+    # Подписчик событий портала: виды изменений копятся множеством, одно пробуждение — медленное чтение ничего не теряет
+    def __init__(self):
+        self.kinds: set[str] = set()
+        self.event = asyncio.Event()
+
+    def push(self, kind: str) -> None:
+        self.kinds.add(kind)
+        self.event.set()
+
+    async def wait(self, timeout: float) -> set[str]:
+        try:
+            await asyncio.wait_for(self.event.wait(), timeout)
+        except asyncio.TimeoutError:
+            pass
+        self.event.clear()
+        kinds, self.kinds = self.kinds, set()
+        return kinds
+
+
+# ── Схема сведений и снимка: типы, конечные числа и диапазоны проверяются до записи и при чтении ──
+
+def _text(value, limit: int = TEXT_MAX) -> str:
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _num(value, low: float, high: float) -> Optional[float]:
+    # Целое из JSON может не помещаться во float: диапазон проверяется до преобразования
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return float(value) if low <= value <= high else None
+
+
+def _int(value, low: int, high: int) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high else None
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _items(value, limit: int) -> list[dict]:
+    return [item for item in value[:limit] if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def clean_position(value) -> Optional[dict]:
+    value = _dict(value)
+    lat, lon = _num(value.get("lat"), -90, 90), _num(value.get("lon"), -180, 180)
+    if lat is None or lon is None:
+        return None
+    return {"lat": lat, "lon": lon, "valid": value.get("valid") is True, "age_ms": _int(value.get("age_ms"), 0, TIME_MAX)}
+
+
+def clean_profile(value) -> Optional[dict]:
+    if not isinstance(value, dict):
+        return None
+    return {"name": _text(value.get("name"), 120), "version": _int(value.get("version"), 1, 10 ** 9), "changed": value.get("changed") is True}
+
+
+def clean_identity(message) -> dict:
+    # Сведения машины о себе: карточка машины (вид, номер, IMEI), положение, профиль, состав, имя хоста, версия
+    message = _dict(message)
+    machine = _dict(message.get("machine"))
+    return {
+        "machine": {key: _text(machine.get(key), 64) for key in ("series", "serial", "imei")},
+        "position": clean_position(message.get("position")), "position_note": _text(message.get("position_note")),
+        "profile": clean_profile(message.get("profile")), "host": _text(message.get("host"), 128), "tag": _text(message.get("tag"), 64),
+        "boards": _int(message.get("boards"), 0, 1000), "cameras": _int(message.get("cameras"), 0, 1000),
+    }
+
+
+# Поля снимка и их типы: поле может отсутствовать или быть null, но не другого типа — иначе сообщение испорчено
+SNAPSHOT_SHAPE = {"position": dict, "boards": list, "cameras": list, "services": list, "disks": list, "profile": dict,
+                  "update": dict, "detections": dict}
+
+
+def shape_errors(message: dict, shape: dict) -> list[str]:
+    return [key for key, kind in shape.items() if message.get(key) is not None and not isinstance(message.get(key), kind)]
+
+
+def load_identity(text) -> dict:
+    # Сохранённые сведения: испорченная строка базы не ломает выдачу — читается как пустая
+    try:
+        return clean_identity(json.loads(text or "{}"))
+    except (ValueError, TypeError, RecursionError):
+        return clean_identity({})
+
+
+def clean_snapshot(message) -> dict:
+    message = _dict(message)
+    update, detections = _dict(message.get("update")), _dict(message.get("detections"))
+    error = update.get("last_error")
+    disks = []
+    for disk in _items(message.get("disks"), LIMITS["disks"]):
+        used = _num(disk.get("used_pct"), 0, 100)
+        if used is not None:
+            disks.append({"board": _text(disk.get("board"), 80), "volume": _text(disk.get("volume"), 80), "used_pct": round(used, 1),
+                          "writing": disk.get("writing") is True})
+    last = []
+    for item in _items(detections.get("last"), LIMITS["last"]):
+        entry = {"at": _int(item.get("at"), 0, TIME_MAX), "class": _text(item.get("class"), 80), "camera": _text(item.get("camera"), 80)}
+        place = clean_position({**item, "valid": True})
+        if place:
+            entry.update(lat=place["lat"], lon=place["lon"])
+        last.append(entry)
+    return {
+        "position": clean_position(message.get("position")), "position_note": _text(message.get("position_note")),
+        "boards": [{"id": _text(b.get("id"), 80), "name": _text(b.get("name"), 80), "role": _text(b.get("role"), 120), "online": b.get("online") is True}
+                   for b in _items(message.get("boards"), LIMITS["boards"])],
+        # Поток: True идёт, False нет, None неизвестно (плата не отвечает, данные из кеша)
+        "cameras": [{"name": _text(c.get("name"), 80), "stream": c.get("stream") if isinstance(c.get("stream"), bool) else None}
+                    for c in _items(message.get("cameras"), LIMITS["cameras"])],
+        "services": [{"name": _text(s.get("name"), 60), "ok": s.get("ok") is not False, "text": _text(s.get("text"))}
+                     for s in _items(message.get("services"), LIMITS["services"])],
+        "disks": disks,
+        "profile": clean_profile(message.get("profile")),
+        "version": _text(message.get("version"), 64),
+        "update": {"phase": _text(update.get("phase"), 40) or None, "target": _text(update.get("target"), 64) or None,
+                   "last_error": {"phase": _text(error.get("phase"), 40), "board": _text(_dict(error.get("board")).get("id") or error.get("board"), 80),
+                                  "text": _text(error.get("text"))} if isinstance(error, dict) else None},
+        "detections": {"day": _int(detections.get("day"), 0, 10 ** 9), "last": last},
+        "install_allowed": message.get("install_allowed") is True,
+    }
+
+
+def dumps(value) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def display_name(identity: dict, fallback: str = "") -> str:
+    machine = identity.get("machine") or {}
+    series, serial = machine.get("series") or "", machine.get("serial") or ""
+    if series and serial:
+        return f"{series} №{serial}"
+    return series or serial or identity.get("host") or fallback or "Машина без карточки"
+
+
+def suggest_host(identity: dict) -> str:
+    machine = identity.get("machine") or {}
+    raw = f"{machine.get('series', '')}-{machine.get('serial', '')}".lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", "".join(TRANSLIT.get(c, c) for c in raw)).strip("-")
+    slug = re.sub(r"(?<=[a-z])-(?=\d)", "", slug, count=1) if "-" in slug else slug
+    return slug[:63].strip("-") or "machine"
+
+
+def problems(snapshot: Optional[dict], online: bool) -> list[dict]:
+    # Критичные (err) мешают работе машины, прочие (warn) требуют внимания; без связи неполадок не считаем.
+    # Снимок уже прошёл clean_snapshot
+    if not online or not snapshot:
+        return []
+    result = []
+    for board in snapshot["boards"]:
+        if not board["online"]:
+            result.append({"t": f"плата «{board['name'] or board['id']}» не на связи", "tone": "err"})
+    lost = [c for c in snapshot["cameras"] if c["stream"] is False]
+    if len(lost) == 1:
+        result.append({"t": f"нет видеопотока: «{lost[0]['name']}»", "tone": "err"})
+    elif lost:
+        result.append({"t": f"нет видеопотоков: {len(lost)}", "tone": "err"})
+    for service in snapshot["services"]:
+        if not service["ok"]:
+            result.append({"t": service["text"] or f"служба {service['name']} не работает", "tone": "err"})
+    used = [d["used_pct"] for d in snapshot["disks"]]
+    if used and max(used) >= 90:
+        result.append({"t": f"диск {round(max(used))} %", "tone": "warn"})
+    profile = snapshot["profile"] or {}
+    if profile.get("changed"):
+        version = profile.get("version")
+        result.append({"t": f"профиль изменён после v{version}" if version else "профиль изменён после версии", "tone": "warn"})
+    position = snapshot["position"]
+    if position is None:
+        result.append({"t": "нет координат", "tone": "warn"})
+    elif not position["valid"] or (position["age_ms"] or 0) > POSITION_STALE_MS:
+        result.append({"t": "положение устарело", "tone": "warn", "age_ms": position["age_ms"]})
+    return result
+
+
+def view_rank(view: dict) -> int:
+    # Порядок списка: критичные, прочие, на связи без неполадок, нет связи, отключённые
+    if view["state"] == "disabled":
+        return 4
+    if view["state"] == "off":
+        return 3
+    if any(p["tone"] == "err" for p in view["problems"]):
+        return 0
+    return 1 if view["problems"] else 2
+
+
+class Fleet:
+    def __init__(self, db: Database, advertised: list[str], machine_url: str = ""):
+        self.db = db
+        # Адрес машины на портале с подстановкой {host}; пусто — без домена
+        self.machine_url = machine_url
+        # Адреса сервера для пула агентов: «host:port» по домену и IP
+        self.advertised = advertised
+        self.live: dict[str, Conn] = {}
+        self._listeners: set[Listener] = set()
+        self._alarms: dict[str, int] = {}
+        self._unreadable: set[tuple] = set()
+
+    # ── События для портала ──
+
+    def subscribe(self) -> Listener:
+        listener = Listener()
+        self._listeners.add(listener)
+        return listener
+
+    def unsubscribe(self, listener: Listener) -> None:
+        self._listeners.discard(listener)
+
+    def publish(self, kind: str) -> None:
+        for listener in list(self._listeners):
+            listener.push(kind)
+
+    # ── Соединения ──
+
+    def current(self, conn: Conn) -> bool:
+        # Соединение ещё действует: его не вытеснили, ключ не отозван, карточку не отключили
+        return self.live.get(conn.fp) is conn
+
+    def online(self, machine_id: int) -> Optional[Conn]:
+        for conn in self.live.values():
+            if conn.machine_id == machine_id and time.monotonic() - conn.last_beat < ONLINE_MS / 1000:
+                return conn
+        return None
+
+    def connected(self, conn: Conn, public_key_b64: str) -> dict:
+        # Решение по ключу после проверки подписи: welcome для агента
+        now = now_ms()
+        existing = self.live.get(conn.fp)
+        if existing is not None:
+            if time.monotonic() - existing.last_beat < ONLINE_MS / 1000:
+                self._alarm(conn.fp, conn.ip)
+                return {"t": "reject", "reason": "duplicate"}
+            existing.close()
+            self.disconnected(existing)
+        with self.db.tx() as tx:
+            tx.execute("INSERT OR IGNORE INTO keys(fingerprint, public_key, first_seen_at) VALUES(?, ?, ?)", (conn.fp, public_key_b64, now))
+            machine = tx.execute("SELECT * FROM machines WHERE key_fp=?", (conn.fp,)).fetchone()
+            if machine is None:
+                request = tx.execute("SELECT * FROM requests WHERE key_fp=?", (conn.fp,)).fetchone()
+                if request is None:
+                    conn.request_id = tx.execute(
+                        "INSERT INTO requests(key_fp, ip, first_seen_at, last_seen_at) VALUES(?, ?, ?, ?)", (conn.fp, conn.ip, now, now)).lastrowid
+                    audit.insert(tx, "request_new", None, key=conn.fp, ip=conn.ip)
+                else:
+                    conn.request_id = request["id"]
+                    tx.execute("UPDATE requests SET ip=?, last_seen_at=? WHERE id=?", (conn.ip, now, request["id"]))
+                    if request["state"] == "rejected":
+                        return {"t": "welcome", "state": "disabled"}
+            elif machine["state"] != "active":
+                return {"t": "welcome", "state": "disabled"}
+            else:
+                conn.machine_id = machine["id"]
+                tx.execute("UPDATE machines SET last_seen_at=?, last_ip=? WHERE id=?", (now, conn.ip, machine["id"]))
+        self.live[conn.fp] = conn
+        self.publish("machines" if conn.machine_id else "requests")
+        if conn.machine_id:
+            return {"t": "welcome", "state": "on", "card": self.card_of(conn.machine_id)}
+        return {"t": "welcome", "state": "wait"}
+
+    def _alarm(self, fp: str, ip: str) -> None:
+        now = now_ms()
+        if now - self._alarms.get(fp, 0) < ALARM_EVERY_MS:
+            return
+        self._alarms[fp] = now
+        row = self.db.one("SELECT id, identity_json FROM machines WHERE key_fp=?", (fp,))
+        audit.write(self.db, "key_duplicate", None, row["id"] if row else None, key=fp, ip=ip,
+                    name=display_name(load_identity(row["identity_json"])) if row else "")
+        self.publish("machines")
+
+    def _save_seen(self, tx, conn: Conn, at: int) -> None:
+        if conn.machine_id:
+            tx.execute("UPDATE machines SET last_seen_at=? WHERE id=? AND key_fp=?", (at, conn.machine_id, conn.fp))
+        if conn.request_id:
+            tx.execute("UPDATE requests SET last_seen_at=? WHERE id=? AND key_fp=?", (at, conn.request_id, conn.fp))
+
+    def disconnected(self, conn: Conn) -> None:
+        # Последний раз на связи — время последнего принятого сигнала, а не обнаружения тишины
+        if self.live.get(conn.fp) is conn:
+            self.live.pop(conn.fp)
+            with self.db.tx() as tx:
+                self._save_seen(tx, conn, conn.last_beat_ms)
+            self.publish("machines" if conn.machine_id else "requests")
+
+    def heartbeat(self, conn: Conn, rtt_ms) -> bool:
+        if not self.current(conn):
+            return False
+        conn.last_beat = time.monotonic()
+        conn.last_beat_ms = now_ms()
+        if _int(rtt_ms, 0, 600_000) is not None:
+            conn.rtt_ms = rtt_ms
+        if conn.last_beat_ms - conn.saved_ms >= SEEN_SAVE_MS:
+            conn.saved_ms = conn.last_beat_ms
+            with self.db.tx() as tx:
+                self._save_seen(tx, conn, conn.last_beat_ms)
+        return True
+
+    def identity(self, conn: Conn, message: dict) -> None:
+        if not self.current(conn):
+            return
+        broken = shape_errors(message, {"machine": dict, "position": dict, "profile": dict})
+        if broken:
+            self._skip(conn, "identity", broken)
+            return
+        identity = clean_identity(message)
+        with self.db.tx() as tx:
+            if message.get("machine") is None:
+                table, key = ("machines", conn.machine_id) if conn.machine_id else ("requests", conn.request_id)
+                row = tx.execute(f"SELECT identity_json FROM {table} WHERE id=?", (key,)).fetchone()
+                identity["machine"] = load_identity(row["identity_json"])["machine"] if row else identity["machine"]
+            body = dumps(identity)
+            # Запись только под действующим ключом карточки: поздние сообщения отозванного соединения отбрасываются
+            if conn.machine_id:
+                tx.execute("UPDATE machines SET identity_json=? WHERE id=? AND key_fp=? AND state='active'", (body, conn.machine_id, conn.fp))
+            elif conn.request_id:
+                tx.execute("UPDATE requests SET identity_json=?, host=?, tag=?, last_seen_at=? WHERE id=? AND key_fp=?",
+                           (body, identity["host"], identity["tag"], now_ms(), conn.request_id, conn.fp))
+        self.publish("machines" if conn.machine_id else "requests")
+
+    def _skip(self, conn: Conn, kind: str, fields: list[str]) -> None:
+        # Последний исправный снимок или сведения остаются; в журнал — раз на соединение и вид
+        if (conn.fp, kind) not in self._unreadable:
+            self._unreadable.add((conn.fp, kind))
+            logger.warning("Agent %s sent malformed %s (fields %s), kept the previous one", conn.fp, kind, ", ".join(fields))
+
+    def snapshot(self, conn: Conn, message: dict) -> None:
+        if not conn.machine_id or not self.current(conn):
+            return
+        broken = shape_errors(message, SNAPSHOT_SHAPE)
+        if broken:
+            self._skip(conn, "snapshot", broken)
+            return
+        text = dumps(clean_snapshot(message))
+        if len(text) > SNAPSHOT_MAX:
+            logger.warning("Snapshot of machine %s is too large (%s bytes), skipped", conn.machine_id, len(text))
+            return
+        with self.db.tx() as tx:
+            tx.execute("INSERT INTO snapshots(machine_id, at, body_json) "
+                       "SELECT ?, ?, ? WHERE EXISTS(SELECT 1 FROM machines WHERE id=? AND key_fp=? AND state='active') "
+                       "ON CONFLICT(machine_id) DO UPDATE SET at=excluded.at, body_json=excluded.body_json",
+                       (conn.machine_id, now_ms(), text, conn.machine_id, conn.fp))
+        self.publish("machines")
+
+    def expire(self) -> None:
+        # Соединение без сигнала дольше 45 с закрывается: машина «нет связи»
+        for conn in list(self.live.values()):
+            if time.monotonic() - conn.last_beat >= ONLINE_MS / 1000:
+                logger.info("Agent %s is silent for %s s, closing", conn.fp, ONLINE_MS // 1000)
+                conn.close()
+                self.disconnected(conn)
+
+    # ── Карточки ──
+
+    def card_of(self, machine_id: int) -> dict:
+        row = self.db.one("SELECT * FROM machines WHERE id=?", (machine_id,))
+        identity = load_identity(row["identity_json"])
+        return {"name": display_name(identity, row["host_name"]), "host": row["host_name"], "org": row["org"],
+                "url": self.machine_url.format(host=row["host_name"]) if self.machine_url else None}
+
+    def machine_view(self, row, snapshot_row=None) -> dict:
+        conn = self.online(row["id"]) if row["state"] == "active" else None
+        state = "disabled" if row["state"] != "active" else "on" if conn else "off"
+        identity = load_identity(row["identity_json"])
+        # Испорченная запись снимка не ломает список: карточка показывается без снимка и с пометкой
+        broken = False
+        try:
+            snapshot = clean_snapshot(json.loads(snapshot_row["body_json"])) if snapshot_row else None
+            found = problems(snapshot, conn is not None)
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError) as error:
+            # Список запрашивается часто: в журнал — один раз на испорченную запись
+            if (row["id"], snapshot_row["at"]) not in self._unreadable:
+                self._unreadable.add((row["id"], snapshot_row["at"]))
+                logger.warning("Snapshot of machine %s is unreadable: %s", row["id"], error)
+            snapshot, broken = None, True
+            found = [{"t": "снимок состояния не читается", "tone": "warn"}] if conn else []
+        return {
+            "id": row["id"], "name": display_name(identity, row["host_name"]), "identity": identity,
+            "org": row["org"], "note": row["note"], "host_name": row["host_name"], "state": state,
+            "key_fp": row["key_fp"], "created_by": row["created_by"], "created_at": row["created_at"],
+            "connected_at": conn.connected_at if conn else None, "last_seen_at": row["last_seen_at"],
+            "ip": conn.ip if conn else row["last_ip"], "rtt_ms": conn.rtt_ms if conn else None,
+            "agent": conn.agent if conn else None,
+            "snapshot": snapshot, "snapshot_at": snapshot_row["at"] if snapshot_row and not broken else None,
+            "problems": found,
+        }
+
+    def machines(self) -> list[dict]:
+        snapshots = {row["machine_id"]: row for row in self.db.query("SELECT * FROM snapshots")}
+        views = [self.machine_view(row, snapshots.get(row["id"])) for row in self.db.query("SELECT * FROM machines")]
+        return sorted(views, key=lambda v: (view_rank(v), v["name"].casefold(), v["id"]))
+
+    def machine(self, machine_id: int) -> dict:
+        row = self.db.one("SELECT * FROM machines WHERE id=?", (machine_id,))
+        if not row:
+            raise FleetError("Machine not found", 404)
+        return self.machine_view(row, self.db.one("SELECT * FROM snapshots WHERE machine_id=?", (machine_id,)))
+
+    def find(self, host_name: Optional[str], machine_id: Optional[str]) -> Optional[dict]:
+        # Машина для входного прокси: активная карточка на связи
+        if host_name:
+            row = self.db.one("SELECT * FROM machines WHERE host_name=?", (host_name,))
+        elif machine_id and machine_id.isdigit():
+            row = self.db.one("SELECT * FROM machines WHERE id=?", (int(machine_id),))
+        else:
+            row = None
+        if not row or row["state"] != "active":
+            return None
+        conn = self.online(row["id"])
+        return {"id": row["id"], "host_name": row["host_name"], "name": self.card_of(row["id"])["name"], "conn": conn}
+
+    def _check_host(self, tx, host_name: str, own_id: Optional[int] = None) -> str:
+        host_name = host_name.strip().lower()
+        if not HOST_RE.match(host_name):
+            raise FleetError("Address name: 1-63 latin letters, digits and dashes, no dash at the ends")
+        clash = tx.execute("SELECT id FROM machines WHERE host_name=?", (host_name,)).fetchone()
+        if clash and clash["id"] != own_id:
+            raise FleetError("Address name is taken", 409)
+        return host_name
+
+    def _drop(self, fp: Optional[str]) -> None:
+        # Соединение ключа отзывается сразу: его сообщения больше не обрабатываются, WebSocket закрывается следом
+        conn = self.live.get(fp) if fp else None
+        if conn:
+            conn.close()
+            self.disconnected(conn)
+
+    def _push_state(self, fp: Optional[str], state: str, machine_id: Optional[int] = None) -> None:
+        conn = self.live.get(fp) if fp else None
+        if not conn:
+            return
+        if state == "on" and machine_id:
+            conn.machine_id, conn.request_id = machine_id, None
+            conn.send({"t": "state", "state": "on", "card": self.card_of(machine_id)})
+        else:
+            conn.send({"t": "state", "state": state})
+            self._drop(fp)
+
+    def patch(self, machine_id: int, admin: dict, org: Optional[str], note: Optional[str], host_name: Optional[str]) -> dict:
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not row:
+                raise FleetError("Machine not found", 404)
+            fields = {}
+            if org is not None:
+                fields["org"] = _text(org, 200)
+            if note is not None:
+                fields["note"] = _text(note, 2000)
+            if host_name is not None:
+                fields["host_name"] = self._check_host(tx, host_name, machine_id)
+            for key, value in fields.items():
+                tx.execute(f"UPDATE machines SET {key}=? WHERE id=?", (value, machine_id))
+            audit.insert(tx, "machine_change", admin, machine_id, fields=sorted(fields),
+                         name=display_name(load_identity(row["identity_json"]), row["host_name"]))
+        conn = self.online(machine_id)
+        if conn:
+            conn.send({"t": "state", "state": "on", "card": self.card_of(machine_id)})
+        self.publish("machines")
+        return self.machine(machine_id)
+
+    def set_state(self, machine_id: int, admin: dict, active: bool) -> dict:
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not row:
+                raise FleetError("Machine not found", 404)
+            tx.execute("UPDATE machines SET state=? WHERE id=?", ("active" if active else "disabled", machine_id))
+            audit.insert(tx, "machine_enable" if active else "machine_disable", admin, machine_id,
+                         name=display_name(load_identity(row["identity_json"]), row["host_name"]))
+        if not active:
+            self._push_state(row["key_fp"], "disabled")
+        self.publish("machines")
+        return self.machine(machine_id)
+
+    def delete(self, machine_id: int, admin: dict) -> None:
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not row:
+                raise FleetError("Machine not found", 404)
+            tx.execute("DELETE FROM machines WHERE id=?", (machine_id,))
+            audit.insert(tx, "machine_delete", admin, machine_id, name=display_name(load_identity(row["identity_json"]), row["host_name"]),
+                         host_name=row["host_name"])
+        # Ключ удалённой карточки при следующем подключении станет новой заявкой
+        self._drop(row["key_fp"])
+        self.publish("machines")
+
+    # ── Заявки ──
+
+    def requests(self, include_rejected: bool = True) -> list[dict]:
+        cards = {}
+        for row in self.db.query("SELECT id, identity_json, host_name FROM machines"):
+            identity = load_identity(row["identity_json"])
+            machine = identity["machine"]
+            if machine["series"] and machine["serial"]:
+                cards[(machine["series"].lower(), machine["serial"].lower())] = {"id": row["id"], "name": display_name(identity, row["host_name"])}
+        result = []
+        for row in self.db.query("SELECT * FROM requests ORDER BY last_seen_at DESC"):
+            if row["state"] == "rejected" and not include_rejected:
+                continue
+            identity = load_identity(row["identity_json"])
+            machine = identity["machine"]
+            conn = self.live.get(row["key_fp"])
+            result.append({
+                "id": row["id"], "key_fp": row["key_fp"], "identity": identity, "name": display_name(identity, row["host"]),
+                "host": row["host"], "tag": row["tag"], "ip": row["ip"], "first_seen_at": row["first_seen_at"],
+                "last_seen_at": row["last_seen_at"], "state": row["state"], "online": conn is not None,
+                "suggested_host": suggest_host(identity),
+                "match": cards.get((machine["series"].lower(), machine["serial"].lower())),
+            })
+        return result
+
+    def _request(self, tx, request_id: int, key_fp: Optional[str] = None, state: Optional[str] = None):
+        # Форма портала могла устареть: заявка решена другим администратором или под тем же номером уже другой ключ
+        row = tx.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
+        if not row:
+            raise FleetError("Request not found", 404)
+        if key_fp is not None and row["key_fp"] != key_fp:
+            raise FleetError("Request belongs to another key", 409)
+        if state is not None and row["state"] != state:
+            raise FleetError("Request is waiting" if row["state"] == "wait" else "Request is rejected", 409)
+        return row
+
+    def accept(self, request_id: int, admin: dict, key_fp: str, org: str, note: str, host_name: str) -> dict:
+        with self.db.tx() as tx:
+            row = self._request(tx, request_id, key_fp, "wait")
+            if tx.execute("SELECT 1 FROM machines WHERE key_fp=?", (row["key_fp"],)).fetchone():
+                raise FleetError("Key is already bound to a card", 409)
+            host_name = self._check_host(tx, host_name)
+            machine_id = tx.execute(
+                "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["key_fp"], row["identity_json"], _text(org, 200), _text(note, 2000), host_name, admin["login"], now_ms(),
+                 row["last_seen_at"], row["ip"])).lastrowid
+            tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
+            audit.insert(tx, "machine_create", admin, machine_id, name=display_name(load_identity(row["identity_json"]), host_name),
+                         key=row["key_fp"], host_name=host_name)
+        self._push_state(row["key_fp"], "on", machine_id)
+        self.publish("machines")
+        self.publish("requests")
+        return self.machine(machine_id)
+
+    def bind(self, request_id: int, admin: dict, key_fp: str, machine_id: int) -> dict:
+        # Новый ключ у существующей карточки: старый ключ отзывается, его соединение рвётся
+        with self.db.tx() as tx:
+            row = self._request(tx, request_id, key_fp, "wait")
+            machine = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not machine:
+                raise FleetError("Machine not found", 404)
+            old_fp = machine["key_fp"]
+            fresh = self.live.get(row["key_fp"])
+            seen = max(row["last_seen_at"], fresh.last_beat_ms) if fresh else row["last_seen_at"]
+            tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=? WHERE id=?",
+                       (row["key_fp"], row["identity_json"], row["ip"], seen, machine_id))
+            tx.execute("DELETE FROM snapshots WHERE machine_id=?", (machine_id,))
+            tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
+            audit.insert(tx, "machine_bind", admin, machine_id, name=display_name(load_identity(row["identity_json"]), machine["host_name"]),
+                         key=row["key_fp"], old_key=old_fp)
+        if old_fp and old_fp != row["key_fp"]:
+            self._drop(old_fp)
+        if machine["state"] == "active":
+            self._push_state(row["key_fp"], "on", machine_id)
+        else:
+            self._push_state(row["key_fp"], "disabled")
+        self.publish("machines")
+        self.publish("requests")
+        return self.machine(machine_id)
+
+    def reject(self, request_id: int, admin: dict, key_fp: str, restore: bool = False) -> None:
+        with self.db.tx() as tx:
+            row = self._request(tx, request_id, key_fp, "rejected" if restore else "wait")
+            tx.execute("UPDATE requests SET state=? WHERE id=?", ("wait" if restore else "rejected", request_id))
+            audit.insert(tx, "request_restore" if restore else "request_reject", admin, None,
+                         name=display_name(load_identity(row["identity_json"]), row["host"]), key=row["key_fp"])
+        if not restore:
+            self._push_state(row["key_fp"], "disabled")
+        self.publish("requests")
+
+    def delete_request(self, request_id: int, admin: dict, key_fp: str) -> None:
+        with self.db.tx() as tx:
+            row = self._request(tx, request_id, key_fp)
+            tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
+            audit.insert(tx, "request_delete", admin, None, name=display_name(load_identity(row["identity_json"]), row["host"]),
+                         key=row["key_fp"])
+        self._drop(row["key_fp"])
+        self.publish("requests")

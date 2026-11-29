@@ -11,7 +11,9 @@ from typing import Optional
 
 import websockets
 
+from app import tunnel
 from app.keys import MachineKey, write_private
+from app.session import Session
 from app.settings import Settings, Target, load, signature
 
 logger = logging.getLogger(__name__)
@@ -20,6 +22,10 @@ STATE_FILE = "remote-state.json"
 OPEN_TIMEOUT_S = 10
 SETTINGS_POLL_S = 2
 BACKOFF_S = (2, 4, 8, 16, 30)
+# Карточка отключена или заявка отклонена на сервере: повтор раз в 10 минут
+DISABLED_RETRY_S = 600
+# Отказы сервера: другие адреса пула ведут к тому же серверу, круг прерывается
+REFUSALS = ("disabled", "rejected", "auth")
 
 
 def now_ms() -> int:
@@ -55,7 +61,14 @@ class Link:
         self.attempts: dict[str, dict] = {}
         previous = self._read_state()
         self.status: dict = {"state": "off", "error": None, "server": "", "since": now_ms(), "connected_at": None,
-                             "last_ok_at": previous.get("last_ok_at"), "next_attempt_at": None}
+                             "last_ok_at": previous.get("last_ok_at"), "next_attempt_at": None,
+                             "card": None, "rtt_ms": None, "sent": None}
+        # Последние удачные ответы локальных источников и время их получения: переживают переподключение к серверу
+        self.known: dict = {}
+        self.known_at: dict = {}
+        # Сообщения и потоки следующих этапов (ice, release, entrance): обработчики снаружи
+        self.on_ctl = None
+        self.on_stream = None
 
     def wake(self) -> None:
         self._wake.set()
@@ -95,6 +108,18 @@ class Link:
             if outcome == "restart":
                 failures = 0
                 continue
+            if outcome == "disabled":
+                failures = 0
+                self._set("disabled", server=self.status["server"], next_attempt_at=now_ms() + DISABLED_RETRY_S * 1000)
+                await self._pause(DISABLED_RETRY_S)
+                continue
+            if outcome in ("rejected", "auth"):
+                failures += 1
+                delay = backoff(failures)
+                self._set("rejected" if outcome == "rejected" else "noconn", None if outcome == "rejected" else "auth",
+                          server=self.status["server"], next_attempt_at=now_ms() + int(delay * 1000))
+                await self._pause(delay)
+                continue
             if outcome == "dropped":
                 # Обрыв после связи: снова с первого адреса после короткой паузы
                 failures = 0
@@ -110,7 +135,8 @@ class Link:
             await self._pause(delay)
 
     async def _round(self, settings: Settings, context: ssl.SSLContext) -> tuple[str, list[str]]:
-        # restart — настройки сменились (в том числе пока держали связь); dropped — связь была и оборвалась; failed — никто не ответил
+        # restart — настройки сменились (в том числе пока держали связь); dropped — сеанс был установлен и оборвался;
+        # failed — ни один адрес не довёл рукопожатие до welcome. Сбой до welcome ведёт к следующему адресу
         codes = []
         for target in settings.targets:
             if self._settings_changed():
@@ -122,19 +148,20 @@ class Link:
                 return "restart", codes
             if code == "closed":
                 return "dropped", codes
+            if code in REFUSALS:
+                self._attempt(target, "ok")
+                return code, codes
             self._attempt(target, code)
             codes.append(code)
         return "failed", codes
 
     async def _connect(self, target: Target, context: ssl.SSLContext) -> Optional[str]:
-        # None — соединение было и закрыто сменой настроек; closed — было и оборвалось; иначе код ошибки
+        # None — сеанс был и закрыт сменой настроек; closed — был и оборвался; иначе код ошибки.
+        # Успех связи фиксирует сессия после welcome (established)
         url = f"wss://{target.server}/agent"
         try:
-            async with websockets.connect(url, ssl=context, open_timeout=OPEN_TIMEOUT_S, max_size=None) as socket:
+            async with websockets.connect(url, ssl=context, open_timeout=OPEN_TIMEOUT_S, max_size=tunnel.MAX_FRAME) as socket:
                 logger.info(f"Connected to {url}")
-                connected = now_ms()
-                self._attempt(target, "ok", connected)
-                self._set("connecting", server=target.server, connected_at=connected, last_ok_at=connected)
                 return await self._hold(socket, target)
         except ssl.SSLCertVerificationError as error:
             logger.warning(f"Server {target.server} certificate rejected: {error.verify_message or error}")
@@ -151,35 +178,63 @@ class Link:
         except ValueError as error:
             logger.warning(f"Server address {target.server} is not usable: {error}")
             return "bad_server"
+        except Exception:
+            # Неожиданный ответ сервера не останавливает агента: попытка на этом адресе считается неудачной
+            logger.exception(f"Session with {target.server} failed")
+            return "handshake"
 
     async def _hold(self, socket, target: Target) -> Optional[str]:
-        # Протокол туннеля появится вместе с сервером (этап B2); сейчас соединение держится до закрытия или смены настроек
-        reader = asyncio.create_task(self._drain(socket))
-        try:
-            while not reader.done():
-                await asyncio.wait({reader}, timeout=SETTINGS_POLL_S)
-                if self._wake.is_set() or signature(self.data) != self._signature:
-                    self._wake.clear()
-                    before = self._settings
-                    self._reload()
-                    # Перестановка строк и правка других адресов связь не рвут
-                    # Неполадка настроек (например, файл УЦ испорчен при связи по публичным УЦ) — тоже повод закрыть
-                    keeps = (self._settings.enabled and not self._settings.problem and self._settings.ca_pem == before.ca_pem
-                             and any(t.server == target.server for t in self._settings.targets))
-                    if not keeps or self._restart:
-                        self._restart = False
-                        logger.info("Machine key or remote access settings changed, closing the server connection")
-                        await socket.close()
-                        return None
+        # Протокол туннеля: сессия до обрыва, отказа сервера или смены настроек
+        outcome = await Session(self, socket, target).run()
+        self.status.update({"card": None, "rtt_ms": None})
+        if outcome is None:
+            self._restart = False
+            await socket.close()
+            return None
+        if outcome == "closed":
             logger.warning(f"Server {target.server} closed the connection")
             self._attempt(target, "closed")
-            return "closed"
-        finally:
-            reader.cancel()
+        await socket.close()
+        return outcome
 
-    async def _drain(self, socket) -> None:
-        async for _ in socket:
-            pass
+    # ── Для сессии ──
+
+    def established(self, target: Target, state: str, card: Optional[dict]) -> None:
+        # Сервер принял ключ (welcome): адрес отвечает, связь есть
+        connected = now_ms()
+        self._attempt(target, "ok", connected)
+        self.status["card"] = card
+        self._set(state, server=target.server, connected_at=connected, last_ok_at=connected)
+
+    def update_session(self, state: Optional[str] = None, **fields) -> None:
+        # Состояние связи, карточка, задержка, отправленные сведения — для раздела и плашки
+        changed = False
+        for key, value in fields.items():
+            if self.status.get(key) != value:
+                self.status[key] = value
+                changed = True
+        if state and state != self.status["state"]:
+            self._set(state, server=self.status["server"], connected_at=self.status["connected_at"])
+        elif changed and "rtt_ms" not in fields:
+            self._write_state()
+
+    def wake_pending(self) -> bool:
+        if self._wake.is_set():
+            self._wake.clear()
+            return True
+        return False
+
+    def restart_pending(self) -> bool:
+        return self._restart
+
+    def loaded_signature(self) -> tuple:
+        return self._signature
+
+    def current_settings(self) -> Settings:
+        return self._settings
+
+    def reload(self) -> None:
+        self._reload()
 
     def drop(self) -> None:
         # Новый ключ: текущее соединение закрывается, следующее идёт уже с ним

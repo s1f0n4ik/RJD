@@ -1,11 +1,15 @@
 # Один процесс, общий цикл asyncio: внутренний портал (uvicorn), входной прокси и слушатель агентов
 
 import asyncio
+import hashlib
 import logging
 import os
 import ssl
+from pathlib import Path
 
 import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 from monitor import ca, turn
 from monitor import front as front_module
@@ -13,26 +17,53 @@ from monitor.agents import Agents
 from monitor.app import create_app
 from monitor.config import Settings
 from monitor.db import Database
+from monitor.fleet import Fleet
 from monitor.front import Front
 
 logger = logging.getLogger(__name__)
 CERT_CHECK_S = 3600
 
 
-def tls_context(settings: Settings, role: str) -> ssl.SSLContext:
-    cert, key = ca.pair(settings.data_dir, role)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(cert, key)
-    return context
+def tls_context(cert, key) -> ssl.SSLContext:
+    # Отпечаток сертификата этого поколения сервер называет агенту в hello. Пара загружается и отпечаток считается
+    # по одному и тому же содержимому файлов: если файлы сменились посередине, загрузка повторяется
+    for _ in range(3):
+        before = (Path(cert).read_bytes(), Path(key).read_bytes())
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert, key)
+        if (Path(cert).read_bytes(), Path(key).read_bytes()) == before:
+            der = x509.load_pem_x509_certificate(before[0]).public_bytes(serialization.Encoding.DER)
+            context.monitor_fp = hashlib.sha256(der).hexdigest()
+            return context
+    raise ValueError(f"Certificate files {cert} keep changing while loading")
+
+
+class RotatingContext(ssl.SSLContext):
+    # Контекст слушателя с поколениями сертификата: каждое новое соединение создаётся текущим поколением,
+    # и ssl_object.context соединения — то поколение, которое отдало сертификат в его рукопожатии
+    def __new__(cls, current: ssl.SSLContext):
+        return super().__new__(cls, ssl.PROTOCOL_TLS_SERVER)
+
+    def __init__(self, current: ssl.SSLContext):
+        self.current = current
+
+    def wrap_bio(self, incoming, outgoing, server_side=False, server_hostname=None, session=None):
+        return self.current.wrap_bio(incoming, outgoing, server_side=server_side, server_hostname=server_hostname, session=session)
+
+
+def connection_fp(ws) -> str:
+    # Отпечаток сертификата, который увидел агент в этом соединении
+    ssl_object = ws.transport.get_extra_info("ssl_object") if ws.transport else None
+    return getattr(ssl_object.context, "monitor_fp", "") if ssl_object else ""
 
 
 class Monitor:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.db = Database(settings.db_path)
-        self.contexts: dict[str, ssl.SSLContext] = {}
-        # Отпечаток сертификата, который сейчас отдаёт каждый слушатель
+        self.contexts: dict[str, RotatingContext] = {}
+        # Пара сертификата, которую сейчас отдаёт каждый слушатель
         self.loaded: dict[str, str] = {}
 
     def load_certs(self) -> None:
@@ -44,15 +75,17 @@ class Monitor:
             if self.loaded.get(role) == current:
                 continue
             try:
-                if role in self.contexts:
-                    self.contexts[role].load_cert_chain(cert, key)
-                else:
-                    self.contexts[role] = tls_context(self.settings, role)
-                self.loaded[role] = current
+                generation = tls_context(cert, key)
             except (OSError, ssl.SSLError, ValueError):
                 if role not in self.contexts:
                     raise
                 logger.exception("Certificate reload for %s failed", role)
+                continue
+            if role in self.contexts:
+                self.contexts[role].current = generation
+            else:
+                self.contexts[role] = RotatingContext(generation)
+            self.loaded[role] = current
 
     async def cert_loop(self) -> None:
         while True:
@@ -71,7 +104,8 @@ class Monitor:
         ca.renew_if_needed(settings.data_dir, settings.domain, settings.ips)
         turn.render(settings, os.environ.get("MONITOR_TURN_EXTERNAL_IP", "").strip())
         self.load_certs()
-        app = create_app(settings, self.db)
+        fleet = Fleet(self.db, settings.advertise, settings.machine_url)
+        app = create_app(settings, self.db, fleet)
         server = uvicorn.Server(uvicorn.Config(
             app, host="127.0.0.1", port=settings.internal_port, http="h11", lifespan="off", access_log=False,
             proxy_headers=False, server_header=False, log_config=None,
@@ -79,7 +113,8 @@ class Monitor:
             timeout_keep_alive=front_module.IDLE_S + 45,
         ))
         front = Front(settings, self.db)
-        agents = Agents(settings)
+        # Отпечаток сертификата, который агент видит в TLS своего соединения: его агент сверяет с hello
+        agents = Agents(settings, fleet, server_fp=connection_fp)
         await front.start(self.contexts["portal"])
         await agents.start(self.contexts["agents"])
         certs = asyncio.create_task(self.cert_loop())

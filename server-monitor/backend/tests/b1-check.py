@@ -4,6 +4,7 @@
 import asyncio
 import datetime
 import hashlib
+import json
 import os
 import socket
 import sqlite3
@@ -355,13 +356,12 @@ def check_server(root: Path) -> None:
         assert httpx.get(f"https://127.0.0.1:{ports['agents']}/other", verify=cafile).status_code == 404
 
         async def agent():
+            # Порт агентов начинает протокол туннеля: hello с отпечатком сертификата, который агент видит в TLS
             async with websockets.connect(f"wss://127.0.0.1:{ports['agents']}/agent", ssl=context) as ws:
-                try:
-                    await asyncio.wait_for(ws.recv(), 5)
-                except websockets.ConnectionClosed as closed:
-                    return closed.code
-            return None
-        assert asyncio.run(agent()) == 1013
+                frame = await asyncio.wait_for(ws.recv(), 5)
+                return json.loads(frame[6:])
+        hello = asyncio.run(agent())
+        assert hello["t"] == "hello" and hello["server_fp"] == ca.fingerprint(data / ca.SERVER_PEM), hello
         # Публичные УЦ собственный сертификат сервера не подтверждают
         try:
             httpx.get(base + "/_monitor/", verify=ssl.create_default_context())

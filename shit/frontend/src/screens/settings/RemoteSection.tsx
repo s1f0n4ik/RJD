@@ -8,7 +8,7 @@ import { reloadIceConfig } from '../../components/webrtc/WebRTCManager';
 import { sameJson } from '../../utils/same-json';
 import {
     RA_REASON, RA_STATE, RemoteError, remoteApi,
-    type IcePath, type RaAttempt, type RaSettings, type RaSource, type RaStatus, type RaTone, type RaView, type ServerRow, type SshState,
+    type IcePath, type RaAttempt, type RaSent, type RaSettings, type RaSource, type RaStatus, type RaTone, type RaView, type ServerRow, type SshState,
 } from './remote-api';
 import './remote.css';
 
@@ -190,6 +190,13 @@ function stateText(status: RaStatus, enabledServers: number): string {
             ? 'Сервер предъявил сертификат, не подписанный загруженным корневым. Связь не устанавливается.'
             : 'Сертификат сервера не подписан доверенным УЦ или выдан на другое имя. Связь не устанавливается.';
     }
+    if (status.state === 'wait') {
+        return `Подключено к ${status.server}. Сервер получил вид и номер машины, положение и профиль. Когда администратор сервера заведёт карточку, связь установится сама.`;
+    }
+    if (status.state === 'on') {
+        const rtt = status.rtt_ms != null ? `, задержка ${status.rtt_ms} мс` : '';
+        return `${status.connected_at ? `С ${hhmm(status.connected_at)}` : 'На связи'}${rtt}.${typeof status.card?.name === 'string' && status.card.name ? ` Карточка на сервере: «${status.card.name}».` : ''}`;
+    }
     if (status.state === 'disabled') return 'Администратор сервера отключил карточку этой машины. Повтор раз в 10 минут.';
     if (status.state === 'rejected') return 'Этот ключ уже подключён к серверу из другого места.';
     if (status.error === 'closed') return 'Сервер закрыл соединение. Снова с первого адреса.';
@@ -205,6 +212,8 @@ const ATTEMPT: Record<string, (attempt: RaAttempt) => string> = {
     cert: attempt => `сертификат не прошёл проверку, ${hhmm(attempt.at)}`,
     refused: attempt => `не принял агента, ${hhmm(attempt.at)}`,
     closed: attempt => `оборвал связь в ${hhmm(attempt.at)}`,
+    handshake: attempt => `не завершил рукопожатие, ${hhmm(attempt.at)}`,
+    version: attempt => `другая версия протокола, ${hhmm(attempt.at)}`,
     bad_server: attempt => `адрес записан неверно, ${hhmm(attempt.at)}`,
 };
 
@@ -221,6 +230,32 @@ function attemptCell(row: SrvRow, saved: boolean, status: RaStatus | null): [str
         return [`отвечал в ${hhmm(attempt.at)}`, ''];
     }
     return [ATTEMPT[attempt.result]?.(attempt) ?? 'не подключился', 'is-err'];
+}
+
+// Что машина отправила серверу для заявки: вид и номер, положение, профиль
+function SentKvs({ sent }: { sent: RaSent }) {
+    const machine = [sent.machine?.series, sent.machine?.serial ? `№${sent.machine.serial}` : ''].filter(Boolean).join(' ');
+    const place = sent.position ? `${sent.position.lat.toFixed(5)}, ${sent.position.lon.toFixed(5)}` : sent.position_note || 'нет';
+    const profile = sent.profile ? `${sent.profile.name}${sent.profile.version ? ` v${sent.profile.version}` : ''}` : 'нет';
+    return (
+        <>
+            <div className="kv"><span className="k">Машина</span><span className="v">{machine || 'карточка машины не заполнена'}</span></div>
+            <div className="kv"><span className="k">Положение</span><span className="v">{place}</span></div>
+            <div className="kv"><span className="k">Профиль</span><span className="v">{profile}</span></div>
+        </>
+    );
+}
+
+function CardKvs({ status }: { status: RaStatus }) {
+    return (
+        <>
+            <div className="kv"><span className="k">Задержка</span><span className="v">{status.rtt_ms != null ? `${status.rtt_ms} мс` : '—'}</span></div>
+            <div className="kv"><span className="k">Карточка</span><span className="v">{typeof status.card?.name === 'string' && status.card.name ? `«${status.card.name}»` : '—'}</span></div>
+            {/* Статус приходит от агента по сети: адрес показывается, только если это строка */}
+            {typeof status.card?.url === 'string' && status.card.url
+                ? <div className="kv"><span className="k">Адрес машины</span><span className="v">{status.card.url.replace(/^https:\/\//, '').replace(/\/$/, '')}</span></div> : null}
+        </>
+    );
 }
 
 function sshView(ssh: SshState | undefined): { tone: RaTone; title: string; text: string } {
@@ -526,6 +561,8 @@ export default function RemoteSection() {
                                             <span className="v">{status?.last_ok_at ? ago(statusAt - status.last_ok_at) : '—'}</span>
                                         </div>
                                     )}
+                                    {status?.state === 'wait' && status.sent ? <SentKvs sent={status.sent} /> : null}
+                                    {status?.state === 'on' ? <CardKvs status={status} /> : null}
                                     {status?.next_attempt_at ? (
                                         <div className="kv">
                                             <span className="k">Следующая попытка</span>

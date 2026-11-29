@@ -73,6 +73,24 @@ export interface RaStatus {
     now?: number;
     key: { fingerprint: string; created_at: number } | null;
     ssh: SshState;
+    // Карточка на сервере при связи, задержка до сервера, сведения, отправленные серверу
+    card?: RaCard | null;
+    rtt_ms?: number | null;
+    sent?: RaSent | null;
+}
+
+export interface RaCard {
+    name: string;
+    host: string;
+    org?: string;
+    url?: string | null;
+}
+
+export interface RaSent {
+    machine?: { series?: string; serial?: string; imei?: string };
+    position?: { lat: number; lon: number; valid: boolean } | null;
+    position_note?: string;
+    profile?: { name: string; version: number | null; changed: boolean } | null;
 }
 
 // Ошибка ответа мастера: текст оператору даёт экран по коду
@@ -133,4 +151,7 @@ export const RA_REASON: Record<string, string> = {
     timeout: 'Сервер не ответил за 10 с.',
     refused: 'Сервер не принял агента.',
     closed: 'Сервер закрыл соединение.',
+    auth: 'Сервер не принял подпись ключа машины.',
+    handshake: 'Сервер принял соединение, но не завершил рукопожатие протокола.',
+    version: 'Версия протокола сервера не подходит агенту.',
 };

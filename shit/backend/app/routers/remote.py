@@ -20,6 +20,10 @@ AGENT_TIMEOUT_S = 3.0
 SSH_STATE_STALE_S = 15
 
 
+class ServerRowsBody(BaseModel):
+    addresses: list[str] = Field(max_length=remote_settings.SERVER_ROWS_MAX)
+
+
 class SettingsBody(BaseModel):
     enabled: StrictBool
     servers: list[dict] = Field(max_length=20)
@@ -65,6 +69,15 @@ def _status(agent: Optional[dict]) -> dict:
 async def get_ice(request: Request) -> dict:
     """Список для RTCPeerConnection; пустой — у браузера свой по умолчанию. На удалённом входе — только через ретранслятор."""
     return {"ice_servers": remote_settings.ice_servers() or [], "relay_only": access.entrance(request) == "remote"}
+
+
+@router.put("/remote/server-rows", dependencies=ADMIN)
+async def put_server_rows(body: ServerRowsBody) -> dict:
+    """Адреса сервера парка, присланные им агенту по туннелю: строки «от сервера» в списке адресов."""
+    try:
+        return {"servers": remote_settings.set_server_rows(body.addresses)}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
 
 
 @router.get("/remote/settings", dependencies=ADMIN)

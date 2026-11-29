@@ -1,20 +1,24 @@
 # Портал сервера парка: API под /_monitor/api и статика фронтенда; работает за входным прокси front.py
 
+import json
 import logging
+import time
 from pathlib import Path
-from typing import Optional
+from typing import AsyncIterator, Awaitable, Callable, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
 from monitor import audit, auth
-from monitor.config import PORTAL_PREFIX, SESSION_COOKIE, Settings
+from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
+from monitor.fleet import Fleet, FleetError
 
 logger = logging.getLogger(__name__)
 API = PORTAL_PREFIX + "/api"
 HEALTH_PATH = "/internal/health"
+EVENTS_PING_S = 15
 UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
 
 # Портал не встраивается в чужие страницы и не ходит за ресурсами на другие адреса
@@ -44,6 +48,29 @@ class AdminPatch(BaseModel):
     disabled: Optional[StrictBool] = None
 
 
+class MachinePatch(BaseModel):
+    org: Optional[str] = Field(default=None, max_length=200)
+    note: Optional[str] = Field(default=None, max_length=2000)
+    host_name: Optional[str] = Field(default=None, max_length=63)
+
+
+class AcceptBody(BaseModel):
+    # Ключ заявки, которую видел администратор: устаревшая форма не решит чужую заявку
+    key_fp: str = Field(max_length=80)
+    org: str = Field(default="", max_length=200)
+    note: str = Field(default="", max_length=2000)
+    host_name: str = Field(max_length=63)
+
+
+class RequestBody(BaseModel):
+    key_fp: str = Field(max_length=80)
+
+
+class BindBody(BaseModel):
+    key_fp: str = Field(max_length=80)
+    machine_id: int
+
+
 def client_ip(request: Request) -> str:
     # Портал слушает только 127.0.0.1, и адрес клиента ставит входной прокси
     direct = request.client.host if request.client and request.client.host else ""
@@ -64,7 +91,35 @@ def foreign_write(request: Request) -> Optional[str]:
     return None
 
 
-def create_app(settings: Settings, db: Database) -> FastAPI:
+async def event_stream(listener, disconnected: Callable[[], Awaitable[bool]], session_ok: Callable[[], bool]) -> AsyncIterator[str]:
+    # Поток SSE: hello, затем изменения и пинги. Сессия перепроверяется по своему сроку перед каждой выдачей,
+    # независимо от частоты событий и скорости чтения: после выхода поток закрывается
+    yield "event: hello\ndata: {}\n\n"
+    check_at = time.monotonic() + EVENTS_PING_S
+
+    def expired() -> bool:
+        nonlocal check_at
+        if time.monotonic() < check_at:
+            return False
+        if not session_ok():
+            return True
+        check_at = time.monotonic() + EVENTS_PING_S
+        return False
+
+    while not await disconnected():
+        kinds = await listener.wait(max(0.0, check_at - time.monotonic()))
+        if not kinds:
+            if expired():
+                return
+            yield ": ping\n\n"
+            continue
+        for item in sorted(kinds):
+            if expired():
+                return
+            yield f"event: changed\ndata: {json.dumps({'kind': item})}\n\n"
+
+
+def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) -> FastAPI:
     # Без входа сервер не отдаёт ничего, кроме формы входа: /docs и схема API выключены
     app = FastAPI(title="RJD fleet server", docs_url=None, openapi_url=None, redoc_url=None)
     app.state.settings = settings
@@ -137,6 +192,95 @@ def create_app(settings: Settings, db: Database) -> FastAPI:
     def read_audit(machine: Optional[int] = None, limit: int = 200, before: Optional[int] = None,
                    admin: dict = Depends(current_admin)) -> dict:
         return {"items": audit.read(db, machine, limit, before)}
+
+    # Парк живёт в цикле событий (соединения агентов, очереди событий): его обработчики — async, не в пуле потоков
+    def fleet_call(fn, *args):
+        try:
+            return fn(*args)
+        except FleetError as error:
+            raise HTTPException(error.status, str(error))
+
+    @router.get("/machines")
+    async def machines(admin: dict = Depends(current_admin)) -> dict:
+        return {"machines": fleet.machines(), "domain": settings.domain}
+
+    @router.get("/machines/{machine_id}")
+    async def machine(machine_id: int, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.machine, machine_id)}
+
+    @router.patch("/machines/{machine_id}")
+    async def patch_machine(machine_id: int, body: MachinePatch, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.patch, machine_id, admin, body.org, body.note, body.host_name)}
+
+    @router.post("/machines/{machine_id}/disable")
+    async def disable_machine(machine_id: int, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.set_state, machine_id, admin, False)}
+
+    @router.post("/machines/{machine_id}/enable")
+    async def enable_machine(machine_id: int, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.set_state, machine_id, admin, True)}
+
+    @router.delete("/machines/{machine_id}")
+    async def delete_machine(machine_id: int, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(fleet.delete, machine_id, admin)
+        return {"ok": True}
+
+    @router.post("/machines/{machine_id}/open")
+    async def open_machine(machine_id: int, request: Request, response: Response, admin: dict = Depends(current_admin)) -> dict:
+        # С доменом — адрес поддомена; без домена — выбор машины в cookie этого браузера
+        found = fleet_call(fleet.machine, machine_id)
+        if found["state"] == "disabled":
+            raise HTTPException(409, "Machine is disabled")
+        host = request.headers.get("host", "")
+        port = host.rpartition(":")[2] if ":" in host and not host.endswith("]") else ""
+        if settings.domain:
+            return {"url": f"https://{found['host_name']}.{settings.domain}{':' + port if port else ''}/"}
+        response.set_cookie(MACHINE_COOKIE, str(machine_id), path="/", secure=True, httponly=True, samesite="strict")
+        return {"url": "/"}
+
+    @router.get("/requests")
+    async def requests_list(admin: dict = Depends(current_admin)) -> dict:
+        return {"requests": fleet.requests()}
+
+    @router.post("/requests/{request_id}/accept")
+    async def accept_request(request_id: int, body: AcceptBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.accept, request_id, admin, body.key_fp, body.org, body.note, body.host_name)}
+
+    @router.post("/requests/{request_id}/bind")
+    async def bind_request(request_id: int, body: BindBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.bind, request_id, admin, body.key_fp, body.machine_id)}
+
+    @router.post("/requests/{request_id}/reject")
+    async def reject_request(request_id: int, body: RequestBody, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(fleet.reject, request_id, admin, body.key_fp)
+        return {"ok": True}
+
+    @router.post("/requests/{request_id}/restore")
+    async def restore_request(request_id: int, body: RequestBody, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(fleet.reject, request_id, admin, body.key_fp, True)
+        return {"ok": True}
+
+    @router.delete("/requests/{request_id}")
+    async def delete_request(request_id: int, key_fp: str, admin: dict = Depends(current_admin)) -> dict:
+        # Ключ заявки из формы — в адресе: у DELETE тела нет
+        fleet_call(fleet.delete_request, request_id, admin, key_fp)
+        return {"ok": True}
+
+    @router.get("/events")
+    async def events(request: Request, admin: dict = Depends(current_admin)):
+        # SSE: что изменилось (machines, requests); раз в 15 с комментарий-пинг, чтобы соединение не считалось молчащим.
+        # Сессия перепроверяется по своему сроку, независимо от частоты событий: после выхода поток закрывается
+        listener = fleet.subscribe()
+        token = request.cookies.get(SESSION_COOKIE)
+
+        async def stream():
+            try:
+                async for chunk in event_stream(listener, request.is_disconnected, lambda: auth.session_admin(db, token) is not None):
+                    yield chunk
+            finally:
+                fleet.unsubscribe(listener)
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     app.include_router(router)
 

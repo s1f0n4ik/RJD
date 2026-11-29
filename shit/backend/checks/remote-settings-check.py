@@ -1,5 +1,6 @@
 import datetime
 import io
+import importlib.util
 import json
 import logging
 import os
@@ -333,6 +334,68 @@ def main() -> None:
     SETTINGS.write_text(json.dumps({"enabled": False, "server": "monitor.example:443"}), encoding="utf-8")
     assert remote_settings.ice_servers() is None
     ICE_FILE.unlink()
+    # B2: адреса от сервера по туннелю — строки сервера на прежних местах, новые после последней строки сервера,
+    # пропавшие удаляются, выключенная остаётся выключенной; без строк сервера новые встают в начало
+    def server_rows(*rows):
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        data["servers"] = [{"address": a, "source": s, "enabled": e} for a, s, e in rows]
+        SETTINGS.write_text(json.dumps(data), encoding="utf-8")
+
+    def addresses():
+        return [(r["address"], r["source"], r["enabled"]) for r in remote_settings.load_settings()["servers"]]
+
+    server_rows(("m.example", "manual", True), ("s1.example", "server", False), ("d.example", "default", True), ("s2.example", "server", True))
+    remote_settings.set_server_rows(["s2.example", "s1.example", "s3.example", "bad address!", "s3.example"])
+    assert addresses() == [("m.example", "manual", True), ("s1.example", "server", False), ("d.example", "default", True),
+                           ("s2.example", "server", True), ("s3.example", "server", True)], addresses()
+    remote_settings.set_server_rows(["s3.example"])
+    assert addresses() == [("m.example", "manual", True), ("d.example", "default", True), ("s3.example", "server", True)], addresses()
+    server_rows(("m.example", "manual", True), ("d.example", "default", True))
+    remote_settings.set_server_rows(["n1.example:10443", "n2.example"])
+    assert addresses()[:2] == [("n1.example:10443", "server", True), ("n2.example", "server", True)], addresses()
+    # Адрес сервера, уже записанный вручную (тот же хост и порт), не дублируется — раздел потом сохраняется без ошибки
+    server_rows(("M.example:443", "manual", True))
+    remote_settings.set_server_rows(["m.example", "n1.example:10443", "n2.example"])
+    assert addresses() == [("n1.example:10443", "server", True), ("n2.example", "server", True), ("M.example:443", "manual", True)], addresses()
+    remote_settings.save_settings(values(enabled=True, servers=remote_settings.load_settings()["servers"]), None)
+    before = SETTINGS.stat().st_mtime_ns
+    remote_settings.set_server_rows(["n1.example:10443", "n2.example"])
+    assert SETTINGS.stat().st_mtime_ns == before, "same list must not rewrite the file"
+    # B2R1-25: другое написание того же адреса (регистр, явный порт 443) — та же строка: выключенная остаётся выключенной на месте
+    server_rows(("m.example", "manual", True), ("monitor.example", "server", False), ("d.example", "default", True))
+    remote_settings.set_server_rows(["MONITOR.example:443", "D.example"])
+    assert addresses() == [("m.example", "manual", True), ("monitor.example", "server", False), ("d.example", "default", True)], addresses()
+    # B2R1-24: вместе с ручными и заводскими строками — не больше, чем принимает раздел; ручные и заводские не теряются,
+    # и раздел после такого слияния сохраняется с одним изменённым переключателем
+    server_rows(("m.example", "manual", True), ("d.example", "default", True))
+    remote_settings.set_server_rows([f"s{n}.example" for n in range(25)])
+    rows = remote_settings.load_settings()["servers"]
+    assert len(rows) == remote_settings.SERVER_ROWS_MAX and ("m.example", "manual", True) in addresses() and ("d.example", "default", True) in addresses(), addresses()
+    assert [r["address"] for r in rows if r["source"] == "server"] == [f"s{n}.example" for n in range(18)], addresses()
+    saved = client.put("/api/remote/settings", json=body(enabled=True, servers=rows, install_allowed=True), headers=admin)
+    assert saved.status_code == 200, saved.text
+    # B2R2-19: тот же IPv6 в другой записи — та же строка, выключенная остаётся выключенной на месте
+    server_rows(("m.example", "manual", True), ("[2001:db8::1]", "server", False))
+    remote_settings.set_server_rows(["[2001:0db8:0:0::1]:443"])
+    assert addresses() == [("m.example", "manual", True), ("[2001:db8::1]", "server", False)], addresses()
+    # B2R2-20: непустое объявление без единого годного адреса — отказ, рабочий список не трогается
+    bad = client.put("/api/remote/server-rows", json={"addresses": ["bad address!"]}, headers=admin)
+    assert bad.status_code == 400 and addresses() == [("m.example", "manual", True), ("[2001:db8::1]", "server", False)], (bad.text, addresses())
+    assert client.put("/api/remote/server-rows", json={"addresses": []}, headers=admin).status_code == 200
+    assert addresses() == [("m.example", "manual", True)], addresses()
+    # Токен, который выпускает агент удалённого доступа на секрете машины, мастер принимает как администратора
+    spec = importlib.util.spec_from_file_location("agent_report", Path(__file__).resolve().parents[3] / "remote-agent" / "app" / "report.py")
+    agent_report = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent_report)
+    from app.services.auth import load_secret, user_from_token
+    load_secret()
+    agent_token = agent_report.backend_token(Path(os.environ["AUTH_SECRET_FILE"]))
+    assert (user_from_token(agent_token) or {}).get("role") == "admin", "agent token is not accepted by the master"
+    assert client.put("/api/remote/server-rows", json={"addresses": ["x.example"]}, headers={"Authorization": "Bearer " + agent_token}).status_code == 200
+    assert client.put("/api/remote/server-rows", json={"addresses": ["x.example"]}, headers=viewer).status_code == 403
+    put = client.put("/api/remote/server-rows", json={"addresses": ["x.example"]}, headers=admin)
+    assert put.status_code == 200 and [r["address"] for r in put.json()["servers"] if r["source"] == "server"] == ["x.example"], put.text
+
     print("remote-settings-check: OK")
 
 

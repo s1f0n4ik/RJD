@@ -102,6 +102,54 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE admins ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 0;
     """,
+    # Номера заявок и карточек не выдаются повторно: устаревшая форма портала не попадёт в чужую заявку,
+    # журнал и ссылки не смешиваются. Таблицы пересобираются с AUTOINCREMENT, снимки — вместе с карточками;
+    # счётчик карточек начинается за последним номером из журнала
+    """
+    CREATE TABLE requests_v4 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key_fp TEXT NOT NULL UNIQUE REFERENCES keys(fingerprint),
+        identity_json TEXT NOT NULL DEFAULT '{}',
+        host TEXT NOT NULL DEFAULT '',
+        tag TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'wait'
+    );
+    INSERT INTO requests_v4 SELECT id, key_fp, identity_json, host, tag, ip, first_seen_at, last_seen_at, state FROM requests;
+    CREATE TABLE machines_v4 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key_fp TEXT UNIQUE REFERENCES keys(fingerprint),
+        identity_json TEXT NOT NULL DEFAULT '{}',
+        org TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        host_name TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL DEFAULT 'active',
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER,
+        last_ip TEXT NOT NULL DEFAULT '',
+        turn_user TEXT,
+        turn_secret TEXT
+    );
+    INSERT INTO machines_v4 SELECT id, key_fp, identity_json, org, note, host_name, state, created_by, created_at, last_seen_at, last_ip,
+        turn_user, turn_secret FROM machines;
+    CREATE TABLE snapshots_v4 (
+        machine_id INTEGER PRIMARY KEY REFERENCES machines_v4(id) ON DELETE CASCADE,
+        at INTEGER NOT NULL,
+        body_json TEXT NOT NULL
+    );
+    INSERT INTO snapshots_v4 SELECT machine_id, at, body_json FROM snapshots;
+    DROP TABLE snapshots;
+    DROP TABLE machines;
+    DROP TABLE requests;
+    ALTER TABLE requests_v4 RENAME TO requests;
+    ALTER TABLE machines_v4 RENAME TO machines;
+    ALTER TABLE snapshots_v4 RENAME TO snapshots;
+    INSERT INTO sqlite_sequence(name, seq) SELECT 'machines', 0 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='machines');
+    UPDATE sqlite_sequence SET seq=MAX(seq, (SELECT COALESCE(MAX(machine_id), 0) FROM audit)) WHERE name='machines';
+    """,
 ]
 
 
