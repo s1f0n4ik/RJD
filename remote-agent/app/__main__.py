@@ -2,6 +2,7 @@
 import asyncio
 import logging
 
+from app import entrance
 from app.api import serve
 from app.keys import MachineKey
 from app.link import Link
@@ -12,6 +13,8 @@ async def main() -> None:
     key = MachineKey(DATA / "remote-key.pem")
     key.load_or_create()
     link = Link(DATA, key)
+    # Потоки сервера: приложение машины и SSH-туннель
+    link.on_stream = entrance.serve
     server = await serve(link, key, "127.0.0.1", 8006)
     async with server:
         await link.run()

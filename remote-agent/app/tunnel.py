@@ -73,6 +73,7 @@ class Stream:
         # Прочитано, но кредит ещё не возвращён
         self._consumed = 0
         self.reason = ""
+        self._done = asyncio.Event()
 
     def feed(self, data) -> None:
         if len(data) > self._granted:
@@ -143,6 +144,7 @@ class Stream:
     def _wake(self) -> None:
         self.feed_eof()
         self._window_open.set()
+        self._done.set()
         # Писатель, ждущий места в очереди соединения, узнаёт о закрытии сразу
         self.mux._room.set()
 
@@ -161,6 +163,10 @@ class Stream:
     def is_closing(self) -> bool:
         return self._closed
 
+    async def wait_closed(self) -> None:
+        # Поток закрыт этой или другой стороной, либо соединение туннеля оборвалось
+        await self._done.wait()
+
     def get_extra_info(self, name: str, default=None):
         return default
 
@@ -168,16 +174,20 @@ class Stream:
 # Обработчик управляющего сообщения и открытия потока противоположной стороной
 CtlHandler = Callable[[dict], Awaitable[None]]
 OpenHandler = Callable[[Stream], Awaitable[None]]
+# Допуск потока при разборе кадра OPEN: пустая строка — принят, иначе причина отказа
+AdmitHandler = Callable[[Stream], str]
 AfterSend = Optional[Callable[[], None]]
 
 
 class Mux:
     # Мультиплексор поверх WebSocket: ws.send(bytes), ws.recv() → bytes, ws.close(); потоки нечётные у сервера, чётные у агента
-    def __init__(self, ws, server_side: bool, on_ctl: CtlHandler, on_open: Optional[OpenHandler] = None):
+    def __init__(self, ws, server_side: bool, on_ctl: CtlHandler, on_open: Optional[OpenHandler] = None,
+                 admit: Optional[AdmitHandler] = None):
         self.ws = ws
         self.server_side = server_side
         self.on_ctl = on_ctl
         self.on_open = on_open
+        self.admit = admit
         self.streams: dict[int, Stream] = {}
         self._next_id = 1 if server_side else 2
         # Управление: [ключ, кадр, после отправки]; сообщение с ключом заменяет ещё не отправленное с тем же ключом
@@ -395,6 +405,11 @@ class Mux:
             self.streams[stream_id] = stream
             if not self.on_open or not isinstance(meta, dict):
                 stream.close("not accepted")
+                return
+            # Допуск — здесь же, по порядку кадров: управляющие кадры, пришедшие после OPEN, на решение не влияют
+            refused = self.admit(stream) if self.admit else ""
+            if refused:
+                stream.close(refused)
                 return
             self.spawn(self._serve(stream))
         elif kind == DATA:

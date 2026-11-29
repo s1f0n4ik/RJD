@@ -246,7 +246,11 @@ def check_server(root: Path) -> None:
             assert c.get("/internal/health").status_code in (302, 401), "internal health is not reachable outside"
             assert httpx.get(f"http://127.0.0.1:{ports['internal']}/internal/health").status_code == 200
             assert c.post("/_monitor/api/logout").status_code == 401
-            assert c.get("/").status_code == 302 and c.get("/").headers["location"] == "/_monitor/"
+            page = c.get("/", headers={"accept": "text/html"})
+            assert page.status_code == 302 and page.headers["location"] == "/_monitor/", page.headers
+            # Запрос API без обеих cookie — 401 с адресом входа портала (B4R2-10), а не перенаправление
+            api_bare = c.get("/auth/policy")
+            assert api_bare.status_code == 401 and api_bare.headers["x-monitor-portal"] == "/_monitor/login", api_bare.headers
             assert c.get("/translation", headers={"cookie": "monitor_machine=1", "accept": "application/json"}).status_code == 401
             html = c.get("/translation?x=1", headers={"cookie": "monitor_machine=1", "accept": "text/html"})
             assert html.status_code == 302 and html.headers["location"] == "/_monitor/login?next=%2Ftranslation%3Fx%3D1", html.headers
@@ -297,11 +301,17 @@ def check_server(root: Path) -> None:
             big = c.post("/_monitor/api/login", content=iter([b"{" + b" " * 40000, b" " * 40000 + b"}"]), headers={"content-type": "application/json"})
             assert big.status_code == 413
             # Администраторы
-            assert c.post("/_monitor/api/admins", json={"login": "a.b", "name": "", "password": "short"}, headers=same).status_code == 400
-            created = c.post("/_monitor/api/admins", json={"login": "a.petrov", "name": "Петров", "password": "petrov-password1"}, headers=same)
+            mine_pw = {"confirm": "ops-password-12"}
+            assert c.post("/_monitor/api/admins", json={"login": "a.b", "name": "", "password": "short", **mine_pw}, headers=same).status_code == 400
+            # Новая учётная запись — только с паролем того, кто её создаёт (B4R2-02)
+            petrov_body = {"login": "a.petrov", "name": "Петров", "password": "petrov-password1"}
+            assert c.post("/_monitor/api/admins", json=petrov_body, headers=same).status_code == 422
+            wrong = c.post("/_monitor/api/admins", json={**petrov_body, "confirm": "not-my-password"}, headers=same)
+            assert wrong.status_code == 403 and wrong.json()["detail"] == "wrong", wrong.text
+            created = c.post("/_monitor/api/admins", json={**petrov_body, **mine_pw}, headers=same)
             assert created.status_code == 200, created.text
             petrov = created.json()["admin"]["id"]
-            assert c.post("/_monitor/api/admins", json={"login": "a.petrov", "name": "", "password": "petrov-password1"}).status_code == 400
+            assert c.post("/_monitor/api/admins", json={"login": "a.petrov", "name": "", "password": "petrov-password1", **mine_pw}).status_code == 400
             admins = {a["login"]: a for a in c.get("/_monitor/api/admins").json()["admins"]}
             assert set(admins) == {"admin", "ops", "a.petrov"} and admins["admin"]["last_login_at"] is None
             mine = admins["ops"]["id"]
@@ -315,8 +325,11 @@ def check_server(root: Path) -> None:
             with httpx.Client(base_url=base, verify=cafile, headers={"origin": base}) as other:
                 assert other.post("/_monitor/api/login", json={"login": "a.petrov", "password": "petrov-password1"}).status_code == 200
                 assert other.get("/_monitor/api/me").status_code == 200
-                # Новый пароль закрывает его сессии
-                assert c.patch(f"/_monitor/api/admins/{petrov}", json={"password": "petrov-password2", "name": "Петров А.", "created_at": petrov_at}).status_code == 200
+                # Новый пароль — только с паролем того, кто меняет; закрывает сессии владельца
+                no_confirm = c.patch(f"/_monitor/api/admins/{petrov}", json={"password": "petrov-password2", "created_at": petrov_at})
+                assert no_confirm.status_code == 403 and other.get("/_monitor/api/me").status_code == 200, no_confirm.text
+                assert c.patch(f"/_monitor/api/admins/{petrov}", json={"password": "petrov-password2", "name": "Петров А.", "created_at": petrov_at,
+                                                                         **mine_pw}).status_code == 200
                 assert other.get("/_monitor/api/me").status_code == 401
             assert c.delete(f"/_monitor/api/admins/{petrov}?created_at={petrov_at}").status_code == 200
             assert c.delete(f"/_monitor/api/admins/{petrov}?created_at={petrov_at}").status_code == 404
@@ -343,7 +356,7 @@ def check_server(root: Path) -> None:
         answer = raw(port, b"POST /_monitor/api/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", tls=cafile)
         assert answer.startswith(b"HTTP/1.1 400"), answer[:80]
         # Конвейер: портал, местное перенаправление, снова портал — три ответа на одном соединении
-        answer = raw(port, b"GET /_monitor/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        answer = raw(port, b"GET /_monitor/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n"
                            b"GET /_monitor/assets/app.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tls=cafile)
         assert answer.count(b"HTTP/1.1 200") == 2 and answer.count(b"HTTP/1.1 302") == 1, answer[:300]
         # Местный ответ на HEAD без тела, следующий запрос того же соединения обслужен
@@ -409,9 +422,12 @@ def check_domain(root: Path) -> None:
             csrf = c.post("/_monitor/api/admins", json={"login": "evil", "name": "", "password": "evil-password-1"},
                           headers={"host": f"monitor.test:{port}", "cookie": f"monitor_session={token}", "origin": f"https://m1.monitor.test:{port}"})
             assert csrf.status_code == 403, csrf.text
-            # Со входом, но без машины с таким адресом — 404
+            # Со входом, но без машины с таким адресом: запрос API — 409 с адресом списка машин, переход — на список
             missing = c.get("/kzt", headers={"host": f"m1.monitor.test:{port}", "cookie": f"monitor_session={token}"})
-            assert missing.status_code == 404, (missing.status_code, missing.text)
+            assert missing.status_code == 409 and missing.headers["x-monitor-portal"] == f"https://monitor.test:{port}/_monitor/machines", \
+                (missing.status_code, missing.headers)
+            missing = c.get("/kzt", headers={"host": f"m1.monitor.test:{port}", "cookie": f"monitor_session={token}", "accept": "text/html"})
+            assert missing.status_code == 302 and missing.headers["location"] == f"https://monitor.test:{port}/_monitor/machines", missing.headers
     finally:
         stop(proc)
 

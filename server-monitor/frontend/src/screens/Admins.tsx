@@ -36,19 +36,26 @@ function AdminModal({ kind, row, onClose, onDone }: { kind: 'new' | 'name' | 'pa
     const [name, setName] = useState(row?.name ?? '');
     const [password, setPassword] = useState('');
     const [again, setAgain] = useState('');
+    // Пароль того, кто действует: новая учётная запись и новый пароль — тоже вход на сервер
+    const [confirm, setConfirm] = useState('');
+    const [confirmError, setConfirmError] = useState('');
     const [busy, setBusy] = useState(false);
     const needPassword = kind !== 'name';
     const problem = kind === 'new' && !LOGIN_RE.test(login.trim()) ? 'login'
-        : needPassword && password.length < PASSWORD_MIN ? 'short' : needPassword && password !== again ? 'again' : '';
+        : needPassword && password.length < PASSWORD_MIN ? 'short' : needPassword && password !== again ? 'again'
+            : needPassword && !confirm ? 'confirm' : '';
     const submit = async () => {
         setBusy(true);
+        setConfirmError('');
         try {
             // Номер записи может перейти к другой после удаления: сервер сверяет и время её создания
-            if (kind === 'new') await api('/admins', { method: 'POST', json: { login: login.trim(), name: name.trim(), password } });
-            else await api(`/admins/${row!.id}`, { method: 'PATCH', json: { created_at: row!.created_at, ...(kind === 'name' ? { name: name.trim() } : { password }) } });
+            if (kind === 'new') await api('/admins', { method: 'POST', json: { login: login.trim(), name: name.trim(), password, confirm } });
+            else await api(`/admins/${row!.id}`, { method: 'PATCH', json: { created_at: row!.created_at, ...(kind === 'name' ? { name: name.trim() } : { password, confirm }) } });
             onDone();
         } catch (err) {
-            toast(kind === 'new' ? 'Администратор не добавлен' : 'Не сохранено', errorText(err), 'err');
+            if (err instanceof ApiError && err.status === 403 && err.detail === 'wrong') setConfirmError('Неверный пароль');
+            else if (err instanceof ApiError && err.status === 429) setConfirmError(`Слишком много попыток. Повторите через ${Number(err.body.retry_after) || 60} с`);
+            else toast(kind === 'new' ? 'Администратор не добавлен' : 'Не сохранено', errorText(err), 'err');
             if (alive.current) setBusy(false);
         }
     };
@@ -69,6 +76,8 @@ function AdminModal({ kind, row, onClose, onDone }: { kind: 'new' | 'name' | 'pa
                     <div className="sm-f"><label htmlFor="adm-again">Повтор пароля <i>*</i></label><input id="adm-again" className="inp" type="password" value={again} autoComplete="new-password" onChange={e => setAgain(e.target.value)} />
                         {problem === 'again' && again ? <span className="hint sm-warn">Пароли не совпадают</span> : null}</div>
                     {kind === 'password' ? <p className="hint">Все сессии этого администратора закроются.</p> : null}
+                    <div className="sm-f"><label htmlFor="adm-confirm">Ваш пароль <i>*</i></label><input id="adm-confirm" className="inp" type="password" value={confirm} autoComplete="current-password" onChange={e => { setConfirm(e.target.value); setConfirmError(''); }} />
+                        {confirmError ? <span className="hint sm-err">{confirmError}</span> : <span className="hint">Подтверждение того, кто вносит изменение</span>}</div>
                 </> : null}
             </form>
         </Modal>

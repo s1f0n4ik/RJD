@@ -305,3 +305,9 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 .sm-with-drawer>.sm-scroll{container-type:inline-size}
 @container (max-width: 1000px){.sm-cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container (max-width: 640px){.sm-cols{grid-template-columns:minmax(0,1fr)}}
+/* Окно «SSH через сервер»: место для команды */
+.modal.sm-ssh-modal{--modal-w:620px}
+.sm-ssh-modal .seg{align-self:flex-start}
+.sm-ssh-modal code{font-family:var(--mono);font-size:12px}
+.sm-ssh-modal .sm-f textarea.inp{height:128px;resize:vertical;word-break:break-all}
+.sm-ssh-modal .modal-text a{color:var(--acc);text-decoration:underline;text-underline-offset:2px}

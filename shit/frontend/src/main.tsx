@@ -10,7 +10,8 @@ import { OnScreenKeyboard } from './app/OnScreenKeyboard';
 import { LoginScreen } from './screens/login/LoginScreen';
 import { notify, ToastProvider } from './app/Toast';
 import {
-    FULL_AUTH, SESSION_LOST, clearStoredSession, loadAuthPolicy, readStoredToken, watchAuthResponses, type AuthPolicy,
+    FULL_AUTH, SESSION_LOST, clearStoredSession, currentSession, loadAuthPolicy, restoreRemoteSession, storeSession, watchAuthResponses,
+    type AuthPolicy,
 } from './utils/auth';
 
 // Правка без прав администратора: один тост на любом экране
@@ -24,6 +25,8 @@ const KztScreen = lazy(() => import('./screens/kzt/KztScreen'));
 // Сколько «/» ждёт ответа шлюза при загрузке изделия, прежде чем уйти в эфир
 const ROOT_WAIT_MS = 20_000;
 const ROOT_RETRY_MS = 2_000;
+// Вход не определён: повтор запроса политики с нарастающей паузой
+const POLICY_RETRY_MS = [2_000, 4_000, 8_000, 15_000];
 
 // «/» на изделии: при активной конфигурации КЖТ — экран КЖТ, иначе эфир
 function RootRedirect() {
@@ -66,22 +69,44 @@ const bootVeil = (
  */
 function Entry() {
     const { pathname, search, hash } = window.location;
-    const [token, setToken] = useState<string | null>(readStoredToken());
+    // Сессия известна только после политики: на удалённом входе она в cookie машины, а не в localStorage
+    const [token, setToken] = useState<string | null>(null);
     const [policy, setPolicy] = useState<AuthPolicy | null>(null);
+    // Политика не получена: на экране — что машина не отвечает и когда следующая попытка
+    const [policyFailed, setPolicyFailed] = useState(0);
     // Номер сессии: при её потере оболочка монтируется заново и показывает вход
     const [session, setSession] = useState(0);
 
     useEffect(() => {
         let alive = true;
-        loadAuthPolicy().then(value => { if (alive) setPolicy(value); });
-        const lost = () => {
-            clearStoredSession();
+        let timer = 0;
+        let failures = 0;
+        const attempt = async () => {
+            const value = await loadAuthPolicy();
+            if (!alive) return;
+            // Удалённый вход: есть ли сессия, отвечает сама машина по своей cookie
+            const restored = value?.entrance === 'remote' ? await restoreRemoteSession() : true;
+            if (!alive) return;
+            if (value && restored !== null) {
+                setToken(currentSession()?.token ?? null);
+                setPolicy(value);
+                return;
+            }
+            failures += 1;
+            setPolicyFailed(failures);
+            timer = window.setTimeout(attempt, POLICY_RETRY_MS[Math.min(failures, POLICY_RETRY_MS.length) - 1]);
+        };
+        void attempt();
+        const lost = (event: Event) => {
+            // Сессия, потерю которой заметил запрос; сменившаяся с тех пор (вход в другой вкладке) остаётся
+            if (!clearStoredSession((event as CustomEvent<string>).detail)) return;
             setToken(null);
             setSession(n => n + 1);
         };
         window.addEventListener(SESSION_LOST, lost);
         return () => {
             alive = false;
+            window.clearTimeout(timer);
             window.removeEventListener(SESSION_LOST, lost);
         };
     }, []);
@@ -104,17 +129,23 @@ function Entry() {
         return null;
     }
 
-    if (!policy) return bootVeil;
+    if (!policy) {
+        return policyFailed ? (
+            <div className="boot">
+                <div className="boot-mark">Видеоаналитика</div>
+                <div className="boot-bar" />
+                <div className="boot-note">Машина не отвечает. Повтор запроса…</div>
+            </div>
+        ) : bootVeil;
+    }
 
     if (loginFirst) {
         return (
             <>
                 <LoginScreen
                     onLogin={(t, role, username) => {
-                        localStorage.setItem('token', t);
-                        localStorage.setItem('role', role);
-                        localStorage.setItem('username', username);
-                        setToken(t);
+                        storeSession(t, role, username);
+                        setToken(currentSession()?.token ?? null);
                     }}
                 />
                 <OnScreenKeyboard />

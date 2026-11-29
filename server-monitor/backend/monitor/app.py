@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
-from monitor import audit, auth, maps
+from monitor import audit, auth, ca, maps, ssh
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
@@ -40,6 +40,9 @@ class AdminBody(BaseModel):
     login: str = Field(max_length=64)
     name: str = Field(default="", max_length=auth.NAME_MAX)
     password: str = Field(max_length=auth.PASSWORD_MAX)
+    # Пароль того, кто действует: новая учётная запись или новый пароль — тоже вход на сервер, и без домена страница
+    # машины на общем адресе не должна получать его по одной cookie сессии
+    confirm: str = Field(max_length=auth.PASSWORD_MAX)
 
 
 class AdminPatch(BaseModel):
@@ -48,6 +51,8 @@ class AdminPatch(BaseModel):
     name: Optional[str] = Field(default=None, max_length=auth.NAME_MAX)
     password: Optional[str] = Field(default=None, max_length=auth.PASSWORD_MAX)
     disabled: Optional[StrictBool] = None
+    # Обязателен при смене пароля
+    confirm: Optional[str] = Field(default=None, max_length=auth.PASSWORD_MAX)
 
 
 class MachinePatch(BaseModel):
@@ -68,6 +73,11 @@ class AcceptBody(BaseModel):
 
 class RequestBody(BaseModel):
     key_fp: str = Field(max_length=80)
+
+
+class SshPassBody(BaseModel):
+    # Пароль администратора ещё раз: секрет на 12 часов не выдаётся по одной cookie сессии
+    password: str = Field(max_length=auth.PASSWORD_MAX)
 
 
 class BindBody(BaseModel):
@@ -125,7 +135,8 @@ async def event_stream(listener, disconnected: Callable[[], Awaitable[bool]], se
             yield f"event: changed\ndata: {json.dumps({'kind': item})}\n\n"
 
 
-def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) -> FastAPI:
+def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, own_ca: Optional[Callable[[], bool]] = None) -> FastAPI:
+    # own_ca — слушатель портала сейчас отдаёт сертификат собственного УЦ (без него — по выбранному на диске файлу)
     # Без входа сервер не отдаёт ничего, кроме формы входа: /docs и схема API выключены
     app = FastAPI(title="RJD fleet server", docs_url=None, openapi_url=None, redoc_url=None)
     app.state.settings = settings
@@ -168,17 +179,45 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
     def admins(admin: dict = Depends(current_admin)) -> dict:
         return {"admins": auth.list_admins(db)}
 
+    def confirmed(admin: dict, password: Optional[str], request: Request) -> Optional[JSONResponse]:
+        # Повторный ввод пароля действующего администратора; None — подтверждено, иначе готовый отказ.
+        # Не 401: неверный пароль не завершает сессию портала
+        try:
+            auth.confirm_password(db, admin, password or "", client_ip(request))
+        except auth.AuthError as error:
+            if error.kind == "locked":
+                return JSONResponse({"detail": "locked", "retry_after": error.retry_after}, status_code=429,
+                                    headers={"Retry-After": str(error.retry_after)})
+            return JSONResponse({"detail": "wrong"}, status_code=403)
+        return None
+
     @router.post("/admins")
-    def add_admin(body: AdminBody, admin: dict = Depends(current_admin)) -> dict:
+    def add_admin(body: AdminBody, request: Request, admin: dict = Depends(current_admin)):
+        try:
+            auth.validate_login(body.login)
+            auth.validate_password(body.password)
+        except auth.AdminError as error:
+            raise HTTPException(400, str(error))
+        refused = confirmed(admin, body.confirm, request)
+        if refused:
+            return refused
         try:
             return {"admin": auth.add_admin(db, body.login, body.name, body.password, by=admin)}
         except auth.AdminError as error:
             raise HTTPException(400, str(error))
 
     @router.patch("/admins/{admin_id}")
-    def patch_admin(admin_id: int, body: AdminPatch, admin: dict = Depends(current_admin)) -> dict:
+    def patch_admin(admin_id: int, body: AdminPatch, request: Request, admin: dict = Depends(current_admin)):
         if admin_id == admin["id"] and body.disabled:
             raise HTTPException(400, "Cannot disable yourself")
+        if body.password is not None:
+            try:
+                auth.validate_password(body.password)
+            except auth.AdminError as error:
+                raise HTTPException(400, str(error))
+            refused = confirmed(admin, body.confirm, request)
+            if refused:
+                return refused
         try:
             return {"admin": auth.update_admin(db, admin_id, body.name, body.password, body.disabled, by=admin, created_at=body.created_at)}
         except auth.AdminError as error:
@@ -243,6 +282,35 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
             return {"url": f"https://{found['host_name']}.{settings.domain}{':' + port if port else ''}/"}
         response.set_cookie(MACHINE_COOKIE, str(machine_id), path="/", secure=True, httponly=True, samesite="strict")
         return {"url": "/"}
+
+    @router.post("/machines/{machine_id}/ssh-pass")
+    def ssh_pass(machine_id: int, body: SshPassBody, request: Request, admin: dict = Depends(current_admin)):
+        # Пропуск SSH через сервер на 12 часов для этой машины после повторного ввода пароля (bcrypt — в пуле потоков).
+        # Адрес сервера — тот, по которому открыт портал; own_ca — сертификат портала выдан собственным УЦ, и wstunnel
+        # администратора проверяет его по ca.pem, а не по публичным УЦ
+        try:
+            issued = fleet_call(ssh.create_pass, db, admin, machine_id, body.password, client_ip(request), request.cookies.get(SESSION_COOKIE, ""))
+        except auth.AuthError as error:
+            if error.kind == "locked":
+                return JSONResponse({"detail": "locked", "retry_after": error.retry_after}, status_code=429,
+                                    headers={"Retry-After": str(error.retry_after)})
+            # Не 401: неверный пароль не завершает сессию портала
+            return JSONResponse({"detail": "wrong"}, status_code=403)
+        return {**issued, "server": request.headers.get("host", ""), "path": f"_monitor/ssh/{issued['host_name']}",
+                "own_ca": portal_own_ca()}
+
+    def portal_own_ca() -> bool:
+        # Сертификат, который сейчас отдаёт слушатель портала (после перечитывания), а не выбранный на диске файл
+        if own_ca is not None:
+            return own_ca()
+        cert, _ = ca.pair(settings.data_dir, "portal")
+        return cert.name == ca.SERVER_PEM
+
+    @router.get("/ca.pem")
+    def ca_pem(admin: dict = Depends(current_admin)):
+        # Корневой сертификат собственного УЦ: для браузера администратора и wstunnel команды SSH
+        return FileResponse(settings.data_dir / ca.CA_PEM, media_type="application/x-pem-file", filename="rjd-monitor-ca.pem",
+                            headers={"Cache-Control": "no-store"})
 
     @router.get("/requests")
     async def requests_list(admin: dict = Depends(current_admin)) -> dict:

@@ -8,7 +8,7 @@ import logging
 import time
 from typing import Optional
 
-from app import report, tunnel
+from app import entrance, report, tunnel
 from app.settings import signature, split_server
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,11 @@ class Session:
         # Фаза: hello → auth (подпись отправлена) → open (welcome принят) → ended (сервер завершил сеанс)
         self.phase = "hello"
         self.state = "connecting"
+        # Состояние карточки в порядке кадров туннеля (welcome, затем state): открытие потока сверяется с ним, а не с
+        # self.state, который очередь сообщений обновляет позже
+        self._wire_state = ""
+        # Решение по welcome принято (сеанс открыт или завершён): ждут потоки, допущенные до него
+        self._settled = asyncio.Event()
         self.rtt_ms: Optional[int] = None
         self.mux: Optional[tunnel.Mux] = None
 
@@ -112,10 +117,13 @@ class Session:
                 raise tunnel.ProtocolError("answer before the agent signed in")
             if kind not in ("welcome", "reject"):
                 raise tunnel.ProtocolError("welcome expected")
+            self._wire_state = message.get("state") if kind == "welcome" else ""
             self._welcome.set_result(message)
             return
         if self._inbox.qsize() >= INBOX_MAX:
             raise tunnel.ProtocolError("server sends control messages faster than the agent handles them")
+        if kind == "state":
+            self._wire_state = message.get("state")
         self._inbox.put_nowait(message)
 
     async def _dispatch(self) -> None:
@@ -164,9 +172,22 @@ class Session:
         else:
             logger.info(f"Unknown server message {kind!r} skipped")
 
+    def admit(self, stream: tunnel.Stream) -> str:
+        # Решение при разборе кадра OPEN, по порядку кадров: карточка «on» по welcome или state, пришедшим раньше этого OPEN.
+        # Заявка в ожидании (wait) локальных служб не получает
+        if self.phase == "ended" or self._wire_state != "on" or not self.link.on_stream:
+            return "not available"
+        return ""
+
     async def on_open(self, stream: tunnel.Stream) -> None:
+        # Поток, допущенный по welcome(on), может прийти, пока welcome ещё проверяется: обработка ждёт решения по welcome.
         # Потоки — только в принятом сеансе
-        if self.phase != "open" or not self.link.on_stream:
+        if self.phase in ("hello", "auth"):
+            try:
+                await asyncio.wait_for(self._settled.wait(), HANDSHAKE_S)
+            except asyncio.TimeoutError:
+                pass
+        if self.phase != "open":
             stream.close("not available")
             return
         await self.link.on_stream(self, stream)
@@ -182,7 +203,7 @@ class Session:
     async def run(self) -> Optional[str]:
         # None — закрыто сменой настроек; closed — связь была и оборвалась; handshake, version, cert — сбой до welcome;
         # disabled, rejected, auth — отказ сервера
-        self.mux = tunnel.Mux(self.socket, server_side=False, on_ctl=self.on_ctl, on_open=self.on_open)
+        self.mux = tunnel.Mux(self.socket, server_side=False, on_ctl=self.on_ctl, on_open=self.on_open, admit=self.admit)
         reader = asyncio.create_task(self.mux.run())
         tasks: list[asyncio.Task] = []
         try:
@@ -228,6 +249,7 @@ class Session:
                 return "handshake"
             self.state = welcome["state"]
             self.phase = "open"
+            self._settled.set()
             self.link.established(self.target, self.state, clean_card(welcome.get("card")))
             tasks = [asyncio.create_task(self._dispatch()), asyncio.create_task(self._heartbeat()),
                      asyncio.create_task(self._report()), asyncio.create_task(self._watch_settings()),
@@ -242,6 +264,8 @@ class Session:
                     logger.error(f"Session task failed: {task.exception()!r}")
             return "closed"
         finally:
+            self.phase = "ended"
+            self._settled.set()
             for task in tasks:
                 task.cancel()
             # Последнее сообщение (например, отказ по версии) уходит до остановки чтения: иначе туннель закроется раньше
@@ -285,6 +309,8 @@ class Session:
             full = self.state == "on"
             found, failed, ages = await self.collect(full)
             identity, snapshot = report.build(found, report.install_allowed(self.link.data), failed, ages)
+            # SSH через сервер возможен, только пока SSH-туннель машины включён
+            snapshot["ssh"] = entrance.ssh_enabled(self.link.data)
             if stable(identity) != sent_identity and self._send({"t": "identity", **identity}, "identity"):
                 sent_identity = stable(identity)
                 self.link.update_session(sent=identity)

@@ -25,6 +25,41 @@ export interface Snapshot {
     update: { phase: string | null; target: string | null; last_error: { phase: string; board: string; text: string } | null };
     detections: { day: number | null; last: { at: number | null; class: string; camera: string; lat?: number; lon?: number }[] };
     install_allowed: boolean;
+    // SSH-туннель машины: включён, выключен; null или нет поля — неизвестно (агент прежней версии)
+    ssh?: boolean | null;
+}
+
+// Пропуск SSH через сервер, как его выдаёт портал
+export interface SshPass { pass: string; expires_at: number; server: string; path: string; host_name: string; own_ca: boolean }
+export const SSH_KEY_PLACEHOLDER = '<ключ туннеля машины>';
+export const SSH_USER_PLACEHOLDER = '<пользователь>';
+
+// Устойчивый короткий хеш (FNV-1a, 32 бита): различает адреса, которые после замены разделителей совпали бы
+const fnv = (text: string) => {
+    let hash = 0x811c9dc5;
+    for (const ch of text) hash = Math.imul(hash ^ (ch.codePointAt(0) ?? 0), 0x01000193) >>> 0;
+    return hash.toString(16).padStart(8, '0');
+};
+
+// Имя портала по его адресу (хост и порт): читаемая часть и хеш точного адреса
+export const portalId = (server: string) => {
+    const canonical = server.trim().toLowerCase();
+    return `${canonical.replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '')}-${fnv(canonical)}`;
+};
+
+// Имя, под которым SSH запоминает ключ хоста: своё для каждой машины каждого портала (подключение идёт на localhost)
+export const sshAlias = (server: string, machineId: number) => `rjd-m${machineId}-${portalId(server)}`;
+// Файл корневого сертификата портала у администратора: свой для каждого портала
+export const sshCaName = (server: string) => `rjd-monitor-${portalId(server)}.pem`;
+
+// Команда SSH через сервер. wstunnel проверяет сертификат и имя портала (--tls-verify-certificate); при собственном УЦ
+// сервера на Linux и macOS — по ca.pem из SSL_CERT_FILE, в Windows — по УЦ в доверенных корневых (как для браузера).
+// Пропуск — значение заголовка без пробела: команда не зависит от кавычек оболочки
+export function sshCommand(p: SshPass, machineId: number, windows: boolean): string {
+    const env = p.own_ca && !windows ? `env SSL_CERT_FILE=$HOME/.${sshCaName(p.server)} ` : '';
+    const proxy = `${env}wstunnel client --tls-verify-certificate -P ${p.path}/${SSH_KEY_PLACEHOLDER} -H X-Monitor-Pass:${p.pass}`
+        + ` -L stdio://%h:%p wss://${p.server}`;
+    return `ssh -o HostKeyAlias=${sshAlias(p.server, machineId)} -o ProxyCommand="${proxy}" ${SSH_USER_PLACEHOLDER}@localhost`;
 }
 export interface Problem { t: string; tone: 'err' | 'warn' }
 export interface ApiMachine {

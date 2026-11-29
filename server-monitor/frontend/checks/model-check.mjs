@@ -51,6 +51,26 @@ check(m.cams.on === 1 && m.cams.all === 3 && m.cams.lost.join() === 'c', 'unknow
 check(m.disk === 89.6 && m.disk < 90, 'disk keeps precision');
 // Время журнала: настенное время машины как UTC, всегда с датой
 check(model.wallWhen(Date.UTC(2026, 10, 29, 23, 55)) === '29.11 23:55', 'wall time');
+// Команда SSH (B4R1-01, B4R1-06): проверка сертификата портала, свой УЦ на Linux — через SSL_CERT_FILE, в Windows — нет;
+// имя ключа хоста своё для каждой машины и портала
+const pass = { pass: 'P_ass-1', expires_at: 1, server: '192.168.1.177:18443', path: '_monitor/ssh/m1', host_name: 'm1', own_ca: true };
+const unix = model.sshCommand(pass, 1, false);
+const win = model.sshCommand(pass, 1, true);
+check(unix.includes('--tls-verify-certificate') && win.includes('--tls-verify-certificate'), 'command verifies the portal certificate');
+check(unix.includes('env SSL_CERT_FILE=$HOME/.rjd-monitor-') && !win.includes('SSL_CERT_FILE'), 'own CA for wstunnel');
+check(!model.sshCommand({ ...pass, own_ca: false }, 1, false).includes('SSL_CERT_FILE'), 'public certificate needs no CA file');
+check(unix.includes('-H X-Monitor-Pass:P_ass-1 ') && !unix.includes("'"), 'pass header without shell quotes');
+check(unix.includes('wss://192.168.1.177:18443"') && unix.includes('-P _monitor/ssh/m1/'), 'server address and path');
+const alias = command => command.match(/HostKeyAlias=(\S+)/)?.[1];
+check(/^rjd-m1-192\.168\.1\.177-18443-[0-9a-f]{8}$/.test(alias(unix)) && alias(model.sshCommand(pass, 2, false)) !== alias(unix)
+    && alias(model.sshCommand({ ...pass, server: 'other:18443' }, 1, false)) !== alias(unix), 'host key alias per machine and portal');
+// B4R2-05: адреса, совпадающие после замены разделителей, дают разные имена
+check(model.sshAlias('[fd00::1:2]:8443', 3) !== model.sshAlias('[fd00:1::2]:8443', 3), 'alias keeps distinct IPv6 portals apart');
+check(model.sshAlias('[FD00::1]:443', 3) === model.sshAlias('[fd00::1]:443', 3) && model.sshAlias('[fd00::1]:443', 3).startsWith('rjd-m3-fd00-1-443-'),
+    'alias of an IPv6 portal');
+// B4R2-14: свой файл УЦ для каждого портала, одно имя в команде и подсказке
+const caName = model.sshCaName(pass.server);
+check(unix.includes(`SSL_CERT_FILE=$HOME/.${caName} `) && caName !== model.sshCaName('other:18443'), 'CA file per portal');
 console.log('model-check: OK');
 } finally {
     fs.rmSync(out, { recursive: true, force: true });

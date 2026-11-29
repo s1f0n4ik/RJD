@@ -3,11 +3,11 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Icon } from '@rjd/app/Icons';
 import { Modal } from '@rjd/app/Modal';
 import { useToast } from '@rjd/app/Toast';
-import { api, ApiError } from '../api';
+import { API, api, ApiError } from '../api';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
-import { crd, date, dotTone, dur, profileText, when, type AuditItem, type Machine } from '../model';
+import { crd, date, dotTone, dur, profileText, sshCaName, sshCommand, when, type AuditItem, type Machine, type SshPass } from '../model';
 import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
 
 // Мини-карта тянет MapLibre: отдельный кусок сборки, грузится с первой карточкой с координатами
@@ -143,6 +143,90 @@ function DeleteModal({ m, onClose }: { m: Machine; onClose: () => void }) {
     );
 }
 
+// SSH через сервер: пропуск на 12 часов для этой машины после повторного ввода пароля; ключ SSH-туннеля машины —
+// в её разделе «Удалённый доступ». Окно и выданный пропуск принадлежат одной машине (key={m.id} у окна)
+function SshModal({ m, onClose }: { m: Machine; onClose: () => void }) {
+    const toast = useToast();
+    const alive = useAlive();
+    const [issued, setIssued] = useState<SshPass | null>(null);
+    const [password, setPassword] = useState('');
+    const [error, setError] = useState('');
+    const [windows, setWindows] = useState(() => /Windows/i.test(navigator.userAgent));
+    const [busy, setBusy] = useState(false);
+    const off = m.api.snapshot?.ssh === false;
+    const issue = async () => {
+        setBusy(true);
+        setError('');
+        try {
+            const body = await api<SshPass>(`/machines/${m.id}/ssh-pass`, { method: 'POST', json: { password } });
+            if (alive.current) {
+                setIssued(body);
+                setPassword('');
+            }
+        } catch (err) {
+            if (!alive.current) return;
+            if (err instanceof ApiError && err.status === 403 && err.detail === 'wrong') setError('Неверный пароль');
+            else if (err instanceof ApiError && err.status === 429) setError(`Слишком много попыток. Повторите через ${Number(err.body.retry_after) || 60} с`);
+            else toast('Пропуск не выдан', err instanceof ApiError ? err.detail : 'Сервер не ответил', 'err');
+        } finally {
+            if (alive.current) setBusy(false);
+        }
+    };
+    const command = issued ? sshCommand(issued, m.id, windows) : '';
+    const copy = () => {
+        void navigator.clipboard?.writeText(command).then(() => toast('Команда скопирована', '', 'ok'), () => toast('Не скопировано', 'Выделите команду и скопируйте вручную', 'err'));
+    };
+    return (
+        <Modal title="SSH через сервер" onClose={onClose} className="sm-ssh-modal"
+            footer={<><button className="btn btn--ghost spacer" onClick={onClose}>Закрыть</button>
+                {issued ? <button className="btn btn--acc" onClick={copy}>Копировать команду</button>
+                    : <button className="btn btn--acc" disabled={busy || off || !password} onClick={() => void issue()}>Выдать пропуск</button>}</>}>
+            <div className="modal-b sm-form">
+                {off ? (
+                    <div className="banner is-err"><Icon name="warn" size={15} />SSH-туннель на машине выключен. Его включают на машине, в разделе «Удалённый доступ».</div>
+                ) : m.api.snapshot?.ssh == null ? (
+                    <div className="banner"><Icon name="warn" size={15} />Машина не сообщает, включён ли SSH-туннель. Если он выключен, подключение не пройдёт.</div>
+                ) : null}
+                <p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                    Пропуск действует 12 часов, только для «{m.name}» и только пока ваша учётная запись и карточка не отключены и у машины тот же ключ.
+                    Нужен <b>wstunnel</b> на вашем компьютере и ключ SSH-туннеля машины — он показан на машине, в разделе «Удалённый доступ».
+                    Каждое подключение записывается в журнал.
+                </p>
+                {issued ? (
+                    <>
+                        <div className="seg" role="group" aria-label="Компьютер">
+                            <button className={windows ? '' : 'is-on'} aria-pressed={!windows} onClick={() => setWindows(false)}>Linux, macOS</button>
+                            <button className={windows ? 'is-on' : ''} aria-pressed={windows} onClick={() => setWindows(true)}>Windows</button>
+                        </div>
+                        <div className="sm-f">
+                            <label htmlFor="ssh-command">Команда (до {when(issued.expires_at)})</label>
+                            <textarea id="ssh-command" className="inp mono" readOnly rows={5} value={command} onFocus={e => e.currentTarget.select()} />
+                            <span className="hint">Подставьте ключ туннеля машины и пользователя машины. Пропуск показан один раз.</span>
+                        </div>
+                        {issued.own_ca ? (
+                            <p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                                Сертификат портала выдан собственным УЦ сервера, wstunnel проверяет его по корневому сертификату.{' '}
+                                <a href={`${API}/ca.pem`} download={sshCaName(issued.server)}>Скачать ca.pem</a>{' '}
+                                {windows
+                                    ? 'и установите его в «Доверенные корневые центры сертификации» текущего пользователя, как для браузера.'
+                                    : <>и сохраните как <code>~/.{sshCaName(issued.server)}</code>.</>}
+                            </p>
+                        ) : null}
+                    </>
+                ) : (
+                    <div className="sm-f">
+                        <label htmlFor="ssh-password">Ваш пароль на сервере</label>
+                        <input id="ssh-password" className="inp" type="password" autoComplete="current-password" autoFocus value={password}
+                            onChange={e => { setPassword(e.target.value); setError(''); }}
+                            onKeyDown={e => { if (e.key === 'Enter' && password && !busy && !off) void issue(); }} />
+                        {error ? <span className="hint sm-err">{error}</span> : <span className="hint">Пропуск — переносимый секрет, поэтому пароль вводится ещё раз.</span>}
+                    </div>
+                )}
+            </div>
+        </Modal>
+    );
+}
+
 // Журнал машины: результат привязан к машине; при частых событиях идёт одно чтение и одно повторное
 type Log = { id: number; items: AuditItem[] | null; error: boolean };
 
@@ -255,7 +339,9 @@ export function Card() {
     const m = machines.find(x => x.id === id);
     const loaded_log = useSerialLoad(String(id), () => api<{ items: AuditItem[] }>(`/audit?machine=${id}&limit=50`).then(body => body.items), updatedAt);
     const log: Log = { id, items: loaded_log.data, error: loaded_log.error };
-    const mode = search.get('edit') ? 'edit' : search.get('delete') ? 'delete' : '';
+    const mode = search.get('edit') ? 'edit' : search.get('delete') ? 'delete' : search.get('ssh') ? 'ssh' : '';
+    // Сюда приводит переход на машину, которая не ответила (входной прокси сервера)
+    const failedOpen = search.get('open') === 'failed';
     const close = () => setSearch({}, { replace: true });
     const { setCrumb } = usePortal();
     // Хлебные крошки: «Машины › название карточки»
@@ -283,6 +369,7 @@ export function Card() {
                 <div className="nm"><b>{m.name}</b><small className="seps">{m.series ? <span>{m.series}</span> : null}{m.serial ? <span>№ {m.serial}</span> : null}{m.org ? <span>{m.org}</span> : null}</small></div>
                 <div className="acts">
                     <button className="btn btn--acc" disabled={m.state !== 'on'} onClick={() => void open(m)}>Открыть машину</button>
+                    <button className="btn" disabled={m.state === 'disabled'} onClick={() => setSearch({ ssh: '1' }, { replace: true })}>SSH</button>
                     <button className="btn" onClick={() => setSearch({ edit: '1' }, { replace: true })}>Изменить</button>
                     {m.state === 'disabled'
                         ? <button className="btn btn--ok" onClick={() => void toggleMachine(m, reload, toast)}>Включить</button>
@@ -304,7 +391,13 @@ export function Card() {
                         </div>
                     ) : m.state === 'off' ? (
                         <div className="banner is-info" style={{ marginBottom: 14 }}><Icon name="clock" size={15} />
+                            {failedOpen ? 'Машина не открылась. ' : ''}
                             Нет связи{m.api.last_seen_at ? ` ${dur(m.link)}` : ''}.{snapshotAt ? ` Ниже последний снимок состояния от ${when(snapshotAt)}.` : ' Снимков состояния ещё не было.'}
+                        </div>
+                    ) : failedOpen ? (
+                        <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />
+                            Машина не открылась: она на связи, но её приложение не ответило.
+                            <button className="btn btn--sm" onClick={() => void open(m)}>Открыть ещё раз</button>
                         </div>
                     ) : null}
                     <ProbTags m={m} style={{ padding: '0 0 14px' }} />
@@ -313,6 +406,7 @@ export function Card() {
                 {mode === 'edit' ? <EditDrawer key={m.id} m={m} onClose={close} /> : null}
             </div>
             {mode === 'delete' ? <DeleteModal key={m.id} m={m} onClose={close} /> : null}
+            {mode === 'ssh' ? <SshModal key={m.id} m={m} onClose={close} /> : null}
         </section>
     );
 }

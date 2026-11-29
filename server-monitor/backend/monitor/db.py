@@ -162,7 +162,27 @@ MIGRATIONS: list[str] = [
                   AND machines.key_fp IS NOT NULL AND json_extract(audit.details_json, '$.key') = machines.key_fp
                   ORDER BY id DESC LIMIT 1);
     """,
-
+    # B4: пропуски SSH через сервер (sha256 пропуска, администратор и версия его входа, машина и её ключ, срок);
+    # открытие машины — одна запись журнала на сессию администратора и машину, и после перезапуска сервера
+    """
+    CREATE TABLE ssh_passes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash TEXT NOT NULL UNIQUE,
+        admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        auth_version INTEGER NOT NULL,
+        machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+        key_fp TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX ssh_passes_expires ON ssh_passes(expires_at);
+    CREATE TABLE machine_opens (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, machine_id)
+    );
+    """,
 ]
 
 

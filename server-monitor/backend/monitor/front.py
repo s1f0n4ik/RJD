@@ -35,21 +35,40 @@ LINGER_MAX = 16 << 20
 EARLY_GRACE_S = 2
 # Запросы к API портала — короткий JSON, принимается целиком до передачи порталу
 PORTAL_BODY_MAX = 64 * 1024
-# Как часто открытый WebSocket сверяет сессию администратора
+# Как часто открытый WebSocket сверяет сессию администратора; проверка в срок пропуска SSH — на столько позже его конца
 SESSION_CHECK_S = 30
+EXPIRY_SLACK_S = 0.05
 STOP_S = 5
 MACHINE_HOST = b"127.0.0.1:8090"
+SSH_HOST = b"127.0.0.1:1668"
+# SSH через сервер: /_monitor/ssh/<имя адреса>/<ключ туннеля машины>/… с пропуском в заголовке X-Monitor-Pass
+SSH_PREFIX = PORTAL_PREFIX + "/ssh/"
+PASS_HEADER = b"x-monitor-pass"
 # Адрес клиента для портала: заголовок ставит только прокси, присланный клиентом отбрасывается
 CLIENT_IP_HEADER = b"x-monitor-client-ip"
 DROP_TO_PORTAL = (b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host", b"x-real-ip", b"forwarded", CLIENT_IP_HEADER)
+# Отказ прокси на запрос к машине: адрес портала, куда приложению машины уйти — вход (401, сессия сервера кончилась) или
+# список машин (409, машина не выбрана или недоступна). Ставит только прокси, от машины не проходит
+PORTAL_HEADER = b"x-monitor-portal"
+# Номер карточки машины: прокси ставит его в каждый ответ машины; приложение присылает номер машины, для которой открыто,
+# и запрос к другой выбранной машине (без домена выбор общий для вкладок браузера) получает 409
+MACHINE_HEADER = b"x-monitor-machine"
+# К машине не уходят: заголовки адреса клиента, пропуск SSH, номер карточки и Authorization — без домена все машины
+# открыты с одного адреса, и токен, сохранённый приложением одной машины, ушёл бы другой
+DROP_TO_MACHINE = (b"expect", b"forwarded", b"x-real-ip", b"authorization", CLIENT_IP_HEADER, PASS_HEADER, MACHINE_HEADER)
 SERVER_COOKIES = (SESSION_COOKIE, MACHINE_COOKIE)
 UNSAFE = (b"POST", b"PUT", b"PATCH", b"DELETE")
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
-# Открывает поток к машине: (reader, writer) или исключение MachineUnavailable
-MachineOpener = Callable[[dict], Awaitable[tuple]]
+# Открывает поток к машине (entrance — приложение, ssh — wstunnel машины): (reader, writer) или исключение MachineUnavailable
+MachineOpener = Callable[[dict, str], Awaitable[tuple]]
 # Ищет машину по имени адреса (домен) или по id из cookie: карточка или None
 MachineLookup = Callable[[Optional[str], Optional[str]], Optional[dict]]
+# Пропуск SSH и имя адреса → карточка машины с администратором, выдавшим пропуск, и сроком пропуска (expires_at), или None
+PassCheck = Callable[[str, str], Optional[dict]]
+# Машина ответила на поток (приложение — ответом, SSH — 101): администратор, карточка, вид потока, сессия или пропуск.
+# Исключение — открытие не записано в журнал, ответ клиенту не уходит
+OpenHook = Callable[[dict, dict, str, str], None]
 
 
 class MachineUnavailable(Exception):
@@ -69,7 +88,19 @@ class Route:
     status: int = 0
     location: str = ""
     text: str = ""
+    # Сессия портала (entrance) или пропуск (ssh)
     token: str = ""
+    stream: str = "entrance"
+    # Путь и Host запроса к машине; None — как у клиента и удалённый вход приложения
+    target: Optional[bytes] = None
+    upstream_host: bytes = MACHINE_HOST
+    # Срок пропуска SSH, мс: открытый поток закрывается точно в срок
+    expires_at: int = 0
+    # Адрес портала для отказа (вход или список машин), карточка машины на портале (машина не ответила при переходе
+    # по ссылке) и номер выбранной машины в отказе 409 другой вкладке
+    portal: str = ""
+    card: str = ""
+    selected: int = 0
 
 
 class Peer:
@@ -126,6 +157,16 @@ def header(headers, name: bytes) -> bytes:
         if key == name:
             return value
     return b""
+
+
+def header_tokens(headers, name: bytes) -> set[str]:
+    # Значения списочного заголовка (Connection, Upgrade) из всех его строк, без регистра
+    return {part.strip().lower() for key, value in headers if key == name for part in value.decode("latin-1").split(",")}
+
+
+def navigation(request: h11.Request) -> bool:
+    # Переход браузера на страницу, а не запрос API или загрузка
+    return request.method == b"GET" and b"text/html" in header(request.headers, b"accept")
 
 
 def parse_authority(value: bytes) -> Optional[tuple[str, str]]:
@@ -210,12 +251,13 @@ def machine_set_cookie(value: bytes, prefix: Optional[str]) -> Optional[bytes]:
 
 class Front:
     def __init__(self, settings: Settings, db: Database, lookup: Optional[MachineLookup] = None,
-                 opener: Optional[MachineOpener] = None, on_open: Optional[Callable[[dict, dict], None]] = None):
+                 opener: Optional[MachineOpener] = None, on_open: Optional[OpenHook] = None, ssh_check: Optional[PassCheck] = None):
         self.settings = settings
         self.db = db
         self.lookup = lookup
         self.opener = opener
         self.on_open = on_open
+        self.ssh_check = ssh_check
         self.server: Optional[asyncio.base_events.Server] = None
         self._handlers: set[asyncio.Task] = set()
 
@@ -259,6 +301,8 @@ class Front:
         path = target.split("?", 1)[0]
         portal_path = path == PORTAL_PREFIX or path.startswith(PORTAL_PREFIX + "/")
         domain = self.settings.domain
+        if path.startswith(SSH_PREFIX) and (not domain or hostname == domain):
+            return self.ssh_route(request, target)
         sub = None
         if domain:
             if hostname == domain:
@@ -285,17 +329,44 @@ class Front:
         token = pairs.get(SESSION_COOKIE, "")
         admin = auth.session_admin(self.db, token)
         machine_id = pairs.get(MACHINE_COOKIE) if sub is None else None
-        if sub is None and not machine_id:
-            return Route("redirect", location=PORTAL_PREFIX + "/")
+        # Сначала сессия сервера, затем выбор машины: запрос API без обеих cookie получает 401 с адресом входа, а не перенаправление
         if not admin:
-            if request.method == b"GET" and b"text/html" in header(request.headers, b"accept"):
+            if navigation(request):
+                if sub is None and not machine_id:
+                    return Route("redirect", location=PORTAL_PREFIX + "/")
                 back = f"https://{host.decode('latin-1')}{target}" if sub is not None else target
                 return Route("redirect", location=self.portal_url(port, f"{PORTAL_PREFIX}/login?next={quote(back, safe='')}"))
-            return Route("reply", status=401, text="Login to the fleet server required")
-        machine = self.lookup(sub, machine_id) if self.lookup else None
+            # Приложение машины по этому заголовку отличает конец сессии сервера от отказа самой машины
+            return Route("reply", status=401, text="Login to the fleet server required", portal=self.portal_url(port, f"{PORTAL_PREFIX}/login"))
+        machine = self.lookup(sub, machine_id) if self.lookup and (sub is not None or machine_id) else None
         if not machine:
-            return Route("reply", status=404, text="Machine not found")
-        return Route("machine", machine={**machine, "admin": admin}, token=token)
+            # Машина не выбрана, неизвестна или карточка отключена: переход — к списку машин, запрос API — 409 с его адресом
+            machines = self.portal_url(port, f"{PORTAL_PREFIX}/machines")
+            if navigation(request):
+                return Route("redirect", location=machines)
+            return Route("reply", status=409, text="No machine is selected for this address", portal=machines)
+        expected = header(request.headers, MACHINE_HEADER)
+        if expected and expected.decode("latin-1").strip() != str(machine["id"]):
+            # Вкладка открыта для другой машины, а в браузере уже выбрана эта: запрос не уходит не той машине
+            return Route("reply", status=409, text="Another machine is selected in this browser", selected=machine["id"])
+        return Route("machine", machine={**machine, "admin": admin}, token=token,
+                     card=self.portal_url(port, f"{PORTAL_PREFIX}/machines/{machine['id']}?open=failed"))
+
+    def ssh_route(self, request: h11.Request, target: str) -> Route:
+        # Только WebSocket wstunnel с действующим пропуском этой машины; путь к машине — без префикса сервера
+        host_name, sep, tail = target[len(SSH_PREFIX):].partition("/")
+        if not LABEL_RE.match(host_name) or not sep or not tail:
+            return Route("reply", status=404, text="Unknown machine address")
+        # Поток к машине открывается только на рукопожатие WebSocket: GET, Upgrade: websocket, Connection: upgrade
+        if (request.method != b"GET" or header_tokens(request.headers, b"upgrade") != {"websocket"}
+                or "upgrade" not in header_tokens(request.headers, b"connection")):
+            return Route("reply", status=426, text="WebSocket upgrade required")
+        token = header(request.headers, PASS_HEADER).decode("latin-1").strip()
+        machine = self.ssh_check(token, host_name) if self.ssh_check and token else None
+        if not machine:
+            return Route("reply", status=403, text="SSH pass is missing, expired or issued for another machine")
+        return Route("machine", machine=machine, token=token, stream="ssh", target=("/" + tail).encode("latin-1"), upstream_host=SSH_HOST,
+                     expires_at=machine.get("expires_at", 0))
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -323,7 +394,7 @@ class Front:
                     if not await self.reject(client, route, head):
                         break
                 else:
-                    key = ("portal",) if route.kind == "portal" else ("machine", route.machine["id"], route.token)
+                    key = ("portal",) if route.kind == "portal" else (route.stream, route.machine["id"], route.token)
                     if upstream and (upstream_key != key or upstream.conn.our_state is not h11.IDLE or not upstream.alive()):
                         upstream.close()
                         upstream = None
@@ -336,6 +407,9 @@ class Front:
                             upstream = await self.connect(route)
                         except MachineUnavailable as error:
                             failed = Route("reply", status=502, text=f"Machine unavailable: {error.reason}")
+                            if route.card and navigation(event):
+                                # Страница машины по ссылке или закладке: карточка портала с состоянием и последним снимком
+                                failed = Route("redirect", location=route.card)
                             if route.kind == "portal":
                                 await self.reply(client, 502, failed.text, head=head)
                             elif not await self.reject(client, failed, head):
@@ -408,10 +482,19 @@ class Front:
         else:
             if not self.opener:
                 raise MachineUnavailable("tunnels are not available")
-            reader, writer = await self.opener(route.machine)
-            if self.on_open:
-                self.on_open(route.machine["admin"], route.machine)
+            reader, writer = await self.opener(route.machine, route.stream)
         return Peer(reader, writer, h11.CLIENT)
+
+    def opened(self, route: Route) -> bool:
+        # Журнал открытия — после ответа машины. Журнал недоступен — ответ машины клиенту не уходит
+        if not self.on_open:
+            return True
+        try:
+            self.on_open(route.machine["admin"], route.machine, route.stream, route.token)
+            return True
+        except Exception:
+            logger.exception("Opening of machine %s is not written to the audit log", route.machine.get("id"))
+            return False
 
     def cookie_prefix(self, route: Route) -> Optional[str]:
         return None if self.settings.domain else machine_prefix(route.machine)
@@ -420,11 +503,13 @@ class Front:
         result = []
         cookie_done = False
         for key, value in request.headers:
-            if key == b"expect" or key.startswith(b"x-forwarded-") or key in (b"forwarded", b"x-real-ip", CLIENT_IP_HEADER):
+            if key.startswith(b"x-forwarded-") or key in DROP_TO_MACHINE:
                 continue
             if key == b"host":
-                value = MACHINE_HOST
+                value = route.upstream_host
             elif key == b"cookie":
+                if route.stream == "ssh":
+                    continue
                 if cookie_done:
                     continue
                 cookie_done = True
@@ -439,11 +524,15 @@ class Front:
             return list(headers)
         result = []
         for key, value in headers:
+            if key in (PORTAL_HEADER, MACHINE_HEADER):
+                continue
             if key == b"set-cookie":
                 value = machine_set_cookie(value, self.cookie_prefix(route))
                 if value is None:
                     continue
             result.append((key, value))
+        if route.stream == "entrance":
+            result.append((MACHINE_HEADER, str(route.machine["id"]).encode("ascii")))
         return result
 
     async def read_body(self, client: Peer, request: h11.Request, head: bool) -> Optional[bytes]:
@@ -512,23 +601,36 @@ class Front:
             else:
                 raise ConnectionError("client closed during request body")
 
-    async def fail(self, client: Peer, status: int, text: str, head: bool) -> str:
+    async def fail(self, client: Peer, status: int, text: str, head: bool, card: str = "") -> str:
+        # card — переход по ссылке на машину, которая не ответила (502, 504): карточка портала вместо текста ошибки
         if client.conn.our_state is h11.SEND_RESPONSE:
-            await self.reply(client, status, text, close=True, head=head)
+            if card and status in (502, 504):
+                await self.reply(client, 302, "", location=card, close=True, head=head)
+            else:
+                await self.reply(client, status, text, close=True, head=head)
         return "close"
+
+    def still_valid(self, route: Route) -> bool:
+        # Допуск открытого потока: для SSH — пропуск, для приложения — сессия администратора
+        if route.stream == "ssh":
+            return bool(self.ssh_check and self.ssh_check(route.token, route.machine["host_name"]))
+        return route.kind != "machine" or auth.session_admin(self.db, route.token) is not None
 
     async def exchange_machine(self, client: Peer, upstream: Peer, request: h11.Request, route: Route) -> str:
         # Один запрос к машине: "ok", "close" (соединение к машине больше не годится) или "switched" (WebSocket обслужен)
         head = request.method == b"HEAD"
+        # Переход по ссылке на машину, которая не ответила, ведёт на её карточку портала
+        card = route.card if navigation(request) else ""
         if client.conn.they_are_waiting_for_100_continue:
             await client.send(h11.InformationalResponse(status_code=100, headers=[]))
         try:
-            await upstream.send(h11.Request(method=request.method, target=request.target, headers=self.machine_headers(request, route)))
+            await upstream.send(h11.Request(method=request.method, target=route.target or request.target, headers=self.machine_headers(request, route)))
         except (ConnectionError, OSError, asyncio.TimeoutError, h11.LocalProtocolError) as error:
             logger.debug("Machine request failed before sending: %s", error)
-            return await self.fail(client, 502, "Machine connection failed", head)
+            return await self.fail(client, 502, "Machine connection failed", head, card)
         pump = asyncio.create_task(self.pump(client, upstream))
-        # Пока тело идёт, машина молчит сколько угодно; срок ответа отсчитывается от конца тела
+        # Пока тело идёт, машина молчит сколько угодно; срок ответа отсчитывается от конца тела.
+        # Рукопожатие SSH ждётся не дольше срока пропуска
         answer = asyncio.create_task(upstream.event())
         try:
             while True:
@@ -538,20 +640,30 @@ class Front:
                         # Тело не передать (машина закрылась, клиент ушёл): готовый ответ машины ещё может прийти
                         await asyncio.wait({answer}, timeout=EARLY_GRACE_S)
                         if not answer.done():
-                            return await self.fail(client, 502, "Machine closed the connection", head)
+                            return await self.fail(client, 502, "Machine closed the connection", head, card)
                     else:
-                        try:
-                            await asyncio.wait_for(asyncio.shield(answer), RESPONSE_IDLE_S)
-                        except asyncio.TimeoutError:
-                            return await self.fail(client, 504, "Machine did not answer", head)
+                        # Ожидание без исключений: обрыв машины разбирается ниже как 502, а не уходит наружу как 400
+                        limit = RESPONSE_IDLE_S
+                        if route.expires_at:
+                            limit = min(limit, max(0.0, route.expires_at / 1000 - time.time()) + EXPIRY_SLACK_S)
+                        await asyncio.wait({answer}, timeout=limit)
+                        if not answer.done():
+                            if not self.still_valid(route):
+                                return await self.fail(client, 403, "SSH pass expired or revoked", head)
+                            return await self.fail(client, 504, "Machine did not answer", head, card)
                 try:
                     event = answer.result()
                 except (ConnectionError, OSError, asyncio.TimeoutError, h11.RemoteProtocolError) as error:
                     logger.debug("Machine failed before response: %s", error)
-                    return await self.fail(client, 502, "Machine closed the connection", head)
+                    return await self.fail(client, 502, "Machine closed the connection", head, card)
                 if isinstance(event, h11.InformationalResponse):
                     if event.status_code == 101 and client.conn.their_state is h11.MIGHT_SWITCH_PROTOCOL:
                         await pump
+                        # Пропуск мог истечь или быть отозван, пока шло рукопожатие: ни 101, ни записи открытия
+                        if route.stream == "ssh" and not self.still_valid(route):
+                            return await self.fail(client, 403, "SSH pass expired or revoked", head)
+                        if not self.opened(route):
+                            return await self.fail(client, 503, "Server audit log is unavailable", head)
                         await client.send(h11.InformationalResponse(status_code=101, reason=event.reason,
                                                                     headers=self.response_headers(event.headers, route)))
                         await self.splice(client, upstream, route)
@@ -559,7 +671,10 @@ class Front:
                     answer = asyncio.create_task(upstream.event())
                     continue
                 if not isinstance(event, h11.Response):
-                    return await self.fail(client, 502, "Machine closed the connection", head)
+                    return await self.fail(client, 502, "Machine closed the connection", head, card)
+                # SSH открыт только принятым рукопожатием (101); отказ wstunnel машины — не открытие
+                if route.stream == "entrance" and not self.opened(route):
+                    return await self.fail(client, 503, "Server audit log is unavailable", head)
                 if not pump.done():
                     # Ответ раньше конца тела: короткое тело успевает дойти, иначе (например, 413 машины на большой загрузке)
                     # тело дальше не передаётся и соединение с клиентом закрывается
@@ -591,9 +706,13 @@ class Front:
                 pass
 
         async def watch() -> None:
-            # Выход, отключение или истёкшая сессия закрывают и уже открытый поток к машине
-            while route.kind != "machine" or auth.session_admin(self.db, route.token):
-                await asyncio.sleep(SESSION_CHECK_S)
+            # Выход, отключение или истёкшая сессия (для SSH — пропуск) закрывают и уже открытый поток к машине;
+            # срок пропуска SSH известен — проверка и в этот момент
+            while self.still_valid(route):
+                pause = SESSION_CHECK_S
+                if route.expires_at:
+                    pause = min(pause, max(0.0, route.expires_at / 1000 - time.time()) + EXPIRY_SLACK_S)
+                await asyncio.sleep(pause)
 
         tasks = [asyncio.create_task(pipe(client, upstream, client.conn.trailing_data[0])),
                  asyncio.create_task(pipe(upstream, client, upstream.conn.trailing_data[0])),
@@ -609,9 +728,10 @@ class Front:
     async def reject(self, client: Peer, route: Route, head: bool = False) -> bool:
         # Ответ без проксирования; False — соединение надо закрыть (тело не дочитано)
         status = 302 if route.kind == "redirect" else route.status
+        extra = self.reject_headers(route)
         if client.conn.they_are_waiting_for_100_continue:
             # Клиент ждёт разрешения на тело: отказ сразу, тело не принимается
-            await self.reply(client, status, route.text, route.location, close=True, head=head)
+            await self.reply(client, status, route.text, route.location, close=True, head=head, extra=extra)
             return False
         deadline = time.monotonic() + DRAIN_S
         drained = 0
@@ -630,17 +750,28 @@ class Front:
                 else:
                     return False
         except (BodyTooLarge, asyncio.TimeoutError):
-            await self.reply(client, status, route.text, route.location, close=True, head=head)
+            await self.reply(client, status, route.text, route.location, close=True, head=head, extra=extra)
             return False
-        await self.reply(client, status, route.text, route.location, head=head)
+        await self.reply(client, status, route.text, route.location, head=head, extra=extra)
         return True
 
-    async def reply(self, client: Peer, status: int, text: str, location: str = "", close: bool = False, head: bool = False) -> None:
+    @staticmethod
+    def reject_headers(route: Route) -> list[tuple[bytes, bytes]]:
+        extra = []
+        if route.portal:
+            extra.append((PORTAL_HEADER, route.portal.encode("utf-8")))
+        if route.selected:
+            extra.append((MACHINE_HEADER, str(route.selected).encode("ascii")))
+        return extra
+
+    async def reply(self, client: Peer, status: int, text: str, location: str = "", close: bool = False, head: bool = False,
+                    extra: Optional[list] = None) -> None:
         body = text.encode("utf-8")
         headers = [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(body)).encode()),
                    (b"cache-control", b"no-store")]
         if location:
             headers.append((b"location", location.encode("utf-8")))
+        headers.extend(extra or [])
         if close:
             headers.append((b"connection", b"close"))
         await client.send(h11.Response(status_code=status, headers=headers))

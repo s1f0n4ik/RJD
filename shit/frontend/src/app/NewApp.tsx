@@ -17,7 +17,8 @@ import SettingsScreen from '../screens/settings/SettingsScreen';
 import SurroundScreen from '../screens/surround/SurroundScreen';
 import NeuralScreen from '../screens/neural/NeuralScreen';
 import { LoginScreen } from '../screens/login/LoginScreen';
-import { logout, readStoredToken } from '../utils/auth';
+import { authPolicy, currentSession, logout, restoreRemoteSession, storeSession } from '../utils/auth';
+import { notify } from './Toast';
 import { MobileShell } from '../mobile/MobileShell';
 import { useIsMobile } from '../mobile/useIsMobile';
 import MobileHomeScreen from '../mobile/HomeScreen';
@@ -40,23 +41,35 @@ function ConfigurationsRedirect() {
 
 /** Оболочка приложения на /app: логин, разделы, права по роли. */
 export default function NewApp() {
-    const [token, setToken] = useState<string | null>(readStoredToken());
-    const [role, setRole] = useState<string>(localStorage.getItem('role') ?? 'viewer');
-    const [username, setUsername] = useState<string>(localStorage.getItem('username') ?? '');
+    // В ЛВС сессия в localStorage, на удалённом входе — в cookie машины (роль и имя — в памяти вкладки)
+    const [initial] = useState(currentSession);
+    const [token, setToken] = useState<string | null>(initial?.token ?? null);
+    const [role, setRole] = useState<string>(initial?.role ?? 'viewer');
+    const [username, setUsername] = useState<string>(initial?.username ?? '');
     const mobile = useIsMobile();
 
     const handleLogin = (newToken: string, newRole: string, newUsername: string) => {
-        localStorage.setItem('token', newToken);
-        localStorage.setItem('role', newRole);
-        localStorage.setItem('username', newUsername);
-        setToken(newToken);
+        storeSession(newToken, newRole, newUsername);
+        setToken(currentSession()?.token ?? null);
         setRole(newRole);
         setUsername(newUsername);
     };
 
-    // Сервер стирает cookie сессии, затем токен убирается из localStorage
+    // Сервер стирает cookie сессии, затем сессия убирается и здесь; без ответа машины сессия остаётся.
+    // Закончилась сессия сервера парка — переход на вход портала, выход повторяется после возврата
     const handleLogout = () => {
-        void logout().then(() => setToken(null));
+        void logout().then(async result => {
+            if (result === 'done') setToken(null);
+            else if (result === 'failed') notify('Выход не подтверждён', 'Машина не ответила. Сессия может быть ещё открыта — повторите выход.', 'err');
+            else if (result === 'changed') {
+                // Пока шёл выход, в другой вкладке вошли заново: показывается та сессия, что действует сейчас
+                if (authPolicy().entrance === 'remote') await restoreRemoteSession();
+                const now = currentSession();
+                setToken(now?.token ?? null);
+                setRole(now?.role ?? 'viewer');
+                setUsername(now?.username ?? '');
+            }
+        });
     };
 
     if (!token) {

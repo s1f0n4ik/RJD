@@ -31,6 +31,8 @@ export function auditText(a: AuditItem): string {
         case 'machine_enable': return 'карточка включена';
         case 'machine_delete': return 'карточка удалена';
         case 'machine_open': return 'открыта машина';
+        case 'ssh_pass': return 'выдан пропуск SSH через сервер';
+        case 'ssh_open': return 'подключение SSH через сервер';
         default: return a.action;
     }
 }

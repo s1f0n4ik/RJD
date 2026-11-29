@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Icon, IconSprite } from '../../app/Icons';
-import { authPolicy } from '../../utils/auth';
+import { authPolicy, withSessionLock } from '../../utils/auth';
 import './login.css';
 
 interface LoginScreenProps {
@@ -17,13 +17,16 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         setBusy(true);
         setError('');
         try {
-            const res = await fetch(path, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: body ? JSON.stringify(body) : undefined,
+            // Вход — в одной очереди с выходом других вкладок: поздний ответ выхода не стирает новую cookie
+            const data = await withSessionLock(async () => {
+                const res = await fetch(path, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: body ? JSON.stringify(body) : undefined,
+                });
+                if (!res.ok) throw new Error(failText);
+                return res.json();
             });
-            if (!res.ok) throw new Error(failText);
-            const data = await res.json();
             onLogin(data.access_token ?? data.token, data.role, data.username ?? username);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Не удалось войти');

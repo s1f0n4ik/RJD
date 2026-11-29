@@ -1,4 +1,5 @@
 // Удалённый доступ машины: настройки в remote.json, SSH-туннель и состояние агента через /api/remote
+import { authHeaders } from '../../utils/auth';
 
 export type RaState = 'off' | 'connecting' | 'wait' | 'on' | 'noconn' | 'cert' | 'disabled' | 'rejected' | 'agent_down';
 export type RaSource = 'server' | 'manual' | 'default';
@@ -102,11 +103,6 @@ export class RemoteError extends Error {
         this.status = status;
     }
 }
-
-const authHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-};
 
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const response = await fetch(`/api/remote${path}`, {

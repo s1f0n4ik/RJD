@@ -114,23 +114,44 @@ def _lock_if_needed(tx, login: str, ip: str, now: int) -> int:
     return _lock_left(tx, login, ip, now)
 
 
+def _reserve(tx, login_name: str, ip: str, now: int) -> int:
+    # Попытка резервируется до проверки пароля: параллельные проверки не обходят порог. Номер попытки
+    tx.execute("DELETE FROM login_attempts WHERE at<=?", (now - LOCK_MS,))
+    tx.execute("DELETE FROM login_locks WHERE until<=?", (now,))
+    left = _lock_left(tx, login_name, ip, now)
+    if left > 0:
+        raise AuthError("locked", (left + 999) // 1000)
+    # Порог уже занят неудачами и попытками в работе: новая проверка не начинается
+    since = now - LOCK_MS
+    if (tx.execute("SELECT COUNT(*) FROM login_attempts WHERE login=? AND ip=? AND at>?", (login_name, ip, since)).fetchone()[0] >= LOCK_PER_LOGIN
+            or tx.execute("SELECT COUNT(*) FROM login_attempts WHERE ip=? AND at>?", (ip, since)).fetchone()[0] >= LOCK_PER_IP):
+        raise AuthError("locked", BUSY_RETRY_S)
+    return tx.execute("INSERT INTO login_attempts(login, ip, at) VALUES(?, ?, ?)", (login_name, ip, now)).lastrowid
+
+
+def _forget(tx, login_name: str, ip: str, attempt: int) -> None:
+    # Пароль верен: сбрасываются только завершённые неудачи пары и своя попытка; чужие попытки в работе остаются
+    tx.execute("DELETE FROM login_attempts WHERE (login=? AND ip=? AND done=1) OR id=?", (login_name, ip, attempt))
+
+
+def _failed(db: Database, login_name: str, ip: str, attempt: int) -> None:
+    # Неудача остаётся в счётчике с временем окончания проверки; всегда исключение — wrong или locked
+    with db.tx() as tx:
+        tx.execute("UPDATE login_attempts SET at=?, done=1 WHERE id=?", (now_ms(), attempt))
+        left = _lock_if_needed(tx, login_name, ip, now_ms())
+        if left > 0:
+            audit.insert(tx, "login_locked", None, login=login_name, ip=ip)
+    if left > 0:
+        raise AuthError("locked", (left + 999) // 1000)
+    raise AuthError("wrong")
+
+
 def login(db: Database, login_name: str, password: str, ip: str) -> Session:
     login_name = login_name.strip()[:64]
     now = now_ms()
-    # Попытка резервируется до проверки пароля: параллельные входы не обходят порог
     with db.tx() as tx:
-        tx.execute("DELETE FROM login_attempts WHERE at<=?", (now - LOCK_MS,))
-        tx.execute("DELETE FROM login_locks WHERE until<=?", (now,))
         tx.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
-        left = _lock_left(tx, login_name, ip, now)
-        if left > 0:
-            raise AuthError("locked", (left + 999) // 1000)
-        # Порог уже занят неудачами и попытками в работе: новая проверка не начинается
-        since = now - LOCK_MS
-        if (tx.execute("SELECT COUNT(*) FROM login_attempts WHERE login=? AND ip=? AND at>?", (login_name, ip, since)).fetchone()[0] >= LOCK_PER_LOGIN
-                or tx.execute("SELECT COUNT(*) FROM login_attempts WHERE ip=? AND at>?", (ip, since)).fetchone()[0] >= LOCK_PER_IP):
-            raise AuthError("locked", BUSY_RETRY_S)
-        attempt = tx.execute("INSERT INTO login_attempts(login, ip, at) VALUES(?, ?, ?)", (login_name, ip, now)).lastrowid
+        attempt = _reserve(tx, login_name, ip, now)
         row = tx.execute("SELECT * FROM admins WHERE login=?", (login_name,)).fetchone()
     good = check_password(password, row["password_hash"] if row else _DUMMY)
     if row and good and not row["disabled"]:
@@ -140,23 +161,32 @@ def login(db: Database, login_name: str, password: str, ip: str) -> Session:
             # Пока шла проверка, пароль могли сменить, учётную запись — отключить и включить снова
             fresh = tx.execute("SELECT * FROM admins WHERE id=?", (row["id"],)).fetchone()
             if fresh and fresh["auth_version"] == row["auth_version"] and not fresh["disabled"]:
-                # Сбрасываются только завершённые неудачи пары и своя попытка; чужие попытки в работе остаются
-                tx.execute("DELETE FROM login_attempts WHERE (login=? AND ip=? AND done=1) OR id=?", (login_name, ip, attempt))
+                _forget(tx, login_name, ip, attempt)
                 tx.execute("INSERT INTO sessions(id, admin_id, created_at, expires_at, ip) VALUES(?, ?, ?, ?, ?)",
                            (token_id(token), row["id"], now_ms(), expires, ip))
                 tx.execute("UPDATE admins SET last_login_at=? WHERE id=?", (now_ms(), row["id"]))
                 admin = admin_view(fresh)
                 audit.insert(tx, "login", admin, ip=ip)
                 return Session(token, admin, expires)
+    _failed(db, login_name, ip, attempt)
+
+
+def confirm_password(db: Database, admin: dict, password: str, ip: str) -> int:
+    # Повторный ввод пароля перед выдачей секрета (пропуск SSH): страница машины на общем адресе сервера без домена
+    # отправит запрос с cookie администратора, но пароля не знает. Счётчик неудач — общий со входом.
+    # Результат — версия входа, при которой пароль проверен: выдача сверяет её в своей транзакции
+    login_name = admin["login"]
     with db.tx() as tx:
-        # Неудача остаётся в счётчике с временем окончания проверки
-        tx.execute("UPDATE login_attempts SET at=?, done=1 WHERE id=?", (now_ms(), attempt))
-        left = _lock_if_needed(tx, login_name, ip, now_ms())
-        if left > 0:
-            audit.insert(tx, "login_locked", None, login=login_name, ip=ip)
-    if left > 0:
-        raise AuthError("locked", (left + 999) // 1000)
-    raise AuthError("wrong")
+        attempt = _reserve(tx, login_name, ip, now_ms())
+        row = tx.execute("SELECT * FROM admins WHERE id=?", (admin["id"],)).fetchone()
+    good = check_password(password, row["password_hash"] if row else _DUMMY)
+    # Номер записи мог перейти к другой учётной записи: сверяются и неизменяемые логин и время создания
+    same = row and row["login"] == login_name and row["created_at"] == admin.get("created_at", row["created_at"])
+    if same and good and not row["disabled"]:
+        with db.tx() as tx:
+            _forget(tx, login_name, ip, attempt)
+        return row["auth_version"]
+    _failed(db, login_name, ip, attempt)
 
 
 def session_admin(db: Database, token: Optional[str]) -> Optional[dict]:
@@ -224,9 +254,10 @@ def update_admin(db: Database, admin_id: int, name: Optional[str] = None, passwo
             tx.execute("UPDATE admins SET disabled=? WHERE id=?", (int(disabled), admin_id))
         if password_hash is not None or (disabled is not None and bool(disabled) != bool(row["disabled"])):
             tx.execute("UPDATE admins SET auth_version=auth_version+1 WHERE id=?", (admin_id,))
-        # Новый пароль и отключение закрывают все сессии администратора
+        # Новый пароль и отключение закрывают все сессии администратора и отзывают его пропуска SSH
         if password_hash is not None or disabled:
             tx.execute("DELETE FROM sessions WHERE admin_id=?", (admin_id,))
+            tx.execute("DELETE FROM ssh_passes WHERE admin_id=?", (admin_id,))
         fields = [key for key, value in (("name", name), ("password", password), ("disabled", disabled)) if value is not None]
         audit.insert(tx, "admin_change", by, actor=actor, login=row["login"], fields=fields,
                      **({"disabled": disabled} if disabled is not None else {}))

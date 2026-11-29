@@ -19,6 +19,9 @@ ONLINE_MS = 45_000
 # Время последнего сигнала пишется в базу не чаще раза в минуту: после сбоя сервера «нет связи» считается от него
 SEEN_SAVE_MS = 60_000
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# Номер карточки из cookie выбора: десятичная ASCII-запись в пределах целого SQLite
+ID_RE = re.compile(r"[1-9][0-9]{0,18}")
+ID_MAX = 2 ** 63 - 1
 TEXT_MAX = 300
 SNAPSHOT_MAX = 256 * 1024
 # Тревога второго соединения ключа пишется в журнал не чаще раза в 10 минут на ключ
@@ -186,6 +189,8 @@ def clean_snapshot(message) -> dict:
                                   "text": _text(error.get("text"))} if isinstance(error, dict) else None},
         "detections": {"day": _int(detections.get("day"), 0, 10 ** 9), "last": last},
         "install_allowed": message.get("install_allowed") is True,
+        # SSH-туннель машины: включён, выключен или неизвестно (агент прежней версии, снимок B3)
+        "ssh": message.get("ssh") if isinstance(message.get("ssh"), bool) else None,
     }
 
 
@@ -470,9 +475,10 @@ class Fleet:
         # Машина для входного прокси: активная карточка на связи
         if host_name:
             row = self.db.one("SELECT * FROM machines WHERE host_name=?", (host_name,))
-        elif machine_id and machine_id.isdigit():
+        elif machine_id and ID_RE.fullmatch(machine_id) and int(machine_id) <= ID_MAX:
             row = self.db.one("SELECT * FROM machines WHERE id=?", (int(machine_id),))
         else:
+            # Испорченная cookie выбора — как невыбранная машина
             row = None
         if not row or row["state"] != "active":
             return None
@@ -541,6 +547,9 @@ class Fleet:
             if row["state"] == ("active" if active else "disabled"):
                 return self.machine(machine_id)
             tx.execute("UPDATE machines SET state=? WHERE id=?", ("active" if active else "disabled", machine_id))
+            if not active:
+                # Пропуска SSH отключённой карточки не оживают при повторном включении
+                tx.execute("DELETE FROM ssh_passes WHERE machine_id=?", (machine_id,))
             audit.insert(tx, "machine_enable" if active else "machine_disable", admin, machine_id,
                          name=display_name(load_identity(row["identity_json"]), row["host_name"]))
         if not active:
@@ -632,6 +641,8 @@ class Fleet:
             tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=?, key_by=?, key_at=? WHERE id=?",
                        (row["key_fp"], row["identity_json"], row["ip"], seen, admin["login"], now_ms(), machine_id))
             tx.execute("DELETE FROM snapshots WHERE machine_id=?", (machine_id,))
+            # Пропуска SSH выданы для прежнего ключа машины
+            tx.execute("DELETE FROM ssh_passes WHERE machine_id=?", (machine_id,))
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "machine_bind", admin, machine_id, name=display_name(load_identity(row["identity_json"]), machine["host_name"]),
                          key=row["key_fp"], old_key=old_fp)

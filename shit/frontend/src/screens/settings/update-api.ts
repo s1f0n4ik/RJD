@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sameJson } from '../../utils/same-json';
+import { authHeaders, machineHeaders, portalAnswer } from '../../utils/auth';
 
 // Обновление системы, как его отдаёт служба обновления мастера через /api/update
 
@@ -97,12 +98,6 @@ export interface UpLock {
     kind: 'update' | 'revert' | null;
 }
 
-// Ручки обновления проверяют роль на сервере: токен входа идёт в заголовке
-const authHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('token');
-    return token ? { Authorization: `Bearer ${token}` } : {};
-};
-
 const errorText = (status: number, data: { detail?: string } | null) => data?.detail || `HTTP ${status}`;
 
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
@@ -123,11 +118,16 @@ function upload(file: File, onProgress: (sent: number) => void): Promise<UpState
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('PUT', '/api/update/file');
-        Object.entries(authHeaders()).forEach(([key, value]) => xhr.setRequestHeader(key, value));
+        Object.entries({ ...authHeaders(), ...machineHeaders() }).forEach(([key, value]) => xhr.setRequestHeader(key, value));
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
         xhr.upload.onprogress = e => onProgress(e.loaded);
         xhr.onload = () => {
+            // Отказ входного прокси сервера парка (сессия кончилась, выбрана другая машина) — как у остальных запросов
+            if (portalAnswer({ status: xhr.status, headers: { get: name => xhr.getResponseHeader(name) } })) {
+                reject(new Error('Нужен вход на сервер парка'));
+                return;
+            }
             let data: (UpState & { detail?: string }) | null = null;
             try { data = JSON.parse(xhr.responseText); } catch { data = null; }
             if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data);
