@@ -1,16 +1,10 @@
 /**
- * Наложения ячейки: состояние «кадра ещё нет» и исчезающая плашка.
- *
- * Пока видео не идёт, состояние показывается по центру — тем же приёмом, что
- * в предпросмотре камеры: крутилка, что происходит, и причина мелким. Когда
- * кадр идёт, сообщения показываются плашкой поверх него: гаснут сами и
- * закрываются крестиком. Двух мест сразу не бывает.
+ * Вспомогательное для состояний ячейки: отсчёт «с момента потери» и одно сообщение поверх
+ * идущего видео (показывается строкой CellNote, без плашек).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Icon } from '../../app/Icons';
-import { isTransient, type ErrorInfo } from '../../components/webrtc/error-codes';
-import type { PlayerStatus } from '../../components/webrtc/useWebRTCPlayer';
+import { ruText } from '../../components/webrtc/error-codes';
 
 const FLASH_HIDE_MS = 6000;
 
@@ -19,33 +13,6 @@ export interface Flash {
     code: number | null;
     /** err — отказ, info — обычное уведомление */
     tone: 'err' | 'info';
-}
-
-export function CellState({ status, error, attempt = 0 }: {
-    status: PlayerStatus;
-    error: ErrorInfo | null;
-    /** Номер попытки: без него повторы выглядят зависанием */
-    attempt?: number;
-}) {
-    const first = status === 'connecting' || status === 'signaling';
-    // Ожидание — не отказ: показываем, чего ждём, без номера и без попыток
-    const waiting = Boolean(error && isTransient(error.code));
-
-    return (
-        <div className="cell-state">
-            <span className="spin" />
-            <span>
-                {waiting ? `${error!.text}…` : first ? 'подключение…' : 'переподключение…'}
-                {!waiting && attempt > 1 && <i className="cell-code">попытка {attempt}</i>}
-            </span>
-            {error && !waiting && (
-                <span className="cell-state-why">
-                    {error.text}
-                    {error.code !== null && <i className="cell-code">{error.code}</i>}
-                </span>
-            )}
-        </div>
-    );
 }
 
 // Минуты и секунды с момента потери
@@ -64,32 +31,9 @@ export function Since({ since }: { since: number }) {
     return <span className="t">{sinceText(now - since)}</span>;
 }
 
-// Плашка поверх серого кадра: сигнала нет или устройство молчит, с отсчётом
-export function LostPlate({ text, since, title }: { text: string; since: number; title?: string }) {
-    return (
-        <div className="cell-lost" data-tip={title}>
-            <span className="spin" />
-            <span>{text}</span>
-            <Since since={since} />
-        </div>
-    );
-}
-
-export function CellFlash({ flash, onClose }: { flash: Flash; onClose: () => void }) {
-    return (
-        <div className={`cellv-note${flash.tone === 'err' ? ' is-err' : ''}`}>
-            <span>{flash.text}</span>
-            {flash.code !== null && <i className="cell-code">{flash.code}</i>}
-            <button className="cellv-note-x" onClick={event => { event.stopPropagation(); onClose(); }} aria-label="Закрыть">
-                <Icon name="x" size={12} />
-            </button>
-        </div>
-    );
-}
-
 /**
- * Одна плашка на ячейку: новое сообщение вытесняет старое, отсчёт начинается
- * заново. В ячейке 2×2 стопка сообщений нечитаема, а история есть в логах.
+ * Одно сообщение на ячейку: новое вытесняет старое, отсчёт начинается заново.
+ * В ячейке 2×2 стопка сообщений нечитаема, а история есть в логах.
  */
 export function useFlash() {
     const [flash, setFlash] = useState<Flash | null>(null);
@@ -104,7 +48,8 @@ export function useFlash() {
     }, []);
 
     const show = useCallback((text: string, code: number | null = null, tone: Flash['tone'] = 'err') => {
-        setFlash({ text, code, tone });
+        // Английское и служебное из устройства оператору не показываем
+        setFlash({ text: ruText(text, 'Ошибка камеры'), code, tone });
         if (timerRef.current) window.clearTimeout(timerRef.current);
         timerRef.current = window.setTimeout(() => {
             timerRef.current = null;

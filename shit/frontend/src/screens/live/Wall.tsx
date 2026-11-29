@@ -13,6 +13,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { PlayerStats, PlayerStatus } from '../../components/webrtc/useWebRTCPlayer';
 import { Icon } from '../../app/Icons';
 import { CellPlayer } from './CellPlayer';
+import { CellStatus } from './CellStatus';
+import { STATIC_STATUS, type StatusView } from './cellStatusModel';
 import { SurroundCell } from './SurroundCell';
 import { faultOf, resolveStream, useOfflineSince, type WallSource } from './sources';
 import type { Grid, LayoutState } from './model';
@@ -20,6 +22,16 @@ import './wall.css';
 
 // Пауза между подъёмом соседних плееров
 const OPEN_STEP_MS = 200;
+
+// Переезд ячейки на новое место при смене отображения
+const MOVE_MS = 400;
+
+// Появление вуали (экран ждёт его перед сменой) и уход; совпадают с анимациями в wall.css
+const VEIL_IN_MS = 160;
+const VEIL_OUT_MS = 320;
+
+// Вуаль не висит дольше, если смена так и не пришла
+const VEIL_GUARD_MS = 3000;
 
 interface FCellKey {
     key: string;
@@ -32,6 +44,11 @@ export interface WallLoad {
     total: number;
 }
 
+
+/** Что Wall даёт экрану: hold() — заморозить кадры и размыть стену, ответ приходит, когда вуаль встала */
+export interface WallControl {
+    hold: () => Promise<void>;
+}
 
 export interface WallProps {
     grid: Grid;
@@ -76,6 +93,18 @@ export interface WallProps {
     /** Запрос коррекции из правой колонки */
     correctionRequest?: { cameraId: string; enable: boolean; nonce: number } | null;
     onCorrectionBusy?: (cameraId: string, busy: boolean) => void;
+    /** Управление стеной снаружи: экран кладёт сюда ref и зовёт hold() перед сменой отображения */
+    controlRef?: React.MutableRefObject<WallControl | null>;
+}
+
+// Источник есть, но играть нечему: те же значок и строка, что у плеера, и имя в углу
+function StaticStatus({ name, view }: { name: string; view: StatusView }) {
+    return (
+        <div className="cellv">
+            <div className="cell-bar"><span className="nm">{name}</span></div>
+            <CellStatus view={view} />
+        </div>
+    );
 }
 
 export function Wall({
@@ -106,13 +135,13 @@ export function Wall({
     correctionLinks = {},
     correctionRequest = null,
     onCorrectionBusy,
+    controlRef,
 }: WallProps) {
     const [mounted, setMounted] = useState<string[]>([]);
     // От смены отображения до подъёма всех его новых плееров
     const [loading, setLoading] = useState(false);
-    // Стена закрыта полоской: только когда в новом отображении нет ни одного живого плеера,
-    // иначе уцелевшие видны и просто переезжают
-    const [covered, setCovered] = useState(false);
+    // Вуаль с блюром над стеной: на время подъёма и ещё на время ухода
+    const [veil, setVeil] = useState<'off' | 'on' | 'out'>('off');
     const [expanded, setExpanded] = useState<string | null>(null);
     const [statuses, setStatuses] = useState<Record<string, PlayerStatus>>({});
     const [dragOver, setDragOver] = useState<string | null>(null);
@@ -238,16 +267,113 @@ export function Wall({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [switchKey]);
 
+    // ─── Вуаль при смене отображения ────────────────────────────
+
+    // Порядок: экран просит hold() — видео встают на последнем кадре, стена слегка размывается;
+    // затем экран меняет отображение, и пока оно собирается, вуаль висит. Сетка собрана
+    // (эффект смены ниже) — вуаль уходит, ячейки перестраиваются, видео снова идут, а недостающие
+    // плееры догружаются по одному уже без вуали. Размывать живую картинку слабой плате (Mali)
+    // нечем, поэтому под вуалью кадры стоят
+    const veilOnRef = useRef(false);
+    const veilGuardRef = useRef<number | undefined>(undefined);
+
+    const releaseVeil = useCallback(() => {
+        if (!veilOnRef.current) return;
+        veilOnRef.current = false;
+        window.clearTimeout(veilGuardRef.current);
+        wallRef.current?.querySelectorAll('video').forEach(video => { void video.play().catch(() => undefined); });
+        setVeil(prev => (prev === 'on' ? 'out' : prev));
+    }, []);
+
+    const hold = useCallback((): Promise<void> => {
+        const wall = wallRef.current;
+        if (!wall) return Promise.resolve();
+
+        veilOnRef.current = true;
+        wall.querySelectorAll('video').forEach(video => video.pause());
+        setVeil('on');
+        // Смена могла не прийти (то же отображение): вуаль не должна повиснуть
+        window.clearTimeout(veilGuardRef.current);
+        veilGuardRef.current = window.setTimeout(releaseVeil, VEIL_GUARD_MS);
+        return new Promise(resolve => window.setTimeout(resolve, VEIL_IN_MS));
+    }, [releaseVeil]);
+
+    useEffect(() => {
+        if (!controlRef) return;
+        controlRef.current = { hold };
+        return () => { controlRef.current = null; };
+    }, [controlRef, hold]);
+
+    useEffect(() => () => window.clearTimeout(veilGuardRef.current), []);
+
+    useEffect(() => {
+        if (veil !== 'out') return;
+        const timer = window.setTimeout(() => setVeil('off'), VEIL_OUT_MS);
+        return () => window.clearTimeout(timer);
+    }, [veil]);
+
     // ─── Смена отображения ──────────────────────────────────────
 
     const targetRef = useRef(target);
     targetRef.current = target;
+    const expandedRef = useRef(expanded);
+    expandedRef.current = expanded;
+
+    // Положения ячеек до смены. Снимаются прямо в рендере, где пришёл новый switchKey:
+    // DOM ещё прежний, и ячейкам, что остаются, есть откуда переезжать
+    const moveFromRef = useRef<Map<string, DOMRect> | null>(null);
+    const moveSeenRef = useRef(switchKey);
+    if (moveSeenRef.current !== switchKey) {
+        moveSeenRef.current = switchKey;
+        const rects = new Map<string, DOMRect>();
+        wallRef.current?.querySelectorAll<HTMLElement>('[data-key]').forEach(el => {
+            rects.set(el.dataset.key!, el.getBoundingClientRect());
+        });
+        moveFromRef.current = rects;
+    }
+
+    // Ячейки с живыми плеерами переезжают на новые места, новые проявляются.
+    // Переезд идёт transform'ом на композиторе: кадр видео не перекладывается заново
+    const animateMoves = (from: Map<string, DOMRect>) => {
+        const wall = wallRef.current;
+        if (!wall || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+        wall.querySelectorAll<HTMLElement>('[data-key]').forEach(el => {
+            const first = from.get(el.dataset.key!);
+            const last = el.getBoundingClientRect();
+            if (!last.width || !last.height) return;
+
+            if (!first) {
+                el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOVE_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+                return;
+            }
+
+            const dx = first.left - last.left;
+            const dy = first.top - last.top;
+            const sx = first.width / last.width;
+            const sy = first.height / last.height;
+            if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return;
+
+            // Пока ячейка в пути, она поверх соседей
+            el.style.zIndex = '3';
+            const move = el.animate([
+                { transformOrigin: '0 0', transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
+                { transformOrigin: '0 0', transform: 'none' },
+            ], { duration: MOVE_MS, easing: 'cubic-bezier(.2,.8,.2,1)' });
+            const settle = () => { el.style.zIndex = ''; };
+            move.onfinish = settle;
+            move.oncancel = settle;
+        });
+    };
 
     // Layout-эффект: полоска должна встать до отрисовки новой стены
     useLayoutEffect(() => {
         const signature = `${switchKey}|${reloadKey}`;
         if (switchRef.current === signature) return;
         switchRef.current = signature;
+
+        const from = moveFromRef.current;
+        moveFromRef.current = null;
 
         // Раскрытие принадлежит прежней сетке: ячейка с тем же id есть почти в
         // каждой, и без сброса любое следующее отображение оставалось бы одной
@@ -259,8 +385,15 @@ export function Wall({
         // ячейками, а из списка поднятых их снимает эффект ниже
         const pending = targetRef.current.filter(key => !mountedRef.current.includes(key));
         setLoading(pending.length > 0);
-        setCovered(pending.length > 0 && pending.length === targetRef.current.length);
-    }, [switchKey, reloadKey]);
+        const everythingNew = pending.length > 0 && pending.length === targetRef.current.length;
+
+        // Двигать нечего, если ни один плеер не уцелел; раскрытая ячейка прежней сетки ещё
+        // держит стену раскрытой до следующего рендера, мерить новые места рано
+        if (from && !everythingNew && !expandedRef.current) animateMoves(from);
+
+        // Сетка собрана: вуаль уходит одновременно с началом перестроения
+        releaseVeil();
+    }, [switchKey, reloadKey, releaseVeil]);
 
     // ─── Подъём по одному ───────────────────────────────────────
 
@@ -288,10 +421,7 @@ export function Wall({
     // камер сюда не входит: мёртвая камера не должна держать экран заблокированным
     useEffect(() => {
         if (!loading) return;
-        if (target.every(key => mounted.includes(key))) {
-            setLoading(false);
-            setCovered(false);
-        }
+        if (target.every(key => mounted.includes(key))) setLoading(false);
     }, [loading, target, mounted]);
 
     const loaded = target.filter(key => mounted.includes(key)).length;
@@ -402,15 +532,15 @@ export function Wall({
 
         const source = sourceOf(sourceId);
         if (!source) {
-            return <div className="cell-msg"><b>Источник удалён</b>{sourceId}</div>;
+            return <StaticStatus name={sourceId} view={STATIC_STATUS.removed(sourceId)} />;
         }
 
         if (source.kind === 'virtual' && !source.active && !source.offline) {
-            return <div className="cell-msg"><b>{source.name}</b>модуль не запущен</div>;
+            return <StaticStatus name={source.name} view={STATIC_STATUS.moduleOff} />;
         }
 
         if (source.kind === 'camera' && source.viewStreams.length === 0) {
-            return <div className="cell-msg"><b>{source.name}</b>нет потока для просмотра</div>;
+            return <StaticStatus name={source.name} view={STATIC_STATUS.noStream} />;
         }
 
         // Плеер ещё не поднят: ход виден в планке экрана, в самой ячейке — пусто
@@ -507,6 +637,7 @@ export function Wall({
                         <div
                             key={key}
                             data-cell={cell.id}
+                            data-key={key}
                             className={[
                                 'cell',
                                 empty ? 'is-off' : '',
@@ -600,11 +731,12 @@ export function Wall({
                 })}
             </div>
 
-            {covered && (
-                <div className="wall-switching" role="status" aria-label="Переключение">
-                    {/* Та же полоска, что у сплэша приложения (index.html) */}
-                    <div className="boot-bar" />
-                </div>
+            {veil !== 'off' && (
+                <div
+                    className={`wall-switching${veil === 'out' ? ' is-out' : ''}`}
+                    role="status"
+                    aria-label="Переключение"
+                />
             )}
         </div>
     );

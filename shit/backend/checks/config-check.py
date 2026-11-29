@@ -26,8 +26,12 @@ from app.services.config_import import import_backups  # noqa: E402
 from app.services.config_store import ConfigStore, check_refs, digest  # noqa: E402
 
 
+# Места профилей — устройства системы: платы из резервной копии
+DEVICES: list[dict] = []
+
+
 def fresh(name: str) -> ConfigStore:
-    return ConfigStore(f"{TMP}/{name}/config.db", f"{TMP}/{name}/assets")
+    return ConfigStore(f"{TMP}/{name}/config.db", f"{TMP}/{name}/assets", lambda: DEVICES)
 
 
 def main(backup: Path) -> None:
@@ -38,13 +42,14 @@ def main(backup: Path) -> None:
     print("places:", result["places"])
     print("collisions:", result["collisions"])
     print("warnings:", result["warnings"])
-    assert entities and result["bindings"], "import produced nothing"
+    assert entities and result["places"], "import produced nothing"
     assert not any(k == "neural_config" and "model_path" in b for (k, _), b in entities.items())
     assert not any(k == "projection" and "versions" in b for (k, _), b in entities.items())
+    DEVICES.extend({"id": p["device_id"], "ip": "board", "name": p["host"], "modules": ["neural", "birdview"]} for p in result["places"])
+    place = result["places"][0]["device_id"]
+    assert all(body.get("place") in (None, place) for (kind, _), body in entities.items() if isinstance(body, dict) and kind != "layout")
 
     v1 = a.create_version("stand", "Стенд", entities, label="копия")
-    for place, binding in result["bindings"].items():
-        a.put("stand", "binding", place, binding)
     a.set_active("stand")
     eff = a.effective()
     print("broken:", json.dumps(eff["broken"], ensure_ascii=False, indent=1))
@@ -70,7 +75,7 @@ def main(backup: Path) -> None:
     body = copy.deepcopy(entities[("camera", c0)])
     body["camera"]["ip_adress"] = "10.0.0.99"
     assert a.put("stand", "camera", c0, body) == "replace"
-    assert a.put("stand", "camera", "camera_extra", {"place": "board-1", "camera": {"id": "camera_extra"}, "streams": {}}) == "add"
+    assert a.put("stand", "camera", "camera_extra", {"place": place, "camera": {"id": "camera_extra"}, "streams": {}}) == "add"
     assert a.remove("stand", "camera", c1) == "remove"
     eff = a.effective()
     assert eff["entities"]["camera"][c0]["state"] == "replaced"
@@ -81,38 +86,28 @@ def main(backup: Path) -> None:
     assert a.put("stand", "camera", c0, entities[("camera", c0)]) == "profile", "identical body must drop the override"
     assert a.put("stand", "camera", c0, body) == "replace"
 
-    # Профиль поменял заменённую камеру: пометка «в профиле новее», отличие живо
-    newer = dict(entities)
-    changed = copy.deepcopy(entities[("camera", c0)])
-    changed["camera"]["display_name"] = "из профиля"
-    newer[("camera", c0)] = changed
-    v2 = a.create_version("stand", "Стенд", newer, label="новее")
-    eff = a.effective()
-    assert eff["entities"]["camera"][c0]["profile_newer"] and eff["entities"]["camera"][c0]["body"] == body
-    a.select_version("stand", v1["id"])
-    assert "profile_newer" not in a.effective()["entities"]["camera"][c0]
-
-    # Откат: сбой внутри транзакции не оставляет ни версии, ни потерь в паспорте
-    before = (len(a.profiles()[0]["versions"]), a.passport("stand"))
+    # Сбой внутри транзакции не оставляет ни версии, ни потерь в изменениях
+    before = (len(a.profiles()[0]["versions"]), a.changes("stand"))
     try:
         with a._tx() as db:
             a.create_version("stand", "Стенд", {**entities, ("layout", "x"): {"name": "x"}})
-            db.execute("DELETE FROM passport")
+            db.execute("DELETE FROM changes")
             raise RuntimeError("power loss")
     except RuntimeError:
         pass
-    assert (len(a.profiles()[0]["versions"]), a.passport("stand")) == before
+    assert (len(a.profiles()[0]["versions"]), a.changes("stand")) == before
     assert a.profile("stand")["version_id"] == v1["id"]
 
-    # «В профиль» и «Сохранить машину как профиль»
-    v3 = a.promote("stand", "camera", c0)
-    assert ("camera", c0) not in a.passport("stand")
-    assert a.version_entities(v3["id"])[("camera", c0)] == body
-    v4 = a.fold("stand")
-    assert {k for k, _ in a.passport("stand")} == {"binding"}
-    folded = a.version_entities(v4["id"])
-    assert ("camera", "camera_extra") in folded and ("camera", c1) not in folded
+    # «Сохранить версию»: рабочее состояние становится новой выбранной версией, изменений после неё нет
+    v2 = a.save_version("stand", "проверка")
+    assert a.changes("stand") == {} and a.profile("stand")["version_id"] == v2["id"]
+    folded = a.version_entities(v2["id"])
+    assert folded[("camera", c0)] == body and ("camera", "camera_extra") in folded and ("camera", c1) not in folded
     assert a.effective()["removed"] == []
+    # Откат к v1 заменяет рабочее состояние версией и отбрасывает изменения
+    a.put("stand", "camera", c0, entities[("camera", c0)])
+    a.rollback("stand", v1["id"])
+    assert a.changes("stand") == {} and a.effective()["entities"]["camera"][c0]["body"] == entities[("camera", c0)]
 
     # Битый контур: зона, которой нет в каталоге конфигурации
     bodies = {kind: {} for kind in ("neural_config", "camera", "video_stream")}
@@ -136,7 +131,7 @@ def surround_check(backup: Path) -> None:
 
     store = config_store.get_store()
     bodies = {k: {key: e["body"] for key, e in v.items()} for k, v in store.effective()["entities"].items()}
-    part = config_sync.PART_BUILDERS["surround"](bodies, "board-1")
+    part = config_sync.PART_BUILDERS["surround"](bodies, next(iter(bodies["place"])))
     with tarfile.open(backup) as tar:
         def read(name: str):
             return json.load(tar.extractfile(next(m for m in tar.getmembers() if m.name.endswith(name))))
@@ -185,9 +180,9 @@ def neural_check(backup: Path) -> None:
 
     store = config_store.get_store()
     eff = store.effective()
-    device_id = eff["entities"]["binding"]["board-1"]["body"]["device_id"]
+    device_id = next(iter(eff["entities"]["place"]))
     bodies = {k: {key: e["body"] for key, e in v.items()} for k, v in eff["entities"].items()}
-    part = config_sync.PART_BUILDERS["neural"](bodies, "board-1")
+    part = config_sync.PART_BUILDERS["neural"](bodies, device_id)
 
     # Плата восстановит из части ровно свои файлы: первая отправка ничего не пересоберёт
     with tarfile.open(backup) as tar:
@@ -272,15 +267,14 @@ def cameras_check(backup: Path) -> None:
 
     store = config_store.get_store()
     store.set_active("stand-102")
-    device_id = store.effective()["entities"]["binding"]["board-1"]["body"]["device_id"]
-    registry._devices[device_id] = {"id": device_id, "ip": "board", "name": "Стенд", "modules": ["neural", "birdview"]}
+    device_id = next(iter(store.effective()["entities"]["place"]))
 
     # Часть cameras повторяет nvr/configurations.json платы: первая отправка ничего не меняет
     with tarfile.open(backup) as tar:
         member = next(m for m in tar.getmembers() if m.name.endswith("varan/nvr/configurations.json"))
         nvr = json.load(tar.extractfile(member))
     bodies = {k: {key: e["body"] for key, e in v.items()} for k, v in store.effective()["entities"].items()}
-    part = config_sync.PART_BUILDERS["cameras"](bodies, "board-1")
+    part = config_sync.PART_BUILDERS["cameras"](bodies, device_id)
     assert sorted(part, key=lambda c: c["camera"]["id"]) == sorted(nvr["cameras"], key=lambda c: c["camera"]["id"])
 
     board = {"cameras": None}
@@ -323,7 +317,7 @@ def cameras_check(backup: Path) -> None:
     assert client.delete("/api/cameras/camera_new?device=elsewhere").status_code == 409
     assert client.delete(f"/api/cameras/camera_new?device={device_id}").status_code == 200
     assert "camera_new" not in board["cameras"]
-    assert store.passport("stand-102").get(("camera", "camera_new")) is None
+    assert store.changes("stand-102").get(("camera", "camera_new")) is None
 
 
 def sync_check() -> None:
@@ -353,7 +347,7 @@ def sync_check() -> None:
     config_sync.PART_BUILDERS["probe"] = lambda bodies, place: {"_assets": {"m.rknn": model}}
     sync = config_sync.ConfigSync()
     sync._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    bound = next(iter(store.effective()["entities"]["binding"].values()))["body"]["device_id"]
+    bound = next(iter(store.effective()["entities"]["place"]))
 
     async def run() -> None:
         sync.on_polled({"id": bound, "ip": "board"}, {"config_revision": board["revision"]})
@@ -397,14 +391,21 @@ def api_check(backup: Path, expected_hash: str) -> None:
     assert r.status_code == 200, r.text
     assert r.json()["version"]["hash"] == expected_hash
     assert client.get("/api/config/profiles").json()["active"] == "stand-102"
+    # Плата из копии — устройство системы: оно и есть место профиля
+    from app.services.devices import registry
+    for place in r.json()["places"]:
+        registry._devices[place["device_id"]] = {"id": place["device_id"], "ip": "board", "name": place["host"], "modules": ["neural", "birdview"]}
     r = client.put("/api/config/entities/layout/Новая сетка", json={"name": "Новая сетка", "activeCells": {}})
     assert r.json() == {"state": "add"}, r.text
     assert client.get("/api/config/effective").json()["entities"]["layout"]["Новая сетка"]["state"] == "added"
+    # Экспорт без версии — рабочее состояние с несохранёнными изменениями
     r = client.get("/api/config/profiles/stand-102/export")
-    assert r.status_code == 200 and r.headers["content-disposition"].endswith('stand-102-v1.varan"')
-    r = client.post("/api/config/load", files={"file": ("p.varan", r.content)})
-    assert r.status_code == 200 and r.json()["version"]["created"] is False, r.text
-    assert client.post("/api/config/passport/fold").status_code == 200
+    assert r.status_code == 200 and r.headers["content-disposition"].endswith('stand-102-v1+.varan"')
+    r = client.get("/api/config/profiles/stand-102/export?version_id=" + str(get_store().profile("stand-102")["version_id"]))
+    loaded = client.post("/api/config/load", files={"file": ("p.varan", r.content)})
+    assert loaded.status_code == 200 and loaded.json()["version"]["created"] is False, loaded.text
+    snapshot = machine_config._library_snapshot("stand-102")
+    assert client.post("/api/config/profiles/stand-102/versions", json={"context": snapshot["context"], "revision": snapshot["revision"]}).status_code == 200
     assert len(client.get("/api/config/profiles").json()["profiles"][0]["versions"]) == 2
     assert client.put("/api/config/entities/nope/x", json={}).status_code == 400
 

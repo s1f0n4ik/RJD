@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isTransient, type ErrorInfo, type StreamFault } from '../../components/webrtc/error-codes';
+import { isTransient, ruText, type ErrorInfo, type StreamFault } from '../../components/webrtc/error-codes';
 import {
     useWebRTCPlayer,
     type PlayerMessage,
@@ -19,7 +19,9 @@ import { drawDetections, markForSource, type Detection, type Track } from '../..
 import type { ViewStream } from './sources';
 import { formatDeviceDate, formatDeviceTime } from '../../app/useDeviceClock';
 import { Icon } from '../../app/Icons';
-import { CellFlash, CellState, LostPlate, useFlash } from './CellOverlays';
+import { useFlash } from './CellOverlays';
+import { CellNote, CellStatus } from './CellStatus';
+import { playerStatusView } from './cellStatusModel';
 import type { Overlays } from './model';
 
 // Ключ потока коррекции: надстройка камеры перехватывает сессию по нему
@@ -139,7 +141,7 @@ export function CellPlayer({
     const switchingRef = useRef(false);
     switchingRef.current = switching;
 
-    const { flash, show: showNote, hide: hideNote } = useFlash();
+    const { flash, show: showNote } = useFlash();
 
     const settle = useCallback(() => {
         setSwitching(false);
@@ -187,22 +189,18 @@ export function CellPlayer({
 
             // Просьба не выполнена: намерение снимаем, чтобы интерфейс не врал
             onCorrectedChange(false);
-            showNote(typeof msg.description === 'string' && msg.description
-                ? `Коррекция недоступна: ${msg.description}`
-                : 'Камера не смогла включить коррекцию');
+            // Причина от устройства бывает на английском: такую оператору не показываем
+            const why = ruText(msg.description, '');
+            showNote(why ? `Коррекция недоступна: ${why}` : 'Камера не смогла включить коррекцию');
         }
     }, [onCorrectedChange, settle, showNote]);
 
     const stream = corrected ? CORRECTION_STREAM : streamKey;
 
-    // Причина, по которой камера не даёт поток: из состояния платы, плеер её не слышит.
-    // Время часов платы с браузером не сверено, отсчёт ведём с первого замеченного отказа
+    // Причина, по которой камера не даёт поток: из состояния платы, плеер её не слышит
     const shownFault = corrected ? null : fault;
-    const faultSince = useRef<{ code: number; at: number } | null>(null);
-    if (!shownFault) faultSince.current = null;
-    else if (faultSince.current?.code !== shownFault.code) faultSince.current = { code: shownFault.code, at: Date.now() };
 
-    const { status, errorInfo, attempt, grantedStream, videoRef, stats, send, lostAt } = useWebRTCPlayer({
+    const { status, errorInfo, attempt, grantedStream, videoRef, stats, send, lostAt, retry, accepted } = useWebRTCPlayer({
         cameraId,
         stream,
         signalingUrl,
@@ -411,13 +409,13 @@ export function CellPlayer({
                 </div>
             )}
 
-            {!live && (offlineSince !== null
-                ? <LostPlate text="устройство не отвечает" since={offlineSince} />
-                : shownFault && faultSince.current
-                ? <LostPlate text={shownFault.label} since={faultSince.current.at} title={shownFault.text} />
-                : lostAt !== null
-                    ? <LostPlate text="нет сигнала" since={lostAt} title={errorInfo?.text} />
-                    : <CellState status={status} error={errorInfo} attempt={attempt} />)}
+            {!live && (
+                <CellStatus
+                    view={playerStatusView({
+                        status, error: errorInfo, attempt, lostAt, retry, accepted, offlineSince, fault: shownFault,
+                    })}
+                />
+            )}
 
             {detectionsOn && overlays.sources && legend.length > 0 && (
                 <div className={`cellv-legend${overlays.time ? ' is-raised' : ''}`}>
@@ -470,7 +468,7 @@ export function CellPlayer({
                 </div>
             )}
 
-            {live && flash && <CellFlash flash={flash} onClose={hideNote} />}
+            {live && flash && <CellNote tone={flash.tone} text={flash.text} code={flash.code} />}
         </div>
     );
 }

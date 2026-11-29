@@ -34,11 +34,12 @@ class Records(logging.Handler):
 async def main():
     records = Records()
     lifecycle_module.logger.addHandler(records)
-    store = ConfigStore(str(Path(temporary.name) / "config.db"), str(Path(temporary.name) / "assets"))
+    # Места профилей — устройства системы; участников первых переходов задаёт подмена
+    devices: list[dict] = []
+    store = ConfigStore(str(Path(temporary.name) / "config.db"), str(Path(temporary.name) / "assets"), lambda: devices)
     atexit.register(store.close)
     for name in ("old", "new"):
-        store.create_version(name, name, {("place", "board"): {"modules": []}})
-        store.put(name, "binding", "board", {"device_id": name + "-board"})
+        store.create_version(name, name, {("place", "board"): {"off": []}})
     store.set_active("old")
     participants = [{"id": name, "base": "http://" + name, "modules": [name] if name != "board" else ["cameras", "neural", "surround"],
                      "package": {"revision": name + "-revision", "parts": {}}}
@@ -156,17 +157,18 @@ async def main():
     count = len(calls)
     await resumed_again.advance()
     assert len(calls) == count
-    store.put("new", "place", "board", {"modules": []})
-    version = store.create_version("new", "new", {("place", "board"): {"modules": []}, ("machine", "settings"): {}}, select=False)
+    store.put("new", "place", "board", {"off": ["neural"]})
+    version = store.create_version("new", "new", {("place", "board"): {"off": []}, ("machine", "settings"): {}}, select=False)
     assert store.profile("new")["version_id"] != version["id"]
     seen_previous = []
 
-    def changed_participants(profile, previous):
+    def changed_participants(profile, previous, known):
         seen_previous.extend(previous)
         return copy.deepcopy(participants)
 
+    devices.append({"id": "new-board", "name": "new-board", "modules": []})
     resumed_again._participants = changed_participants
-    await resumed_again.switch("new", edit=lambda: store.put("new", "binding", "board", {"device_id": "replacement-board"}))
+    await resumed_again.switch("new", edit=lambda: store.put("new", "layout", "x", {"name": "x"}))
     assert seen_previous == ["new-board"]
     await resumed_again.advance()
     assert resumed_again.status()["phase"] == "complete"
@@ -226,17 +228,16 @@ async def main():
     await resumed_after_start.advance()
     assert resumed_after_start.status()["phase"] == "complete"
     lifecycle_module.registry = types.SimpleNamespace(get=lambda device_id: {"ip": "127.0.0.1"})
-    store.create_version("surround", "surround", {("place", "board"): {"modules": ["birdview"]},
-                                                 ("projection", "p1"): {"place": "board"}})
-    store.put("surround", "binding", "board", {"device_id": "surround-board"})
+    devices[:] = [{"id": "board", "name": "board", "modules": ["birdview"]}]
+    store.create_version("surround", "surround", {("projection", "p1"): {"place": "board"}})
     try:
-        ProfileLifecycle(lambda: store)._participants("surround", {})
+        ProfileLifecycle(lambda: store)._participants("surround", {}, {})
         raise AssertionError("A projection without preset was accepted")
     except ConfigError as error:
         assert "p1 has no preset" in str(error)
     assert any(item["kind"] == "projection" and item["key"] == "p1" and item["field"] == "preset" for item in store.effective("surround")["broken"])
     store.put("surround", "projection", "p1", {"place": "board", "preset": "p"})
-    ProfileLifecycle(lambda: store)._participants("surround", {})
+    ProfileLifecycle(lambda: store)._participants("surround", {}, {})
     # Неизвестный мастеру модуль платы — предупреждение в журнале; webrtc — известная часть без модуля, о ней молчим
     unknown = [text for level, text in records.lines if level == logging.WARNING and "does not know" in text]
     assert unknown and all("future" in text and "board" in text for text in unknown), records.lines

@@ -109,7 +109,7 @@ async def main():
         assert len([x for x in calls if x[2] == "/config"]) == 2
         await sync.push_services()
         assert len([x for x in calls if x[2] == "/config"]) == 2
-        before = store.passport("stand")
+        before = store.changes("stand")
         for fn, args in ((configurations.put_gateway_module, ("can", {"bad": True})),
                          (configurations.put_configuration_rules, ("rsm-2000", {"bad": True}))):
             try:
@@ -117,7 +117,7 @@ async def main():
                 raise AssertionError("Invalid source saved")
             except HTTPException as error:
                 assert error.status_code == 422
-            assert store.passport("stand") == before
+            assert store.changes("stand") == before
         await configurations.put_gateway_module("can", {"tx_detections": {"pgn": 30}})
         can = received["gateway"]["integrations"]["rsm-2000"]["modules"]["can"]
         assert can == {"enabled": False, "tx_detections": {"pgn": 30, "addr": 20}}

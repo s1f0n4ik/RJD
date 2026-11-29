@@ -1,10 +1,10 @@
 #pragma once
 
-#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "camera-extension.h"
 #include "correction-pipeline.h"
@@ -71,7 +71,9 @@ namespace neural {
 		std::unique_ptr<UCorrectionPipeline> m_correction;
 		std::mutex m_correction_mutex;
 
-		std::atomic<bool> m_correction_building{ false };
+		// Сборка идёт и клиенты, ждущие её ответа; под m_correction_mutex
+		bool m_correction_building = false;
+		std::vector<std::string> m_correction_waiters;
 		std::thread m_correction_thread;
 	};
 

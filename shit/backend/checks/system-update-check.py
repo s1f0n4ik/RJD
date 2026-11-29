@@ -109,7 +109,7 @@ async def run() -> None:
 
         # Во время обновления записи через API отвергаются, чтение и ручки обновления работают
         fake.busy = True
-        locked = await api.put("/api/config/profiles/p/passport", json={"context": "c", "revision": "r", "changes": []})
+        locked = await api.put("/api/config/profiles/p/changes", json={"context": "c", "revision": "r", "changes": []})
         assert locked.status_code == 409 and locked.json()["detail"] == "System update is running", locked.text
         assert (await api.post("/api/config/active", json={"profile_id": "p"})).status_code == 409
         assert (await api.post("/api/update/cancel", headers=admin)).status_code == 200

@@ -45,10 +45,31 @@ class Sync:
         return [{"device_id": "fixture-device", "state": "ok"}]
 
 
+class Lifecycle:
+    # Переход профиля: правка применяется в транзакции, вызовы считаются
+    switches = 0
+
+    def __init__(self, store):
+        self.store = store
+
+    def status(self):
+        return self.store.profile_transition()
+
+    async def switch(self, profile_id, integration_id=None, edit=None, expected_transition_id=None):
+        self.switches += 1
+        with self.store.transaction():
+            if edit:
+                edit()
+        return {"phase": "complete"}
+
+
 with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, ExitStack() as cleanup:
-    store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"))
+    # Места профилей — устройства системы
+    devices = [{"id": "main", "name": "Основной модуль", "ip": "10.0.0.2", "modules": ["neural", "birdview"]}]
+    store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"), lambda: devices)
     cleanup.callback(store.close)
     sync = Sync()
+    lifecycle = Lifecycle(store)
     camera = {"place": "main", "camera": {"id": "camera_1", "display_name": "Камера, вперёд", "ip_adress": "192.0.2.41", "port": "554", "user": "operator", "password": "fixture-only", "production": 2},
               "streams": {"stream_1": {"channel": 1, "substream": 1, "purposes": ["view", "neural", "record", "birdview"], "latency": 0, "use_udp": False, "reconnect": 10, "record_path": "/storage/internal", "segment": 600}}}
     neural = {"name": "Объекты пути", "model_file": "fixture.rknn", "classes": {"0": {"name": "Предмет", "superclass": "obstacle"}}, "superclasses": {"obstacle": {"name": "Препятствие", "color": "#9f93f5"}}, "thresholds": {"confidence": .45, "nms": .5}, "tracker": {"type": "iou", "min_hits": 3}, "zones": [{"id": 1, "name": "На пути", "color": "#68a5ff", "threshold": .2}]}
@@ -57,7 +78,6 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
                   "cameras": {"front": {"name": "Впереди", "region": [100, 40, 600, 340], "camera_id": "camera_1"}, "rear": {"name": "Сзади", "region": [500, 220, 600, 340], "camera_id": "camera_2"}},
                   "top": {"resolution": {"width": 1280, "height": 640}}, "surround": {"resolution": {"width": 1920, "height": 1080}}}
     base = {
-        ("place", "main"): {"name": "Основной модуль", "modules": ["neural", "birdview"]},
         ("camera", "camera_1"): camera,
         ("camera", "camera_2"): {**copy.deepcopy(camera), "camera": {**camera["camera"], "id": "camera_2", "display_name": "Камера, назад", "ip_adress": "192.0.2.42"}},
         ("neural_config", "path-a"): neural,
@@ -67,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         ("projection", "scheme"): projection,
         ("surround_output", "main"): {"active": "scheme", "configs": {"scheme": {"cameras": {"front": "camera_1", "rear": "camera_2"}, "fps": 20, "dual_output": True, "stream_id": "birdview_linker", "stream_name": "Круговой обзор"}}},
         ("layout", "Рабочее место"): {"name": "Рабочее место", "gridSize": "custom", "customCells": cells, "customGridRows": 3, "customGridCols": 3, "activeCells": {"0": "birdview_linker", "1": "camera_1", "2": "camera_2"}, "timestamp": 1},
-        ("machine", "settings"): {"active_integration": "rsm-2000", "tz_offset_min": 180},
+        ("machine", "settings"): {"active_integration": "rsm-2000"},
         ("integration", "rsm-2000"): {"modules": {"can": {"enabled": True, "iface": "can0", "bitrate": 250000}}},
         ("rules", "rsm-2000"): protocol.RsmSettings().model_dump(),
     }
@@ -75,8 +95,6 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
     other = {**copy.deepcopy(base), ("machine", "settings"): {"active_integration": "iskra"}, ("integration", "iskra"): {"modules": {"modbus": {"device": "/dev/ttyS0", "baud": 115200}}}, ("rules", "iskra"): protocol.IskraSettings().model_dump()}
     store.create_version("profile-b", "Профиль Б", other)
     store.set_active("profile-a")
-    for profile in ("profile-a", "profile-b"):
-        store.put(profile, "binding", "main", {"device_id": "fixture-device"})
     changed_camera = copy.deepcopy(camera)
     changed_camera["camera"]["ip_adress"] = "192.0.2.99"
     store.put("profile-a", "camera", "camera_1", changed_camera)
@@ -92,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
 
     app = FastAPI()
     app.include_router(machine_config.router, prefix="/api")
-    with patch.object(machine_config, "get_store", lambda: store), patch.object(machine_config, "sync", sync), patch.object(machine_config, "_master", master), patch.object(machine_config.lifecycle, "status", store.profile_transition), TestClient(app, headers=admin_headers()) as client:
+    with patch.object(machine_config, "get_store", lambda: store), patch.object(machine_config, "sync", sync), patch.object(machine_config, "_master", master), patch.object(machine_config, "lifecycle", lifecycle), TestClient(app, headers=admin_headers()) as client:
         def workspace(profile="profile-a"):
             response = client.get(f"/api/config/profiles/{profile}/workspace")
             assert response.status_code == 200, response.text
@@ -100,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
 
         def save(changes, profile="profile-a", snapshot=None):
             snapshot = snapshot or workspace(profile)
-            return client.put(f"/api/config/profiles/{profile}/passport", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": changes})
+            return client.put(f"/api/config/profiles/{profile}/changes", json={"context": snapshot["context"], "revision": snapshot["revision"], "changes": changes})
 
         current = workspace()
         assert current["base"]["camera"]["camera_1"]["camera"]["ip_adress"] == "192.0.2.41"
@@ -110,18 +128,22 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         if destination := os.environ.get("RJD_LIBRARY_FIXTURES"):
             Path(destination).write_text(json.dumps({"profiles": client.get("/api/config/profiles").json(), "status": client.get("/api/config/status").json(), "workspaces": {"profile-a": current, "profile-b": workspace("profile-b")}}, ensure_ascii=False), encoding="utf-8")
         assert client.get("/api/config/profiles/missing/workspace").status_code == 404
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Машина Б", "serial": "42"}}], "profile-b").status_code == 200
+        slot = base[("neural_slot", "stream-a|path-a")]
+        # Правка не загруженного профиля на платы не уходит
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 12}}], "profile-b").status_code == 200
         assert sync.pushes == 0 and store.active_profile() == "profile-a"
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Машина А"}}]).status_code == 200
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 10}}]).status_code == 200
         assert sync.pushes == 1
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Устаревший черновик"}}], snapshot=current).status_code == 409
-        before = copy.deepcopy(store.passport("profile-a"))
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 9}}], snapshot=current).status_code == 409
+        before = copy.deepcopy(store.changes("profile-a"))
         broken = {**changed_camera, "place": "missing"}
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Не сохранять"}}, {"kind": "camera", "key": "camera_1", "body": broken}]).status_code == 422
-        assert store.passport("profile-a") == before
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 8}}, {"kind": "camera", "key": "camera_1", "body": broken}]).status_code == 422
+        assert store.changes("profile-a") == before
         assert save([{"kind": "camera", "key": "camera_1", "body": {**changed_camera, "camera": {**camera["camera"], "port": "70000"}}}]).status_code == 422
         assert save([{"kind": "machine", "key": "settings", "body": {"active_integration": "iskra"}}]).status_code == 409
-        store.put("profile-a", "machine", "settings", {"active_integration": "iskra", "tz_offset_min": 180})
+        # Карточка машины одна на машину: в профиль она не пишется
+        assert save([{"kind": "machine", "key": "identity", "body": {"series": "АС-01"}}]).status_code == 422
+        store.put("profile-a", "machine", "settings", {"active_integration": "iskra"})
         defaults = workspace()["rules_defaults"]
         assert "rsm-2000" in defaults and "iskra" in defaults
         assert isinstance(defaults["rsm-2000"]["table"]["cameras"], dict)
@@ -129,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         assert save([{"kind": "machine", "key": "settings", "reset": True}]).status_code == 409
         store.reset("profile-a", "machine", "settings")
         assert save([{"kind": "camera", "key": "camera_1", "reset": True}]).status_code == 200
-        assert ("camera", "camera_1") not in store.passport("profile-a")
+        assert ("camera", "camera_1") not in store.changes("profile-a")
         assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**base[("neural_slot", "stream-a|path-a")], "fps": 0}}]).status_code == 422
         rules = protocol.RsmSettings().model_dump()
         rules["table"]["models"] = {"path-a": {"classes": {"0": 2}, "superclasses": {}}, "path-b": {"classes": {"0": 3}, "superclasses": {}}}
@@ -155,24 +177,49 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
             return result
 
         valid_rules = protocol.RsmSettings().model_dump()
-        before = copy.deepcopy(store.passport("profile-a"))
+        before = copy.deepcopy(store.changes("profile-a"))
         with patch.object(machine_config, "_master", concurrent_switch):
             assert save([{"kind": "rules", "key": "rsm-2000", "body": valid_rules}]).status_code == 409
-        assert store.passport("profile-a") == before
+        assert store.changes("profile-a") == before
         store.set_active("profile-a")
         snapshot = workspace("profile-b")
-        store.create_version("profile-b", "Профиль Б", {**other, ("machine", "identity"): {"name": "Новая версия"}})
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Старая версия"}}], "profile-b", snapshot).status_code == 409
+        store.create_version("profile-b", "Профиль Б", {**other, ("neural_slot", "stream-a|path-a"): {**slot, "fps": 5}})
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 6}}], "profile-b", snapshot).status_code == 409
         snapshot = workspace()
         store.save_profile_transition({"id": "transition-check", "profile_id": "profile-b", "phase": "loading"})
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Переход"}}], snapshot=snapshot).status_code == 409
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Переход"}}], "profile-b").status_code == 409
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 7}}], snapshot=snapshot).status_code == 409
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 7}}], "profile-b").status_code == 409
         store.save_profile_transition({"id": "transition-check", "profile_id": "profile-b", "phase": "repairing"})
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Исправлено"}}], "profile-b").status_code == 200
-        assert save([{"kind": "machine", "key": "identity", "body": {"name": "Чужой паспорт"}}]).status_code == 409
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 7}}], "profile-b").status_code == 200
+        assert save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 7}}]).status_code == 409
         store.save_profile_transition({"id": "transition-check", "profile_id": "profile-b", "phase": "complete"})
         sync.error = "fixture delivery failure"
-        response = save([{"kind": "machine", "key": "identity", "body": {"name": "Сохранено, ожидает применения"}}])
+        response = save([{"kind": "neural_slot", "key": "stream-a|path-a", "body": {**slot, "fps": 11}}])
         assert response.status_code == 200 and response.json()["application_error"] == sync.error
-        assert store.effective()["entities"]["machine"]["identity"]["body"]["name"] == "Сохранено, ожидает применения"
+        assert store.effective()["entities"]["neural_slot"]["stream-a|path-a"]["body"]["fps"] == 11
+        sync.error = None
+        listed = {item["id"]: item for item in client.get("/api/config/profiles").json()["profiles"]}
+        assert listed["profile-a"]["integration"] == "rsm-2000" and listed["profile-b"]["integration"] == "iskra"
+        assert listed["profile-a"]["changes"] == len(store.changes("profile-a")) > 0
+        # Места — устройства системы: профиль только выключает модули, которые устройство умеет
+        assert save([{"kind": "place", "key": "rear", "body": {"off": []}}]).status_code == 422
+        assert save([{"kind": "place", "key": "main", "body": {"off": ["record"]}}]).status_code == 422
+        assert save([{"kind": "place", "key": "main", "body": {"name": "Основной модуль", "modules": ["neural"]}}]).status_code == 422
+        # Модули места у загруженного профиля меняют то, что запускается на плате, — переходом, а не доставкой
+        pushes = sync.pushes
+        assert save([{"kind": "place", "key": "main", "body": {"off": ["birdview"]}}]).status_code == 200
+        assert lifecycle.switches == 1 and sync.pushes == pushes
+        place = workspace()["entities"]["place"]["main"]
+        assert place["state"] == "added" and place["body"] == {"name": "Основной модуль", "available": ["neural", "birdview"], "modules": ["neural"]}
+        # Те же модули повторно — без перехода; у не загруженного профиля — без перехода
+        assert save([{"kind": "place", "key": "main", "body": {"off": ["birdview"]}}]).status_code == 200
+        assert save([{"kind": "place", "key": "main", "body": {"off": ["neural"]}}], "profile-b").status_code == 200
+        assert lifecycle.switches == 1
+        # Все модули снова включены — как по умолчанию: записи места нет
+        assert save([{"kind": "place", "key": "main", "body": {"off": []}}]).status_code == 200
+        assert lifecycle.switches == 2 and ("place", "main") not in store.changes("profile-a")
+        # Устройство убрали из системы: места нет, его камеры, потоки и 360 остаются ошибками ссылок
+        devices.clear()
+        lost = {(item["kind"], item["field"]) for item in workspace()["broken"]}
+        assert {("camera", "place"), ("video_stream", "place"), ("projection", "place"), ("surround_output", "key")} <= lost, lost
 print("library-workspace-check: OK")

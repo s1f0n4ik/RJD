@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from app.routers import remote
 from app.services import remote_settings
 from app.services.auth import SESSION_COOKIE, create_access_token
-from app.services.config_store import get_store
+from app.services.config_store import ConfigStore
 from app.services.config_sync import build_packages
 
 logging.disable(logging.ERROR)
@@ -99,9 +99,10 @@ def main() -> None:
     SERVER.unlink()
 
     # Пакет платы: без правок части webrtc нет и ревизия та же, что без файла настроек
-    store = get_store()
-    store.create_version("stand", "stand", {("place", "board-1"): {"modules": []}, ("camera", "camera_1"): {"place": "board-1"}})
-    store.put("stand", "binding", "board-1", {"device_id": "board"})
+    # Место — устройство системы: плата «board» из реестра, камера на ней
+    devices = [{"id": "board", "name": "Плата", "ip": "127.0.0.1", "modules": ["neural"]}]
+    store = ConfigStore(str(TMP / "config.db"), str(TMP / "assets"), lambda: devices)
+    store.create_version("stand", "stand", {("place", "board"): {"off": []}, ("camera", "camera_1"): {"place": "board"}})
     store.set_active("stand")
     SETTINGS.unlink()
     baseline = build_packages(store)["board"]["package"]

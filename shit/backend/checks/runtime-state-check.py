@@ -50,15 +50,15 @@ class Board:
 
 async def main():
     with tempfile.TemporaryDirectory(prefix="runtime-state-check-") as folder:
-        store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"))
+        # Место — устройство системы с тех. зрением и 360
+        store = ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"),
+                            lambda: [{"id": BOARD, "name": BOARD, "modules": ["neural", "birdview"]}])
         store.create_version("p", "P", {
-            ("place", "board"): {"modules": ["neural", "birdview"]},
-            ("camera", "camera_a"): {"place": "board", "camera": {"id": "camera_a"},
+            ("camera", "camera_a"): {"place": BOARD, "camera": {"id": "camera_a"},
                                      "streams": {"stream_1": {"purposes": ["view"]}, "stream_2": {"purposes": []}}},
-            ("neural_slot", "s1"): {"place": "board", "stream_id": "st", "config_id": "cfg"},
-            ("surround_output", "board"): {"active": "exp1", "configs": {}},
+            ("neural_slot", "s1"): {"place": BOARD, "stream_id": "st", "config_id": "cfg"},
+            ("surround_output", BOARD): {"active": "exp1", "configs": {}},
         })
-        store.put("p", "binding", "board", {"device_id": BOARD})
         store.set_active("p")
         board = Board()
         online = {"status": "online"}

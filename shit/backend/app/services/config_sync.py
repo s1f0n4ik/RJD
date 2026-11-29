@@ -115,14 +115,12 @@ def build_packages(store: ConfigStore, profile_id: Optional[str] = None) -> dict
         return {}
     bodies = {kind: {key: e["body"] for key, e in items.items()} for kind, items in eff["entities"].items()}
     packages: dict[str, dict] = {}
-    for place, binding in bodies.get("binding", {}).items():
-        device_id = (binding or {}).get("device_id")
-        if not device_id or place not in bodies.get("place", {}):
-            continue
+    # Место — устройство системы: ключ места и есть id устройства
+    for place in bodies.get("place", {}):
         parts = {name: build(bodies, place) for name, build in PART_BUILDERS.items()}
         parts = {name: part for name, part in parts.items() if part is not None}
         assets = sorted(_asset_shas(parts))
-        packages[device_id] = {
+        packages[place] = {
             "place": place,
             "package": {"revision": digest({"parts": parts, "assets": assets}), "parts": parts, "assets": assets},
         }
@@ -136,7 +134,8 @@ def build_service_packages(store: ConfigStore, profile_id: Optional[str] = None)
     bodies = {kind: {key: entry["body"] for key, entry in entries.items()} for kind, entries in effective["entities"].items()}
     machine = bodies.get("machine", {}).get("settings", {})
     active = machine.get("active_integration") or ""
-    offset = machine.get("tz_offset_min", 180)
+    # Пояс один на машину: он в карточке машины, а не в профиле
+    offset = store.machine_card()["tz_offset_min"]
     if type(offset) is not int or not -720 <= offset <= 840:
         raise ValueError("tz_offset_min must be an integer in -720..840")
     source = {"gateway": {"active": active, "integrations": bodies.get("integration", {}), "time": {"tz_offset_min": offset}},

@@ -2,7 +2,7 @@ import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Icon, IconSprite } from './Icons';
 import { crumbsFor } from './nav';
-import { canOpen, useNav } from './role';
+import { canOpen, needsProfile, useNav } from './role';
 import { DownloadsPill } from './DownloadsPill';
 import { UpdatePill } from './UpdatePill';
 import { RemotePill } from './RemotePill';
@@ -10,6 +10,7 @@ import { useSystem } from './SystemContext';
 import { ToastProvider } from './Toast';
 import { formatDeviceTime, useDeviceClock } from './useDeviceClock';
 import { useSurroundStatus, type SurroundStatus } from './surroundStatus';
+import { EASE_OUT, reducedMotion } from './motion';
 import './shell.css';
 
 // Точка состояния у подраздела: поток калибровки идёт, вывод в эфире
@@ -28,7 +29,7 @@ interface AppShellProps {
 export function AppShell({ username, role, onLogout }: AppShellProps) {
     const [narrow, setNarrow] = useState(false);
     const { unixMs, source } = useDeviceClock();
-    const { connected, cameras, devices, gateway } = useSystem();
+    const { connected, cameras, devices, gateway, activeProfile } = useSystem();
     const { pathname } = useLocation();
     const surround = useSurroundStatus();
 
@@ -63,22 +64,36 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
         }
     }, [pathname, narrow, nav.length]);
 
-    // Смена экрана: новый экран проявляется со сдвигом 4 px
+    // Смена экрана — сдвиг по оси: новый экран приходит с 28 px и проявляется. Направление
+    // задаёт порядок пунктов рельсы: вниз по рельсе экран поднимается снизу, вверх — опускается.
+    // Прежний экран React уже снял, поэтому его ухода нет, только приход нового
+    const prevPath = useRef(pathname);
     useLayoutEffect(() => {
+        const before = prevPath.current;
+        prevPath.current = pathname;
         if (firstPath.current) {
             firstPath.current = false;
             return;
         }
         const screen = stageRef.current?.firstElementChild;
-        if (!screen || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        if (!screen || reducedMotion()) return;
+
+        const indexOf = (path: string) => nav.findIndex(item => (item.to === '/' ? path === '/' : path === item.to || path.startsWith(`${item.to}/`)));
+        const from = indexOf(before);
+        const to = indexOf(pathname);
+        const dir = from >= 0 && to >= 0 && to < from ? -1 : 1;
+
         screen.animate(
-            [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
-            { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' },
+            [{ opacity: 0, transform: `translateY(${dir * 28}px)` }, { opacity: 1, transform: 'none' }],
+            { duration: 280, easing: EASE_OUT },
         );
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pathname]);
 
     // Закрытый для роли адрес — на главную; проверка одна на все экраны
     if (!canOpen(pathname, role)) return <Navigate to="/" replace />;
+    // Без профиля его разделы закрыты: адрес ведёт к выбору профиля
+    if (activeProfile === null && needsProfile(pathname)) return <Navigate to={canOpen('/profiles', role) ? '/profiles' : '/'} replace />;
 
     const railItem = (item: (typeof nav)[number]) => (
         <div key={item.to} style={{ display: 'contents' }}>

@@ -1,14 +1,15 @@
-# Единое время изделия и часовой пояс активного профиля.
+# Единое время изделия и часовой пояс машины.
 
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, status
 
 from app.config import settings
-from app.services.config_store import ConfigError, get_store
+from app.services.config_store import get_store
 from app.services.config_sync import build_service_packages, sync
 from app.services.access import ADMIN, PUBLIC
 from pydantic import BaseModel, Field, StrictInt
@@ -19,28 +20,26 @@ logger = logging.getLogger(__name__)
 
 class TimeZone(BaseModel):
     tz_offset_min: StrictInt = Field(ge=-720, le=840)
-    profile_id: str
+    # Старый клиент присылает профиль; пояс теперь один на машину
+    profile_id: Optional[str] = None
 
 
 @router.put("/time/config", dependencies=ADMIN)
 async def set_time_zone(body: TimeZone) -> dict:
     store = get_store()
+    store.set_machine_card({**store.machine_card(), "tz_offset_min": body.tz_offset_min})
+    if not store.active_profile():
+        return {"saved": True, "applied": False, "tz_offset_min": body.tz_offset_min}
+    expected = build_service_packages(store)["gateway"]["revision"]
     try:
-        with store.transaction():
-            if body.profile_id != store.active_profile():
-                raise HTTPException(409, "Machine profile changed; reload before saving")
-            source = dict(store.effective()["entities"].get("machine", {}).get("settings", {}).get("body", {}))
-            source["tz_offset_min"] = body.tz_offset_min
-            store.put(body.profile_id, "machine", "settings", source)
-            expected = build_service_packages(store)["gateway"]["revision"]
-    except ConfigError as error:
-        raise HTTPException(409, str(error))
-    error = await sync.push_checked()
+        error = await sync.push_checked()
+    except RuntimeError:
+        # Идёт переход: шлюз получит пояс после него
+        return {"saved": True, "applied": False, "tz_offset_min": body.tz_offset_min}
     if error:
         raise HTTPException(502, f"Source saved; application failed: {error}")
     gateway = next((entry for entry in sync.status() if entry["device_id"] == "gateway"), {})
-    applied = (store.active_profile() == body.profile_id
-               and (store.profile_transition() or {}).get("phase", "complete") == "complete"
+    applied = ((store.profile_transition() or {}).get("phase", "complete") == "complete"
                and gateway.get("state") == "ok" and gateway.get("applied") == expected
                and build_service_packages(store)["gateway"]["revision"] == expected)
     return {"saved": True, "applied": applied, "tz_offset_min": body.tz_offset_min}
@@ -56,10 +55,9 @@ async def get_time() -> dict:
             response.raise_for_status()
             snapshot = response.json()
             store = get_store()
-            source = store.effective()["entities"].get("machine", {}).get("settings", {}).get("body", {})
             return {**snapshot, "profile_id": store.active_profile(),
                     "profile_phase": (store.profile_transition() or {}).get("phase", "complete"),
-                    "configured_tz_offset_min": source.get("tz_offset_min", 180)}
+                    "configured_tz_offset_min": store.machine_card()["tz_offset_min"]}
     except (httpx.HTTPError, ValueError) as e:
         # Своё время не подставляем: пусть интерфейс покажет прочерк,
         # а не выдумает время состава

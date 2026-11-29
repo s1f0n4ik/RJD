@@ -33,6 +33,8 @@ export interface NavItem {
     desc?: string;
     /** Подсписок в рельсе, виден только в активном разделе */
     sub?: NavSubItem[];
+    /** Раздел работает с данными профиля: без выбранного профиля скрыт */
+    profile?: boolean;
 }
 
 // Подразделы техзрения: наблюдателю открыт только журнал обнаружений
@@ -42,29 +44,29 @@ export const NAV: NavItem[] = [
     { to: '/',         label: 'Главная',             icon: 'home' },
     { to: '/devices',  label: 'Устройства',          icon: 'dev',   desc: 'Одноплатники: состояние и маршрутизация', admin: true },
     {
-        to: '/configurations', label: 'Конфигурации', icon: 'kit', desc: 'Профили, паспорт машины, словари и соответствия', admin: true,
-        sub: CONFIG_SECTIONS.map(s => ({ to: `/configurations/${s.id}`, label: s.label, n: '' })),
+        to: '/profiles', label: 'Профили', icon: 'kit', desc: 'Профиль машины, версии, словари и соответствия', admin: true,
+        sub: CONFIG_SECTIONS.map(s => ({ to: `/profiles/${s.id}`, label: s.label, n: '' })),
     },
     {
         to: '/settings', label: 'Настройки системы', icon: 'tune', desc: 'Диски записи, пороги очистки, обновление системы, удалённый доступ', admin: true,
         sub: SETTINGS_SECTIONS.map((s, i) => ({ to: `/settings/${s.id}`, label: s.label, n: String(i + 1).padStart(2, '0') })),
     },
 
-    { to: '/cameras',  label: 'Камеры',              icon: 'cam',   group: 'Видео', desc: 'Источники, потоки, разрешение' },
-    { to: '/live',     label: 'Отображение',         icon: 'grid',  group: 'Видео', desc: 'Сетки просмотра и прямой эфир', admin: true },
+    { to: '/cameras',  label: 'Камеры',              icon: 'cam',   group: 'Видео', desc: 'Источники, потоки, разрешение', profile: true },
+    { to: '/live',     label: 'Отображение',         icon: 'grid',  group: 'Видео', desc: 'Сетки просмотра и прямой эфир', admin: true, profile: true },
     { to: '/archive',  label: 'Архив',               icon: 'arch',  group: 'Видео', desc: 'Записи, таймлайны и склейка' },
 
     {
-        to: '/neural', label: 'Техническое зрение', icon: 'eye', group: 'Модули', module: 'neural', desc: 'Нейросети, видеопотоки, инференс, журнал',
+        to: '/neural', label: 'Техническое зрение', icon: 'eye', group: 'Модули', module: 'neural', desc: 'Нейросети, видеопотоки, инференс, журнал', profile: true,
         sub: NEURAL_SECTIONS.map((s, i) => ({
             to: `/neural/${s.id}`, label: s.label, n: String(i + 1).padStart(2, '0'), admin: !NEURAL_VIEWER_SECTIONS.has(s.id),
         })),
     },
     {
-        to: '/surround', label: 'Система 360', icon: '360', group: 'Модули', module: 'birdview', desc: 'Калибровка, сборка, конфигуратор', admin: true,
+        to: '/surround', label: 'Система 360', icon: '360', group: 'Модули', module: 'birdview', desc: 'Калибровка, сборка, конфигуратор', admin: true, profile: true,
         sub: SURROUND_SECTIONS.map((s, i) => ({ to: `/surround/${s.id}`, label: s.label, n: String(i + 1).padStart(2, '0') })),
     },
-    { to: '/krsps',    label: 'АС КРСПС',            icon: 'gate',  group: 'Модули', module: 'krsps', desc: 'Шлюз сообщений: модули доставки, время и GPS', admin: true },
+    { to: '/krsps',    label: 'АС КРСПС',            icon: 'gate',  group: 'Модули', module: 'krsps', desc: 'Шлюз сообщений: модули доставки, время и GPS', admin: true, profile: true },
 ];
 
 // Крошки верхней планки: раздел и, при необходимости, шаг внутри него
@@ -74,7 +76,7 @@ export const CRUMBS: Record<string, string[]> = {
     '/live': ['Отображение', 'Редактор сеток'],
     '/archive': ['Архив'],
     '/devices': ['Устройства'],
-    '/configurations': ['Конфигурации'],
+    '/profiles': ['Профили'],
 };
 
 // Крошки для путей с разделами внутри: /krsps/<модуль>, /surround/<подраздел>
@@ -87,8 +89,8 @@ export function crumbsFor(pathname: string): string[] {
     if (surround) return surround[1] ? ['Система 360', surroundSectionLabel(surround[1])] : ['Система 360'];
     const neural = /^\/neural(?:\/([^/]+))?$/.exec(pathname);
     if (neural) return neural[1] ? ['Техническое зрение', neuralSectionLabel(neural[1])] : ['Техническое зрение'];
-    const config = /^\/configurations\/([^/]+)$/.exec(pathname);
-    if (config) return ['Конфигурации', configSectionLabel(config[1])];
+    const config = /^\/profiles\/([^/]+)$/.exec(pathname);
+    if (config) return ['Профили', configSectionLabel(config[1])];
     const settings = /^\/settings\/([^/]+)$/.exec(pathname);
     if (settings) return ['Настройки системы', settingsSectionLabel(settings[1])];
     return ['Главная'];

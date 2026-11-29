@@ -37,7 +37,6 @@ class _Import:
         self.store = store
         self.entities: dict[tuple[str, str], Any] = {}
         self.origin: dict[tuple[str, str], str] = {}
-        self.bindings: dict[str, dict] = {}
         self.places: list[dict] = []
         self.collisions: list[dict] = []
         self.warnings: list[str] = []
@@ -53,7 +52,7 @@ class _Import:
 
     def result(self) -> dict:
         return {
-            "entities": self.entities, "bindings": self.bindings, "places": self.places,
+            "entities": self.entities, "places": self.places,
             "collisions": self.collisions, "warnings": self.warnings,
         }
 
@@ -66,9 +65,10 @@ class _Board:
         self.meta = _read_json(root / "meta.json", {})
         self.vroot = PurePosixPath(self.meta.get("varan_root") or "/var/lib/varan")
         self.host = self.meta.get("host") or root.name
-        self.place = f"board-{number}"
         machine_id = self.meta.get("machine_id", "")
         self.device = next((d for d in registry if d.get("id", "").startswith(machine_id + "-")), None)
+        # Место — устройство платы: его модули — по отчёту устройства
+        self.place = self.device_id()
 
     def device_id(self) -> str:
         if self.device:
@@ -104,14 +104,7 @@ class _Board:
         self.imp.add(kind, key, body, self.host)
 
     def read(self) -> None:
-        device = self.device or {}
-        info = self.meta.get("system_info") or {}
-        self.imp.places.append({"place": self.place, "device_id": self.device_id(), "host": self.host})
-        self.add("place", self.place, {
-            "name": device.get("name") or self.host,
-            "modules": device.get("modules") or info.get("modules") or [],
-        })
-        self.imp.bindings[self.place] = {"device_id": self.device_id()}
+        self.imp.places.append({"place": self.place, "device_id": self.place, "host": self.host})
         self.read_cameras()
         self.read_neural()
         self.read_surround()
@@ -202,9 +195,6 @@ class _Board:
                 self.add("integration", integration_id, integration)
             if gateway.get("active"):
                 settings["active_integration"] = gateway["active"]
-            tz = (gateway.get("time") or {}).get("tz_offset_min")
-            if tz is not None:
-                settings["tz_offset_min"] = tz
 
         journal = self.root / "journal"
         state = _read_json(journal / "master-state.json") or {}

@@ -68,17 +68,26 @@ namespace neural {
 			return true;
 		}
 
+		bool ready = false;
+		bool joined = false;
 		{
 			std::lock_guard<std::mutex> lock(m_correction_mutex);
-			if (m_correction) {
-				reply(true, "Correction pipeline is ready");
-				return true;
+			ready = static_cast<bool>(m_correction);
+			if (!ready) {
+				joined = m_correction_building;
+				m_correction_building = true;
+				m_correction_waiters.push_back(client_id);
 			}
 		}
 
-		if (m_correction_building.exchange(true)) {
-			reply(false, "Correction pipeline is already being created",
-				varan::signaling::CODE_CORRECTION_BUILD);
+		if (ready) {
+			reply(true, "Correction pipeline is ready");
+			return true;
+		}
+
+		// Сборка уже идёт — клиент получит её результат вместе с остальными
+		if (joined) {
+			m_logger.info("handle_message(): client " + client_id + " waits for the correction pipeline being created");
 			return true;
 		}
 
@@ -87,12 +96,23 @@ namespace neural {
 		}
 
 		// Создание тяжёлое (карты, EGL, gstreamer) — не держим поток вебсокета
-		m_correction_thread = std::thread([this, reply]() {
+		m_correction_thread = std::thread([this, type]() {
 			std::string error;
 			int code = varan::signaling::CODE_CORRECTION_BUILD;
 			const bool ok = build_correction_pipeline(error, code);
-			m_correction_building = false;
-			reply(ok, ok ? "Correction pipeline is ready" : error, ok ? 0 : code);
+
+			std::vector<std::string> waiters;
+			{
+				std::lock_guard<std::mutex> lock(m_correction_mutex);
+				waiters.swap(m_correction_waiters);
+				m_correction_building = false;
+			}
+
+			const std::string description = ok ? "Correction pipeline is ready" : error;
+			ok ? m_logger.info(description) : m_logger.error(description);
+			for (const auto& waiter : waiters) {
+				m_reply(waiter, ok, type, description, ok ? 0 : code);
+			}
 		});
 
 		return true;

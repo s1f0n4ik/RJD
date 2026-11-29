@@ -32,6 +32,12 @@ function BirdviewRedirect() {
     return <Navigate to={pathname.replace(/^\/birdview/, '/surround')} replace />;
 }
 
+// Прежний адрес раздела профилей «Конфигурации»
+function ConfigurationsRedirect() {
+    const { pathname } = useLocation();
+    return <Navigate to={pathname.replace(/^\/configurations/, '/profiles')} replace />;
+}
+
 /** Оболочка приложения на /app: логин, разделы, права по роли. */
 export default function NewApp() {
     const [token, setToken] = useState<string | null>(readStoredToken());
@@ -84,8 +90,9 @@ export default function NewApp() {
                         <Route path="live" element={<LiveScreen />} />
                         <Route path="archive" element={<ArchiveScreen />} />
                         <Route path="devices" element={<DevicesScreen />} />
-                        <Route path="configurations" element={<ConfigurationsScreen />} />
-                        <Route path="configurations/:section" element={<ConfigurationsScreen />} />
+                        <Route path="profiles" element={<ConfigurationsScreen />} />
+                        <Route path="profiles/:section" element={<ConfigurationsScreen />} />
+                        <Route path="configurations/*" element={<ConfigurationsRedirect />} />
                         <Route path="settings" element={<SettingsScreen />} />
                         <Route path="settings/:section" element={<SettingsScreen />} />
                         <Route path="krsps" element={<KrspsScreen />} />

@@ -25,9 +25,9 @@ def _context(device: str) -> tuple[str, str, dict[str, dict[str, Any]]]:
     if not eff["profile"]:
         raise HTTPException(status_code=409, detail="No active configuration profile")
     bodies = {kind: {key: e["body"] for key, e in items.items()} for kind, items in eff["entities"].items()}
-    place = next((p for p, b in bodies.get("binding", {}).items() if b.get("device_id") == device), None)
+    place = device if device in bodies.get("place", {}) else None
     if not place:
-        raise HTTPException(status_code=409, detail="Device is not bound to a place of the active profile")
+        raise HTTPException(status_code=409, detail="Device is not a place of the active profile")
     if "neural" not in ((bodies.get("place", {}).get(place) or {}).get("modules") or []):
         raise HTTPException(status_code=409, detail=f"Place {place} has no neural module")
     return eff["profile"]["id"], place, bodies

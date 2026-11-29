@@ -10,7 +10,7 @@ import zipfile
 os.environ["DEBUG"] = "false"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.config_bundle import FORMAT, _asset_shas, export_profile, load_profile
+from app.services.config_bundle import _asset_shas, export_profile, load_profile
 from app.services.config_store import ConfigStore, digest
 
 root = Path(__file__).resolve().parents[3]
@@ -97,7 +97,8 @@ def build_iskra(source: dict) -> dict:
 def write(path: Path, profile_id: str, name: str, number: int, entities: dict, assets: dict) -> None:
     shas = _asset_shas(entities)
     doc = {
-        "format": FORMAT,
+        # Прежний формат: место board-1 — ключ файла, при загрузке оно встаёт на устройство машины
+        "format": 1,
         "profile": {"id": profile_id, "name": name},
         "version": {"number": number, "hash": digest(sorted([k, key, body] for (k, key), body in entities.items())), "label": "тестовый профиль", "created": 1793700000.0},
         "entities": [{"kind": kind, "key": key, "body": body} for (kind, key), body in sorted(entities.items())],
@@ -111,7 +112,9 @@ def write(path: Path, profile_id: str, name: str, number: int, entities: dict, a
 
 def verify(folder: Path, files: list[Path]) -> None:
     with tempfile.TemporaryDirectory(prefix="test-profiles-check-") as tmp:
-        store = ConfigStore(str(Path(tmp) / "config.db"), str(Path(tmp) / "assets"))
+        # Машина проверки: одно устройство board-1, место файлов встаёт на него без сопоставления
+        store = ConfigStore(str(Path(tmp) / "config.db"), str(Path(tmp) / "assets"),
+                            lambda: [{"id": "board-1", "name": "Главное устройство", "modules": ["neural", "birdview"]}])
         try:
             for path in files:
                 result = load_profile(store, path, select=True)

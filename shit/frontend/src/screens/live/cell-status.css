@@ -1,0 +1,180 @@
+/* Состояние ячейки: значок с кольцом и одна строка (CellStatus.tsx).
+   Размеры считаются от самой ячейки (cqmin), чтобы одинаково читаться и в стене 4×4, и на весь экран.
+   Тон задаёт цвет значка и кольца: acc — подключение, info — ожидание, warn — повтор и потеря сигнала,
+   err — отказ, off — нет на связи или не настроено. Только transform, opacity и цвет: плате этого хватает */
+
+.tone-acc  { --tc: var(--acc);  --tc-rgb: var(--acc-rgb); --tb: var(--acc-bg);  --te: var(--acc-edge); }
+.tone-warn { --tc: var(--warn); --tc-rgb: 237,188,81;     --tb: rgba(237,188,81,.12); --te: var(--warn-edge); }
+.tone-err  { --tc: var(--err);  --tc-rgb: 246,103,115;    --tb: var(--err-bg);  --te: var(--err-edge); }
+.tone-off  { --tc: var(--fg-3); --tc-rgb: 135,140,151;    --tb: var(--panel);   --te: var(--line-hi); }
+.tone-info { --tc: var(--info); --tc-rgb: 77,196,238;     --tb: var(--info-bg); --te: var(--info-edge); }
+
+.cs {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    container-type: size;
+    pointer-events: none;
+}
+
+.cs-body {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(7px, 4.25cqmin, 13.6px);
+    padding: 0 6%;
+}
+
+/* Кольцо — габарит всего значка: диск и значок центруются внутри него, поэтому не разъезжаются */
+.cs-core {
+    --ring: clamp(41px, 18.7cqmin, 71.4px);
+    position: relative;
+    flex: 0 0 auto;
+    width: var(--ring);
+    height: var(--ring);
+    color: var(--tc);
+}
+
+.cs-arc {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transform: rotate(-90deg);
+    overflow: visible;
+}
+
+.cs-arc circle { fill: none; stroke-width: 3; stroke-linecap: round; }
+.cs-arc .trk { stroke: var(--line); opacity: .8; }
+.cs-arc .val {
+    stroke: var(--tc);
+    transition: stroke-dashoffset 600ms var(--ease-out), stroke 300ms var(--ease-out);
+    filter: drop-shadow(0 0 3px rgba(var(--tc-rgb), .5));
+}
+
+/* Пауза до повтора: кольцо убывает за ровно столько, сколько ждать */
+.cs-arc .val.is-drain {
+    stroke-dashoffset: 0;
+    animation: cs-drain linear forwards;
+}
+
+@keyframes cs-drain { to { stroke-dashoffset: 289.03px; } }
+
+/* Подключение и ожидание: одна дуга бежит по кольцу без остановок. Слой .cs-spin вращается
+   ровно, дуга внутри добавляет плавную неровность хода. Крутятся целые слои (transform),
+   рисунок не перерисовывается — на плате это почти бесплатно */
+.cs-spin {
+    position: absolute;
+    inset: 0;
+    animation: cs-spin 5s linear infinite;
+}
+
+.cs-spin .cs-arc { animation: cs-arc 3s cubic-bezier(.4, 0, .6, 1) infinite; }
+
+@keyframes cs-spin { to { transform: rotate(360deg); } }
+@keyframes cs-arc {
+    from { transform: rotate(-90deg); }
+    to { transform: rotate(270deg); }
+}
+
+/* Итоговые состояния (отказ, нет на связи, не настроено) слегка пульсируют: живые, но не тревожат */
+.cs-core.is-final .cs-disk { animation: cs-pulse 3s ease-in-out infinite; }
+
+@keyframes cs-pulse {
+    0%, 100% { transform: scale(1); opacity: .78; }
+    50% { transform: scale(1.05); opacity: 1; }
+}
+
+.cs-disk {
+    position: absolute;
+    inset: 11%;
+    border-radius: 50%;
+    background: var(--tb);
+    border: 1px solid var(--te);
+    box-shadow: 0 0 28px 3px rgba(var(--tc-rgb), .16);
+    display: grid;
+    place-items: center;
+    transition: background-color 300ms var(--ease-out), border-color 300ms var(--ease-out), color 300ms var(--ease-out), box-shadow 300ms var(--ease-out);
+}
+
+.cs-ico { position: relative; width: 46%; height: 46%; color: var(--tc); transition: color 300ms var(--ease-out); }
+
+.cs-s-icon { position: absolute; inset: 0; display: grid; place-items: center; }
+.cs-s-icon svg { width: 100%; height: 100%; }
+.cs-s-icon.is-in { animation: cs-icon-in 200ms 110ms var(--ease-out) backwards; }
+.cs-s-icon.is-out { animation: cs-icon-out 110ms ease-in forwards; }
+
+/* Строка состояния: прежняя уходит вверх, новая приходит снизу */
+.cs-line {
+    position: relative;
+    width: 100%;
+    max-width: 380px;
+    height: 1.7em;
+    overflow: hidden;
+    font-size: clamp(11px, 3.9cqmin, 13.6px);
+    color: var(--fg);
+}
+
+.cs-s-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    text-align: center;
+    line-height: 1.7em;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cs-s-line.is-in { animation: cs-line-in 280ms 70ms var(--ease-out) backwards; }
+.cs-s-line.is-out { animation: cs-line-out 180ms var(--ease-in) forwards; }
+
+/* Код и «попытка N» — серым в конце строки, отсчёт тем же шрифтом */
+.cs-code, .cs-s-line .t {
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: .8em;
+    font-weight: 400;
+    color: var(--fg-3);
+    margin-left: .7em;
+    font-variant-numeric: tabular-nums;
+}
+
+@keyframes cs-line-in { from { transform: translateY(120%); opacity: 0; } }
+@keyframes cs-line-out { to { transform: translateY(-120%); opacity: 0; } }
+@keyframes cs-icon-in { from { transform: scale(.6); opacity: 0; } }
+@keyframes cs-icon-out { to { transform: scale(.6); opacity: 0; } }
+
+/* Сообщение поверх идущего видео: одна строка у нижнего края без плашки, гаснет само */
+.cs-note {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px 12px 9px;
+    background: linear-gradient(to top, rgba(0, 0, 0, .68), transparent);
+    color: var(--fg);
+    font-size: 11px;
+    pointer-events: none;
+    animation: overlay-in var(--t-mid) var(--ease-out);
+}
+
+.cs-note-ico { flex: 0 0 auto; width: 12.75px; height: 12.75px; color: var(--tc); }
+.cs-note-ico svg { width: 100%; height: 100%; display: block; }
+.cs-note-line { display: grid; min-width: 0; overflow: hidden; }
+.cs-note-line .cs-s-line { position: static; grid-area: 1 / 1; text-align: left; line-height: 1.6em; }
+
+@media (prefers-reduced-motion: reduce) {
+    .cs-s-line.is-in, .cs-s-line.is-out, .cs-s-icon.is-in, .cs-s-icon.is-out { animation: none; }
+    .cs-s-line.is-out, .cs-s-icon.is-out { display: none; }
+    .cs-spin, .cs-spin .cs-arc, .cs-core.is-final .cs-disk { animation: none; }
+}

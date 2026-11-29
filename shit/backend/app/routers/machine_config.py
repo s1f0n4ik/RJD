@@ -1,25 +1,30 @@
 import asyncio
+import json
 import logging
 import ipaddress
 import math
 import re
 import shutil
 import tempfile
+import zipfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
+import httpx
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictInt
 from starlette.background import BackgroundTask
 
-from app.services.config_bundle import export_profile, load_profile
+from app.config import settings
+from app.services.config_bundle import export_profile, inspect_profile, load_profile
 from app.services.config_cameras import v4l2_entry
 from app.services.config_import import import_backups
 from app.services.config_neural import zones_error
 from app.services.config_pull import board_diff
-from app.services.config_store import KINDS, PASSPORT_ONLY, ConfigError, digest, get_store, nest
+from app.services.config_store import KINDS, PLACE_MODULES, ConfigError, digest, get_store, nest
 from app.services.config_sync import sync
+from app.services.devices import registry
 from app.services.lifecycle import lifecycle
 from app.services.runtime_state import runtime_state
 from app.routers.configurations import _master
@@ -29,6 +34,19 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# Ядра профиля: интеграция АС КРСПС шлюза; пусто — свободная, без АС КРСПС
+CORES = ("rsm-2000", "kzt", "iskra", "")
+# Что копия переносит в профиль другого ядра; правила, интеграция и машина берутся по новому ядру
+CORE_FREE_KINDS = (
+    "place", "camera", "neural_config", "video_stream", "neural_slot", "tracker_defaults",
+    "calibration", "correction_link", "preset", "projection", "surround_output", "layout",
+)
+LABEL_MAX = 120
+TRANSLIT = dict(zip(
+    "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+    ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u",
+     "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"],
+))
 
 
 class EntityRef(BaseModel):
@@ -36,8 +54,16 @@ class EntityRef(BaseModel):
     key: str
 
 
+class Guard(BaseModel):
+    context: str
+    revision: str
+
+
 class SelectVersion(BaseModel):
     version_id: int
+    # Несохранённые изменения перед откатом: сохранить версией или отбросить
+    unsaved: Optional[Literal["save", "discard"]] = None
+    label: str = ""
 
 
 class SetActive(BaseModel):
@@ -49,21 +75,31 @@ class RecoverTransition(BaseModel):
     profile_id: Optional[str] = None
 
 
-class PassportChange(EntityRef):
+class Change(EntityRef):
     body: Optional[dict] = None
     reset: bool = False
-    keep: bool = False
 
 
-class SavePassport(BaseModel):
-    context: str
-    revision: str
-    changes: list[PassportChange]
+class SaveChanges(Guard):
+    changes: list[Change]
 
 
-class ResetPassport(BaseModel):
-    context: str
-    revision: str
+class SaveVersion(Guard):
+    label: str = ""
+
+
+class NewProfile(BaseModel):
+    name: str
+    core: str
+    # Профиль, рабочее состояние которого копируется; пусто — пустой профиль
+    copy_from: Optional[str] = None
+
+
+class MachineCard(BaseModel):
+    series: str = Field("", max_length=64)
+    serial: str = Field("", max_length=32)
+    imei: str = ""
+    tz_offset_min: StrictInt = Field(180, ge=-720, le=840)
 
 
 def _library_snapshot(profile_id: str) -> dict:
@@ -77,6 +113,11 @@ def _library_snapshot(profile_id: str) -> dict:
             "context": store.context(), "revision": digest({"base": base, "effective": effective}),
             "assets": store.assets(),
         }
+
+
+def _guard(request: Guard, snapshot: dict) -> None:
+    if request.context != snapshot["context"] or request.revision != snapshot["revision"]:
+        raise HTTPException(409, "Profile changed; reload before saving")
 
 
 def _fail(e: Exception) -> HTTPException:
@@ -103,6 +144,10 @@ def _spool(upload: UploadFile, folder: str) -> Path:
     return path
 
 
+def _label(text: str) -> str:
+    return text.strip()[:LABEL_MAX]
+
+
 @router.get("/config/profiles", dependencies=ADMIN)
 def list_profiles():
     return {"active": get_store().active_profile(), "profiles": get_store().profiles()}
@@ -126,12 +171,13 @@ async def profile_workspace(profile_id: str):
             return integration, None
 
     result["rules_defaults"] = {key: value for key, value in await asyncio.gather(*(defaults(key) for key in integrations)) if value is not None}
+    result["machine_card"] = get_store().machine_card()
     return result
 
 
-def _validate_passport_change(change: PassportChange, current: dict) -> None:
+def _validate_change(change: Change, current: dict, snapshot: dict) -> None:
     body = change.body
-    if change.reset or change.keep:
+    if change.reset:
         return
     if body is None:
         raise HTTPException(422, "Entity body must be an object")
@@ -146,16 +192,10 @@ def _validate_passport_change(change: PassportChange, current: dict) -> None:
         return value
 
     if change.kind == "machine":
-        if change.key == "settings":
-            if body.get("active_integration") != current.get("active_integration"):
-                raise HTTPException(409, "Use the profile lifecycle to change integration")
-            if not number(body.get("tz_offset_min", 180), -720, 840, True):
-                raise HTTPException(422, "tz_offset_min must be an integer in -720..840")
-        elif change.key == "identity":
-            if any(not isinstance(value, str) or len(value) > 256 for value in body.values()):
-                raise HTTPException(422, "Machine identity fields must be strings up to 256 characters")
-        else:
+        if change.key != "settings":
             raise HTTPException(422, "Unknown machine entity")
+        if body.get("active_integration") != current.get("active_integration"):
+            raise HTTPException(409, "Use the profile lifecycle to change integration")
     elif change.kind == "camera":
         camera = object_field(body, "camera")
         object_field(body, "streams")
@@ -201,20 +241,35 @@ def _validate_passport_change(change: PassportChange, current: dict) -> None:
             resolution = object_field(object_field(body, mode), "resolution")
             if any(not number(value, 1, 16384, True) for key, value in resolution.items() if key in ("width", "height")):
                 raise HTTPException(422, "Invalid render resolution")
-    elif change.kind == "binding":
-        if not isinstance(body.get("device_id"), str):
-            raise HTTPException(422, "Binding requires device_id")
+    elif change.kind == "place":
+        # Место — устройство системы; профиль только выключает модули, которые устройство умеет
+        if change.key not in snapshot["entities"].get("place", {}):
+            raise HTTPException(422, "Place must be a device of the system")
+        off = body.get("off")
+        if set(body) != {"off"} or not isinstance(off, list) or len(set(map(str, off))) != len(off) or any(module not in PLACE_MODULES for module in off):
+            raise HTTPException(422, "Place body must be {off: [modules of neural and birdview]}")
     elif change.kind != "rules":
         raise HTTPException(422, "Entity is edited in its module")
 
 
-@router.put("/config/profiles/{profile_id}/passport", dependencies=ADMIN)
-async def save_passport(profile_id: str, request: SavePassport):
+# Модули мест решают, что запускается на платах: их смена у загруженного профиля — переход
+def _places_moved(changes: list[Change], snapshot: dict) -> bool:
+    for change in changes:
+        if change.kind != "place":
+            continue
+        place = snapshot["entities"].get("place", {}).get(change.key, {}).get("body", {})
+        off = (snapshot["base"].get("place", {}).get(change.key) or {} if change.reset else change.body or {}).get("off") or []
+        if [module for module in place.get("available", []) if module not in off] != place.get("modules"):
+            return True
+    return False
+
+
+@router.put("/config/profiles/{profile_id}/changes", dependencies=ADMIN)
+async def save_changes(profile_id: str, request: SaveChanges):
     store = get_store()
     try:
         snapshot = _library_snapshot(profile_id)
-        if request.context != snapshot["context"] or request.revision != snapshot["revision"]:
-            raise HTTPException(409, "Profile or passport changed; reload before saving")
+        _guard(request, snapshot)
         seen = set()
         for change in request.changes:
             _check_kind(change.kind)
@@ -223,15 +278,16 @@ async def save_passport(profile_id: str, request: SavePassport):
                 raise HTTPException(422, "Duplicate entity change")
             seen.add(ref)
             current = snapshot["entities"].get(change.kind, {}).get(change.key, {}).get("body", {})
-            _validate_passport_change(change, current)
+            _validate_change(change, current, snapshot)
             if change.kind == "rules" and not change.reset:
                 if change.key not in snapshot["entities"].get("integration", {}):
                     raise HTTPException(422, "Unknown integration")
                 change.body = await _master("POST", f"/rules/{change.key}/validate", change.body)
-        with store.transaction():
+
+        def apply() -> None:
             latest = _library_snapshot(profile_id)
             if request.context != latest["context"] or request.revision != latest["revision"]:
-                raise HTTPException(409, "Profile or passport changed during validation; reload before saving")
+                raise HTTPException(409, "Profile changed during validation; reload before saving")
             before = {(item["kind"], item["key"], item.get("field"), item.get("ref")) for item in latest["broken"]}
             for change in request.changes:
                 if change.reset:
@@ -241,14 +297,9 @@ async def save_passport(profile_id: str, request: SavePassport):
                         if target.get("active_integration") != current.get("active_integration"):
                             raise HTTPException(409, "Use the profile lifecycle to reset integration")
                     store.reset(profile_id, change.kind, change.key)
-                elif change.keep:
-                    entry = latest["entities"].get(change.kind, {}).get(change.key)
-                    if any(item["kind"] == change.kind and item["key"] == change.key for item in latest["removed"]):
-                        store.remove(profile_id, change.kind, change.key)
-                    elif entry and entry["state"] != "profile":
-                        store.put(profile_id, change.kind, change.key, entry["body"])
-                    else:
-                        raise HTTPException(409, "Entity has no passport difference")
+                elif change.kind == "place" and not change.body["off"] and change.key not in latest["base"].get("place", {}):
+                    # Все модули устройства включены — как по умолчанию, отдельной записи не нужно
+                    store.reset(profile_id, change.kind, change.key)
                 else:
                     store.put(profile_id, change.kind, change.key, change.body)
             result = _library_snapshot(profile_id)
@@ -256,15 +307,22 @@ async def save_passport(profile_id: str, request: SavePassport):
                 ref = (item["kind"], item["key"], item.get("field"), item.get("ref"))
                 if ref not in before:
                     raise HTTPException(422, f"New broken reference: {item}")
-        error = await sync.push_checked() if profile_id == store.active_profile() and request.changes else None
-        return {"snapshot": result, "application_error": error}
+
+        active = profile_id == store.active_profile()
+        if active and _places_moved(request.changes, snapshot):
+            await lifecycle.switch(profile_id, edit=apply)
+            return {"snapshot": _library_snapshot(profile_id), "application_error": None}
+        with store.transaction():
+            apply()
+        error = await sync.push_checked() if active and request.changes else None
+        return {"snapshot": _library_snapshot(profile_id), "application_error": error}
     except ConfigError as error:
         raise _fail(error)
 
 
 @router.get("/config/profiles/{profile_id}/board-diff", dependencies=ADMIN)
 async def profile_board_diff(profile_id: str):
-    """Differences between the configuration applied on the bound boards and the profile with its passport."""
+    """Differences between the configuration applied on the boards and the working state of the profile."""
     store = get_store()
     try:
         snapshot = _library_snapshot(profile_id)
@@ -276,51 +334,125 @@ async def profile_board_diff(profile_id: str):
     return {**result, "context": snapshot["context"], "revision": snapshot["revision"]}
 
 
-@router.post("/config/profiles/{profile_id}/passport/reset", dependencies=ADMIN)
-async def reset_passport(profile_id: str, request: ResetPassport):
-    """Drops every passport difference from the profile; bindings and the machine card stay."""
+@router.post("/config/profiles/{profile_id}/pull", dependencies=ADMIN)
+async def pull_profile(profile_id: str, request: SaveVersion):
+    """Writes the configuration of the boards into the working state and saves it as a new version."""
     store = get_store()
-    removed: list[dict] = []
-
-    def reset() -> None:
-        latest = _library_snapshot(profile_id)
-        if request.context != latest["context"] or request.revision != latest["revision"]:
-            raise ConfigError("Profile or passport changed; reload before resetting")
-        removed.extend(store.reset_all(profile_id))
-
     try:
         snapshot = _library_snapshot(profile_id)
-        if request.context != snapshot["context"] or request.revision != snapshot["revision"]:
-            raise HTTPException(409, "Profile or passport changed; reload before resetting")
-        target = snapshot["base"].get("machine", {}).get("settings", {}).get("active_integration")
-        current = snapshot["entities"].get("machine", {}).get("settings", {}).get("body", {}).get("active_integration")
-        if profile_id == store.active_profile() and not store.is_repairing(profile_id) and target != current:
-            transition = await lifecycle.switch(profile_id, edit=reset)
-            return {"ok": transition["phase"] == "complete", "transition": transition, "removed": removed}
+        _guard(request, snapshot)
+        if profile_id != store.active_profile() or (store.profile_transition() or {}).get("phase", "complete") != "complete":
+            raise HTTPException(409, "Only the loaded profile can be updated from its boards")
+        diff = await board_diff(snapshot, sync.client)
+        failed = [device for device in diff["devices"] if device["state"] == "error"]
+        if diff["devices"] and len(failed) == len(diff["devices"]):
+            raise HTTPException(502, f"Devices did not answer: {failed[0]['device_id']}: {failed[0]['error']}")
+        changes: dict[tuple[str, str], Change] = {}
+        for item in diff["items"]:
+            change = Change(kind=item["kind"], key=item["key"], body=item["body"])
+            _validate_change(change, snapshot["entities"].get(item["kind"], {}).get(item["key"], {}).get("body", {}), snapshot)
+            changes.setdefault((item["kind"], item["key"]), change)
         with store.transaction():
-            reset()
-        error = await sync.push_checked() if profile_id == store.active_profile() and removed else None
-        return {"ok": True, "removed": removed, "snapshot": _library_snapshot(profile_id), "application_error": error}
+            _guard(request, _library_snapshot(profile_id))
+            for change in changes.values():
+                store.put(profile_id, change.kind, change.key, change.body)
+            if not store.changes(profile_id):
+                raise HTTPException(409, "Profile already matches its boards")
+            version = store.save_version(profile_id, _label(request.label) or "с устройств")
+        error = await sync.push_checked()
+        return {"version": version, "pulled": len(changes), "snapshot": _library_snapshot(profile_id), "application_error": error}
     except ConfigError as error:
         raise _fail(error)
 
 
-@router.post("/config/profiles/{profile_id}/passport/fold", dependencies=ADMIN)
-async def fold_profile_passport(profile_id: str, request: ResetPassport):
-    """Replaces the profile defaults with its current state as a new selected version; bindings and the machine card stay in the passport."""
+@router.post("/config/profiles/{profile_id}/versions", dependencies=ADMIN)
+def save_profile_version(profile_id: str, request: SaveVersion):
+    """Saves the working state of the profile as a new selected version."""
     store = get_store()
     try:
         with store.transaction():
-            snapshot = _library_snapshot(profile_id)
-            if request.context != snapshot["context"] or request.revision != snapshot["revision"]:
-                raise HTTPException(409, "Profile or passport changed; reload before replacing defaults")
-            folded = [ref for ref in store.passport(profile_id) if ref[0] not in PASSPORT_ONLY and ref != ("machine", "identity")]
-            if not folded:
-                raise HTTPException(409, "Passport has no differences from the profile")
-            version = store.fold(profile_id, label="паспорт по умолчанию")
-        return {"ok": True, "version": version, "folded": len(folded), "snapshot": _library_snapshot(profile_id)}
+            _guard(request, _library_snapshot(profile_id))
+            if not store.changes(profile_id):
+                raise HTTPException(409, "Profile has no changes after its version")
+            version = store.save_version(profile_id, _label(request.label))
+        return {"version": version, "snapshot": _library_snapshot(profile_id)}
     except ConfigError as error:
         raise _fail(error)
+
+
+async def _integration_defaults(core: str) -> dict:
+    package = {"revision": "defaults", "active": core, "integrations": {}}
+    try:
+        async with httpx.AsyncClient(timeout=settings.GATEWAY_TIMEOUT) as client:
+            response = await client.post(settings.GATEWAY_URL.rstrip("/") + "/config/validate", json=package)
+            response.raise_for_status()
+            return response.json()["integrations"][core]
+    except (httpx.HTTPError, KeyError, ValueError) as error:
+        logger.warning(f"Integration defaults of {core} unavailable: {error}")
+        raise HTTPException(503, "Gateway is unavailable: integration defaults cannot be taken")
+
+
+def _new_profile_id(name: str, taken: set[str]) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", "".join(TRANSLIT.get(char, char) for char in name.lower())).strip("-")[:56] or "profile"
+    profile_id, number = slug, 2
+    while profile_id in taken:
+        profile_id, number = f"{slug}-{number}", number + 1
+    return profile_id
+
+
+@router.post("/config/profiles", dependencies=ADMIN)
+async def create_profile(body: NewProfile):
+    """New profile on a fixed core: empty or a copy of another profile; loaded right after creation."""
+    name = body.name.strip()
+    if not name or len(name) > 64:
+        raise HTTPException(422, "Profile name must be a non-empty string up to 64 characters")
+    if body.core not in CORES:
+        raise HTTPException(422, "Unknown profile core")
+    store = get_store()
+    try:
+        source = store.working(body.copy_from) if body.copy_from else {}
+        source_name = store.profile(body.copy_from)["name"] if body.copy_from else ""
+    except ConfigError as error:
+        raise _fail(error)
+    if body.copy_from and (source.get(("machine", "settings")) or {}).get("active_integration", "") == body.core:
+        entities = dict(source)
+    else:
+        entities = {ref: value for ref, value in source.items() if ref[0] in CORE_FREE_KINDS}
+        entities[("machine", "settings")] = {"active_integration": body.core}
+        if body.core:
+            entities[("integration", body.core)] = await _integration_defaults(body.core)
+    profile_id = _new_profile_id(name, {profile["id"] for profile in store.profiles()})
+    try:
+        store.create_version(profile_id, name, entities, label=f"копия «{source_name}»" if body.copy_from else "новый профиль")
+    except ConfigError as error:
+        raise _fail(error)
+    try:
+        return {"profile_id": profile_id, "transition": await lifecycle.switch(profile_id), "error": None}
+    except ConfigError as error:
+        return {"profile_id": profile_id, "transition": None, "error": str(error)}
+
+
+@router.get("/config/machine-card", dependencies=ADMIN)
+def machine_card():
+    return get_store().machine_card()
+
+
+@router.put("/config/machine-card", dependencies=ADMIN)
+async def save_machine_card(body: MachineCard):
+    """Machine card is one per machine and shared by all profiles; the time zone goes to the gateway."""
+    if body.imei and not re.fullmatch(r"\d{15}", body.imei):
+        raise HTTPException(422, "Machine IMEI must be 15 digits")
+    store = get_store()
+    before = store.machine_card()
+    store.set_machine_card({"series": body.series.strip(), "serial": body.serial.strip(), "imei": body.imei, "tz_offset_min": body.tz_offset_min})
+    error = None
+    if store.active_profile() and before["tz_offset_min"] != body.tz_offset_min:
+        try:
+            error = await sync.push_checked()
+        except RuntimeError:
+            # Идёт переход: шлюз получит пояс после него
+            error = None
+    return {"card": store.machine_card(), "application_error": error}
 
 
 @router.post("/config/import", dependencies=ADMIN)
@@ -339,18 +471,10 @@ async def import_backup(
         except (ValueError, OSError) as e:
             raise HTTPException(status_code=400, detail=f"backup import failed: {e}")
     try:
+        # Новый профиль сразу на этой версии; у существующего она добавляется в версии
         version = store.create_version(profile_id, name, result["entities"], label="резервная копия", select=False)
-
-        def select_imported():
-            store.select_version(profile_id, version["id"])
-            for place, binding in result["bindings"].items():
-                store.put(profile_id, "binding", place, binding)
-
-        if activate or not store.active_profile() or store.active_profile() == profile_id:
-            await lifecycle.switch(profile_id, edit=select_imported)
-        else:
-            with store.transaction():
-                select_imported()
+        if activate or not store.active_profile():
+            await lifecycle.switch(profile_id)
     except ConfigError as e:
         raise _fail(e)
     logger.info(f"Imported {len(result['entities'])} entities into {profile_id} v{version['number']}")
@@ -373,30 +497,59 @@ def export(profile_id: str, version_id: Optional[int] = Query(None)):
     )
 
 
+@router.post("/config/load/inspect", dependencies=ADMIN)
+async def inspect_load(file: UploadFile = File(...)):
+    """Profile file before loading: its profile, version, core and places to map onto this machine's devices."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            return inspect_profile(get_store(), _spool(file, tmp))
+        except (ConfigError, ValueError, KeyError, OSError, zipfile.BadZipFile) as e:
+            raise HTTPException(status_code=400, detail=f"profile file is unreadable: {e}")
+
+
 @router.post("/config/load", dependencies=ADMIN)
-async def load(file: UploadFile = File(...), activate: bool = Form(False)):
+async def load(file: UploadFile = File(...), places: str = Form("{}")):
+    """Profile file becomes a version: a new profile, or a version of an existing one that is not selected."""
+    try:
+        mapping = json.loads(places)
+    except ValueError:
+        raise HTTPException(422, "places must be a JSON object")
+    if not isinstance(mapping, dict) or any(not isinstance(value, str) for value in mapping.values()):
+        raise HTTPException(422, "places must map file places to device ids")
+    mapping = {key: value for key, value in mapping.items() if value}
+    if any(not registry.get(value) for value in mapping.values()) or len(set(mapping.values())) != len(mapping):
+        raise HTTPException(422, "Every file place must go to its own device of this machine")
     store = get_store()
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            result = load_profile(store, _spool(file, tmp), select=False)
-        except (ConfigError, ValueError, KeyError, OSError) as e:
+            result = load_profile(store, _spool(file, tmp), mapping, select=False)
+        except (ConfigError, ValueError, KeyError, OSError, zipfile.BadZipFile) as e:
             raise HTTPException(status_code=400, detail=f"profile load failed: {e}")
-    profile_id = result["profile"]["id"]
-    if activate or not store.active_profile() or store.active_profile() == profile_id:
-        await lifecycle.switch(profile_id, edit=lambda: store.select_version(profile_id, result["version"]["id"]))
-    else:
-        store.select_version(profile_id, result["version"]["id"])
-    return {**result, "broken": store.effective(result["profile"]["id"])["broken"]}
+    profile = store.profile(result["profile"]["id"])
+    return {**result, "selected": profile["version_id"] == result["version"]["id"], "broken": store.effective(profile["id"])["broken"]}
 
 
 @router.post("/config/profiles/{profile_id}/select", dependencies=ADMIN)
 async def select_version(profile_id: str, body: SelectVersion):
+    """Rollback: the working state becomes the version; unsaved changes are saved as a version or discarded first."""
+    store = get_store()
+
+    def edit() -> None:
+        if store.changes(profile_id):
+            if body.unsaved == "save":
+                store.save_version(profile_id, _label(body.label))
+            elif body.unsaved != "discard":
+                raise ConfigError("Profile has unsaved changes: save or discard them before rollback")
+        store.rollback(profile_id, body.version_id)
+
     try:
-        store = get_store()
+        if store.profile(profile_id)["version_id"] == body.version_id and not store.changes(profile_id):
+            return {"ok": True}
         if store.active_profile() == profile_id:
-            transition = await lifecycle.switch(profile_id, edit=lambda: store.select_version(profile_id, body.version_id))
+            transition = await lifecycle.switch(profile_id, edit=edit)
             return {"ok": transition["phase"] == "complete", "transition": transition}
-        store.select_version(profile_id, body.version_id)
+        with store.transaction():
+            edit()
     except ConfigError as e:
         raise _fail(e)
     return {"ok": True}
@@ -498,43 +651,5 @@ async def remove_entity(kind: str, key: str, profile_id: Optional[str] = Query(N
             transition = await lifecycle.switch(profile_id, edit=lambda: store.remove(profile_id, kind, key))
             return {"state": "transition", "transition": transition}
         return {"state": store.remove(profile_id, kind, key)}
-    except ConfigError as e:
-        raise _fail(e)
-
-
-@router.post("/config/passport/reset", dependencies=ADMIN)
-async def reset_entity(ref: EntityRef, profile_id: Optional[str] = Query(None)):
-    _check_kind(ref.kind)
-    store = get_store()
-    profile_id = _profile_or_active(profile_id)
-    if ref.kind == "machine" and ref.key == "settings" and profile_id == store.active_profile() and not store.is_repairing(profile_id):
-        current = store.effective()["entities"].get("machine", {}).get("settings", {}).get("body", {})
-        target = store.version_entities(store.profile(profile_id)["version_id"]).get(("machine", "settings"), {})
-        if current.get("active_integration") != target.get("active_integration"):
-            transition = await lifecycle.switch(profile_id, edit=lambda: store.reset(profile_id, ref.kind, ref.key))
-            return {"ok": transition["phase"] == "complete", "transition": transition}
-    store.reset(profile_id, ref.kind, ref.key)
-    if ref.kind == "machine" and ref.key == "settings" and profile_id == store.active_profile():
-        error = await sync.push_checked()
-        if error:
-            raise HTTPException(502, f"Source saved; application failed: {error}")
-    return {"ok": True}
-
-
-@router.post("/config/passport/promote", dependencies=ADMIN)
-def promote_entity(ref: EntityRef, profile_id: Optional[str] = Query(None)):
-    _check_kind(ref.kind)
-    if ref.kind in PASSPORT_ONLY:
-        raise HTTPException(status_code=400, detail=f"{ref.kind!r} lives only in the passport")
-    try:
-        return {"version": get_store().promote(_profile_or_active(profile_id), ref.kind, ref.key)}
-    except ConfigError as e:
-        raise _fail(e)
-
-
-@router.post("/config/passport/fold", dependencies=ADMIN)
-def fold_passport(profile_id: Optional[str] = Query(None)):
-    try:
-        return {"version": get_store().fold(_profile_or_active(profile_id), label="паспорт по умолчанию")}
     except ConfigError as e:
         raise _fail(e)

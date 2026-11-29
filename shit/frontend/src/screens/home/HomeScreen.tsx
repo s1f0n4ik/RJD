@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
-import { useNav, useRole } from '../../app/role';
+import { canOpen, useNav, useRole } from '../../app/role';
 import { useSystem } from '../../app/SystemContext';
 import { neuralSummaryOff, neuralSummaryParts, useGatewayStatus, useLastDetections, useLinkerStatus, useNeuralSummary } from './useHomeData';
 import { useLayouts } from '../../hooks/Layouts';
@@ -39,7 +39,7 @@ const METRIC_LABEL: Record<string, string> = { cpu: 'ЦП', mem: 'ОЗУ', temp:
 export function HomeScreen() {
     const role = useRole();
     const nav = useNav(role);
-    const { cameras, devices, lost } = useSystem();
+    const { cameras, devices, lost, activeProfile } = useSystem();
     const { pools, errors: poolErrors } = usePools(devices, DISK_POLL_MS);
     const { layouts } = useLayouts();
     const { items: detections, available: journalUp } = useLastDetections();
@@ -134,6 +134,18 @@ export function HomeScreen() {
                     <div className="banner" style={{ marginBottom: 18 }}>
                         <Icon name="warn" size={16} />
                         Нет связи с сервером. Показаны последние полученные данные.
+                    </div>
+                )}
+
+                {activeProfile === null && (
+                    <div className="banner is-info" style={{ marginBottom: 18 }}>
+                        <Icon name="kit" size={16} />
+                        <span>
+                            <b>Профиль не выбран.</b> Камеры, отображение и модули откроются после выбора профиля машины.
+                        </span>
+                        {canOpen('/profiles', role)
+                            ? <Link className="btn btn--acc btn--sm" to="/profiles">Выбрать профиль</Link>
+                            : <span style={{ marginLeft: 'auto' }}>Профиль выбирает администратор</span>}
                     </div>
                 )}
 

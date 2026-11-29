@@ -77,6 +77,10 @@ interface UseWebRTCPlayerResult {
     send: (data: Record<string, unknown>) => boolean;
     /** Когда пропал живой кадр; null — кадр есть или его ещё не было */
     lostAt: number | null;
+    /** Пауза перед следующей попыткой: когда началась и сколько длится; null — паузы нет */
+    retry: { at: number; ms: number } | null;
+    /** Камера приняла запрос соединения: остаётся дождаться первого кадра */
+    accepted: boolean;
 }
 
 // Сколько ждать ответа камеры на запрос соединения. Камера успевает поднять
@@ -134,6 +138,7 @@ export function useWebRTCPlayer({
     const [granted, setGranted] = useState<{ forStream?: string; value: string | null } | null>(null);
     const [stats, setStats] = useState<PlayerStats | null>(null);
     const [lostAt, setLostAt] = useState<number | null>(null);
+    const [retry, setRetry] = useState<{ at: number; ms: number } | null>(null);
     // Номер подключения дорожки: колбэк первого кадра прошлой сессии не должен её оживить
     const attachSeqRef = useRef(0);
     // Перезапуск сессии, если первый кадр так и не пришёл
@@ -192,6 +197,7 @@ export function useWebRTCPlayer({
         const delay = Math.min(BASE_RETRY_MS * Math.pow(2, retryAttemptRef.current), MAX_RETRY_MS);
         retryAttemptRef.current += 1;
         setAttempt(retryAttemptRef.current);
+        setRetry({ at: Date.now(), ms: delay });
 
         console.warn(`[Player:${cameraId}] retry #${retryAttemptRef.current} in ${delay}ms: ${info.text}`);
 
@@ -271,6 +277,7 @@ export function useWebRTCPlayer({
 
         clearRetryTimer();
         clearAnswerTimer();
+        setRetry(null);
 
         console.log(`[Player:${cameraId}] → connection request`);
         // Прежней сессии больше нет
@@ -357,7 +364,7 @@ export function useWebRTCPlayer({
                 rtcRef.current = null;
                 // Новая сессия запрашивается через общую очередь: мгновенный
                 // перезапрос от шестнадцати ячеек сразу камере не нужен
-                scheduleRetry({ code: null, kind: 'session', text: `Сессия оборвалась (${reason})` });
+                scheduleRetry({ code: null, kind: 'session', text: 'Сессия оборвалась' });
             },
 
             onStatusChange: (rtcStatus: RTCStatus) => {
@@ -651,5 +658,8 @@ export function useWebRTCPlayer({
     // Ответ прошлой сессии для текущего запроса не значит ничего
     const grantedStream = granted && granted.forStream === stream ? granted.value : null;
 
-    return { status, errorMsg: errorInfo?.text ?? '', errorInfo, attempt, grantedStream, videoRef, stats, send, lostAt };
+    return {
+        status, errorMsg: errorInfo?.text ?? '', errorInfo, attempt, grantedStream, videoRef, stats, send, lostAt,
+        retry, accepted: granted !== null,
+    };
 }

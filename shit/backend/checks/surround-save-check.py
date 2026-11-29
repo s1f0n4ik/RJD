@@ -28,6 +28,7 @@ from app.routers import surround
 from app.services.config_bundle import export_profile, load_profile
 from app.services.config_store import ConfigStore, get_store
 from app.services.config_sync import _asset_shas, build_packages
+from app.services.devices import registry
 
 
 def calibration(camera: str, focal: float) -> dict:
@@ -44,19 +45,20 @@ def main() -> None:
               "machine": {"rect": [100, 100, 100, 200], "length": 4, "width": 2}, "opaque": {"keep": True},
               "cameras": {slot: {"name": slot, "src_points": src, "dst_points": dst, "camera_id": camera,
                                  "calibration": "original", "canvas_region": dst} for slot, camera in (("front", "a"), ("rear", "b"))}}
+    # Места — устройства системы с модулем 360
+    for device_id in ("board", "other"):
+        registry._devices[device_id] = {"id": device_id, "ip": device_id, "name": device_id, "modules": ["birdview"]}
     entities = {
-        ("place", "stand"): {"modules": ["birdview"]}, ("place", "other"): {"modules": ["birdview"]},
-        ("camera", "a"): {"place": "stand"}, ("camera", "b"): {"place": "stand"},
+        ("camera", "a"): {"place": "board"}, ("camera", "b"): {"place": "board"},
         ("camera", "foreign"): {"place": "other"},
-        ("calibration", "original"): {**calibration("a", 200), "place": "stand"},
+        ("calibration", "original"): {**calibration("a", 200), "place": "board"},
         ("calibration", "foreign"): {**calibration("foreign", 200), "place": "other"},
-        ("preset", "field"): {**preset, "place": "stand"},
-        ("projection", "old"): {"place": "stand", "preset": "field", "cameras": {"front": {"name": "front"}, "rear": {"name": "rear"}},
+        ("preset", "field"): {**preset, "place": "board"},
+        ("projection", "old"): {"place": "board", "preset": "field", "cameras": {"front": {"name": "front"}, "rear": {"name": "rear"}},
                                 "surround": {"orbit": {"speed": 0.2}}, "top": {"blend": 0.3}},
-        ("surround_output", "stand"): {"active": "old", "configs": {"old": {"cameras": {"front": "a", "rear": "b"}, "fps": 25}}},
+        ("surround_output", "board"): {"active": "old", "configs": {"old": {"cameras": {"front": "a", "rear": "b"}, "fps": 25}}},
     }
     store.create_version("stand", "stand", entities)
-    store.put("stand", "binding", "stand", {"device_id": "board"})
     store.set_active("stand")
     applied, failure = [], []
 
@@ -77,7 +79,7 @@ def main() -> None:
     def body(kind: str, key: str):
         return store.effective()["entities"][kind][key]["body"]
 
-    before = store.passport("stand")
+    before = store.changes("stand")
     post("/calibration/configuration", {"config_key": "x", "source": calibration("foreign", 100)}, 404)
     post("/calibration/configuration", {"config_key": "foreign", "source": calibration("a", 100)}, 409)
     post("/calibration/configuration", {"config_key": "x", "source": {**calibration("a", 100), "width": False}}, 400)
@@ -86,7 +88,7 @@ def main() -> None:
     post("/linker/state", {"export_id": "old", "cameras": {}, "rotation": False}, 400)
     post("/linker/top", {"resolution": {"width": 1000000000000}}, 400)
     post("/linker/top", {"model": {"source": "missing.glb"}}, 400)
-    assert store.passport("stand") == before and not applied
+    assert store.changes("stand") == before and not applied
 
     post("/calibration/configuration", {"config_key": "fresh", "source": calibration("b", 250)})
     assert applied[-1]["parts"]["surround"]["calibrations"]["fresh"]["id"] == "b"
@@ -97,7 +99,7 @@ def main() -> None:
     post("/linker/state", {"export_id": "old", "cameras": {"front": "a", "rear": "b"}, "fps": 20})
     post("/linker/rotation", {"rotation": 90})
     post("/linker/dual-output", {"dual_output": True})
-    assert body("surround_output", "stand")["configs"]["old"]["rotation"] == 90
+    assert body("surround_output", "board")["configs"]["old"]["rotation"] == 90
     post("/linker/surround", {"orbit": {"height": 2}})
     assert body("projection", "old")["surround"]["orbit"] == {"height": 2, "speed": 0.2}
     post("/linker/top", {"blend": 0.4, "model": {"alpha": 0.5}})
@@ -118,9 +120,9 @@ def main() -> None:
         for slot, camera, focal in (("front", "a", 200), ("rear", "b", 300))}}
     stale = copy.deepcopy(source)
     stale["cameras"]["front"]["dst_points"][0][0] += 1
-    before = store.passport("stand")
+    before = store.changes("stand")
     post("/linker/projection", {"id": "new", "name": "new", "source": stale}, 409)
-    assert store.passport("stand") == before
+    assert store.changes("stand") == before
     post("/linker/projection", {"id": "new", "name": "new", "source": source})
     part = applied[-1]["parts"]["surround"]
     assert part["presets"]["field"]["editor"] == preset["editor"] and part["presets"]["field"]["opaque"] == preset["opaque"]
@@ -158,7 +160,7 @@ def main() -> None:
     assert client.delete("/api/linker/preset?device=board&key=image").status_code == 200
     failure.append("injected apply failure")
     post("/linker/rotation", {"rotation": 180}, 502)
-    assert body("surround_output", "stand")["configs"]["old"]["rotation"] == 180
+    assert body("surround_output", "board")["configs"]["old"]["rotation"] == 180
     failure.clear()
 
     original_get, original_status = surround.registry.get, surround.sync.status
@@ -184,7 +186,7 @@ def main() -> None:
         surround.registry.get, surround.sync.status = original_get, original_status
         httpx.AsyncClient = original_client
 
-    store.fold("stand")
+    store.save_version("stand")
     bundle, _ = export_profile(store, "stand")
     restored = ConfigStore(f"{temporary.name}/restored/config.db", f"{temporary.name}/restored/assets")
     result = load_profile(restored, bundle)

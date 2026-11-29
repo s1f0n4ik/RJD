@@ -405,15 +405,13 @@
 }
 .toast.is-out{animation:toast-out 150ms var(--ease-in) forwards}
 
-/* Видео WebRTC: проявляется с первым кадром, при обрыве держит последний кадр серым, возврат перетекает в цвет */
-video[data-rtc]{transition:opacity var(--t-slow) var(--ease-out),filter var(--t-slow) var(--ease-out)}
-video[data-rtc]:not([data-live]){filter:grayscale(1) brightness(.42)}
+/* Видео WebRTC: проявляется с первым кадром, при обрыве держит последний кадр серым и размытым,
+   возврат перетекает в цвет и резкость (700 мс: поток стартует размытым и проясняется).
+   clip-path держит размытие внутри ячейки: его кромка иначе заходит на соседние */
+video[data-rtc]{clip-path:inset(0);transition:opacity var(--t-slow) var(--ease-out),filter 700ms var(--ease-out)}
+video[data-rtc]:not([data-live]){filter:grayscale(1) brightness(.42) blur(6px)}
 video[data-rtc]:not([data-live]):not([poster]){opacity:0}
 
-/* Плашка ячейки стены: сигнала нет или устройство молчит, со временем с момента потери */
-.cell-lost{position:absolute;left:10px;bottom:10px;z-index:3;display:flex;align-items:center;gap:9px;padding:6px 10px;border-radius:var(--r);background:rgba(10,12,16,.82);border:1px solid var(--line-hi);font-size:12px;color:var(--fg);animation:overlay-in var(--t-mid) var(--ease-out)}
-.cell-lost .t{font-family:var(--mono);font-size:11.5px;color:var(--fg-2);font-variant-numeric:tabular-nums}
-.cell-lost .spin{width:12px;height:12px;border-width:1.5px}
 
 /* Отклик нажатия */
 :is(.btn,.tool,.icon-btn,.tl-tool,.purp-btn,.seg>button,.tl-zoom button,.rail-item,.row-item):active:not(:disabled){transform:scale(.97)}

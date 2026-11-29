@@ -22,9 +22,11 @@ import {
 import { useOrbitGesture } from '../../components/webrtc/useOrbitGesture';
 import { Icon } from '../../app/Icons';
 import { formatDeviceDate, formatDeviceTime } from '../../app/useDeviceClock';
-import { describeError } from '../../components/webrtc/error-codes';
+import { describeError, ruText } from '../../components/webrtc/error-codes';
 import { linkerApi, type ViewMode } from '../../features/birdview/api/linker';
-import { CellFlash, CellState, LostPlate, useFlash } from './CellOverlays';
+import { useFlash } from './CellOverlays';
+import { CellNote, CellStatus } from './CellStatus';
+import { playerStatusView } from './cellStatusModel';
 import type { Overlays } from './model';
 
 // Сколько ждём подтверждения смены режима вращения
@@ -105,7 +107,7 @@ export function SurroundCell({
     const [pending, setPending] = useState(false);
     const pendingTimerRef = useRef<number | null>(null);
 
-    const { flash, show: showFlash, hide: hideFlash } = useFlash();
+    const { flash, show: showFlash } = useFlash();
 
     // Режим основного потока известен только устройству; null — статус ещё не получен
     const [viewMode, setViewMode] = useState<ViewMode | null>(null);
@@ -165,7 +167,8 @@ export function SurroundCell({
             if (viewTimerRef.current) window.clearTimeout(viewTimerRef.current);
             viewTimerRef.current = null;
             setViewTarget(null);
-            showFlash(e instanceof Error ? e.message : 'Не удалось сменить режим вывода');
+            // Текст ошибки сети или сервера («HTTP 500», «Failed to fetch») оператору не нужен
+            showFlash(ruText(e instanceof Error ? e.message : '', 'Не удалось сменить режим вывода'));
         }
     };
 
@@ -217,7 +220,7 @@ export function SurroundCell({
     // Орбита живёт на соединении объёма; без второго потока — на единственном
     const surroundPlayer = secondary?.viewMode === 'surround' ? second : primary;
     const shownPlayer = dual && visible === secondary?.viewMode ? second : primary;
-    const { status, errorInfo, attempt, stats, lostAt } = shownPlayer;
+    const { status, errorInfo, attempt, stats, lostAt, retry, accepted } = shownPlayer;
 
     useEffect(() => {
         onStatus?.(status);
@@ -323,12 +326,14 @@ export function SurroundCell({
                 </div>
             )}
 
-            {!live && (offlineSince !== null
-                ? <LostPlate text="устройство не отвечает" since={offlineSince} />
-                : lostAt !== null
-                    ? <LostPlate text="нет сигнала" since={lostAt} title={errorInfo?.text} />
-                    : <CellState status={status} error={errorInfo} attempt={attempt} />)}
-            {live && flash && <CellFlash flash={flash} onClose={hideFlash} />}
+            {!live && (
+                <CellStatus
+                    view={playerStatusView({
+                        status, error: errorInfo, attempt, lostAt, retry, accepted, offlineSince,
+                    })}
+                />
+            )}
+            {live && flash && <CellNote tone={flash.tone} text={flash.text} code={flash.code} />}
 
             {overlays.time && (
                 <span className="cellv-time seps">

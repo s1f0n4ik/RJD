@@ -53,11 +53,14 @@ with tempfile.TemporaryDirectory(prefix="layout-time-check-") as folder:
             "detections": {"camera_1": True}, "overlays": {"time": True},
             "surround": {"viewMode": "top", "manual": True}}
     base = {("layout", body["name"]): body,
+            ("camera", "camera_1"): {"place": "board", "camera": {"id": "camera_1"}, "streams": {}},
             ("integration", "rsm-2000"): {"modules": {}},
-            ("machine", "settings"): {"active_integration": "rsm-2000", "tz_offset_min": 300}}
+            ("machine", "settings"): {"active_integration": "rsm-2000"}}
     store.create_version("a", "Машина A", base)
     store.create_version("b", "Машина Б", {("machine", "settings"): {"active_integration": "rsm-2000"}})
     store.set_active("a")
+    # Пояс один на машину: он в карточке машины, а не в профилях
+    store.set_machine_card({"tz_offset_min": 300})
     legacy = root / "layouts.json"
     legacy.write_text("legacy sentinel", encoding="utf-8")
     app = FastAPI()
@@ -72,19 +75,22 @@ with tempfile.TemporaryDirectory(prefix="layout-time-check-") as folder:
             assert response.headers["X-Profile-Id"] == "a" and response.json()[0]["streams"] == body["streams"]
             changed = {**body, "activeCells": {"cell-1": "camera_2"}, "timestamp": 2}
             assert client.post("/api/layouts", params={"context": context}, json=changed).status_code == 200
-            assert store.passport("a")[("layout", body["name"])]["body"]["activeCells"] == changed["activeCells"]
+            assert store.changes("a")[("layout", body["name"])]["body"]["activeCells"] == changed["activeCells"]
             store.set_active("b")
             assert client.get("/api/layouts").json() == []
             assert client.post("/api/layouts", params={"context": context}, json=changed).status_code == 409
             assert client.delete("/api/layouts/Обзор", params={"context": context}).status_code == 409
-            assert store.passport("b") == {}
-            assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 180
+            assert store.changes("b") == {}
+            assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 300
             store.set_active("a")
             assert client.get("/api/layouts").json()[0]["activeCells"] == changed["activeCells"]
             assert client.delete("/api/layouts/Обзор", params={"context": context}).status_code == 204
             assert client.get("/api/layouts").json() == []
-            assert store.passport("a")[("layout", body["name"])]["op"] == "remove"
-            assert client.post("/api/config/passport/reset", json={"kind": "layout", "key": body["name"]}).status_code == 200
+            assert store.changes("a")[("layout", body["name"])]["op"] == "remove"
+            # «Вернуть как в v1» в разделе обзора: изменение сбрасывается к версии
+            snapshot = machine_config._library_snapshot("a")
+            reset = {"context": snapshot["context"], "revision": snapshot["revision"], "changes": [{"kind": "layout", "key": body["name"], "reset": True}]}
+            assert client.put("/api/config/profiles/a/changes", json=reset).status_code == 200
             assert client.get("/api/layouts").json()[0]["activeCells"] == body["activeCells"]
             before = build_service_packages(store)
             response = client.put("/api/time/config", json={"profile_id": "a", "tz_offset_min": 420})
@@ -100,17 +106,21 @@ with tempfile.TemporaryDirectory(prefix="layout-time-check-") as folder:
             assert store.effective()["entities"]["machine"]["settings"]["body"]["active_integration"] == "rsm-2000"
             for value in (-721, 841, True, 3.5, "180"):
                 assert client.put("/api/time/config", json={"profile_id": "a", "tz_offset_min": value}).status_code == 422
-            assert client.put("/api/time/config", json={"profile_id": "b", "tz_offset_min": 180}).status_code == 409
+            # Старый клиент присылает профиль, новый — нет: пояс всё равно машины
+            assert client.put("/api/time/config", json={"profile_id": "b", "tz_offset_min": 420}).status_code == 200
+            assert client.put("/api/time/config", json={"tz_offset_min": 420}).status_code == 200
             sync.error = "gateway unavailable"
             assert client.put("/api/time/config", json={"profile_id": "a", "tz_offset_min": 480}).status_code == 502
             assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 480
             sync.error = None
-            assert client.post("/api/config/passport/reset", json={"kind": "machine", "key": "settings"}).status_code == 200
-            assert sync.packages[-1]["time"]["tz_offset_min"] == 300
+            store.set_active("b")
+            assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 480
+            store.set_active("a")
             store.save_profile_transition({"id": "switch", "profile_id": "a", "phase": "loading"})
             assert client.get("/api/layouts").headers["X-Profile-Phase"] == "loading"
             assert client.post("/api/layouts", json=changed).status_code == 409
-            assert client.put("/api/time/config", json={"profile_id": "a", "tz_offset_min": 180}).status_code == 409
+            response = client.put("/api/time/config", json={"tz_offset_min": 180})
+            assert response.status_code == 200 and response.json()["applied"] is False
             store.save_profile_transition({"id": "switch", "profile_id": "a", "phase": "repairing"})
             count = len(sync.packages)
             response = client.put("/api/time/config", json={"profile_id": "a", "tz_offset_min": 540})
@@ -125,12 +135,12 @@ with tempfile.TemporaryDirectory(prefix="layout-time-check-") as folder:
                 load_profile(other, bundle)
                 imported = other.effective("a")["entities"]
                 assert imported["layout"][body["name"]]["body"] == body
-                assert imported["machine"]["settings"]["body"]["tz_offset_min"] == 300
+                assert "tz_offset_min" not in imported["machine"]["settings"]["body"]
             finally:
                 other.close()
                 bundle.unlink()
             store.set_active("b")
-            assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 180
+            assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 540
             assert client.get("/api/layouts").json() == []
             store.set_active("a")
             race = False
@@ -150,11 +160,11 @@ with tempfile.TemporaryDirectory(prefix="layout-time-check-") as folder:
                 route = "/api/configurations/rsm-2000/rules"
                 assert client.put(route, params={"context": "stale"}, json={}).status_code == 409
                 assert client.put(route, params={"context": expected}, json={"stitch": {"gap_s": 3}}).status_code == 200
-                original = store.passport("a")[("rules", "rsm-2000")]["body"]
+                original = store.changes("a")[("rules", "rsm-2000")]["body"]
                 race = True
                 assert client.put(route, params={"context": expected}, json={"stitch": {"gap_s": 4}}).status_code == 409
-                assert store.passport("a")[("rules", "rsm-2000")]["body"] == original
-                assert ("rules", "rsm-2000") not in store.passport("b")
+                assert store.changes("a")[("rules", "rsm-2000")]["body"] == original
+                assert ("rules", "rsm-2000") not in store.changes("b")
     finally:
         store.close()
 print("layout-time-check: OK")
