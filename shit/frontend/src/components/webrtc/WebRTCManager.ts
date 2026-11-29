@@ -10,6 +10,8 @@
  *  - destroy() — единственная точка ручного останова
  */
 
+import { authPolicy } from '../../utils/auth';
+
 export type RTCStatus = 'idle' | 'connecting' | 'connected' | 'failed';
 
 export interface RTCHandlers {
@@ -42,37 +44,80 @@ const ICE_SERVERS: RTCIceServer[] = [
     },
 ];
 
-// Список ICE от мастера: берётся один раз; пустой или недоступный — ICE_SERVERS
+// Список ICE от мастера (на удалённом входе — от сервера); пустой или недоступный — ICE_SERVERS. Берётся заново, когда
+// подходит срок его учётных данных, а список без срока — раз в ICE_RECHECK_MS
 let iceConfig: RTCConfiguration = { iceServers: ICE_SERVERS };
 let iceRequest: Promise<void> | null = null;
-// Поколение запроса: ответ, пришедший после перезагрузки списка, не перетирает свежий
+// До какого времени (мс) полученный список годен для новых соединений; конец срока его учётных данных (0 — без срока)
+let iceValidUntil = 0;
+let iceExpiresAt = 0;
+// Поколение запроса: ответ прежнего запроса (до перезагрузки списка) не перетирает свежий. Новое поколение будит
+// плееры, ждущие прежний запрос
 let iceGeneration = 0;
+let wakeWaiters: () => void = () => {};
+let generationChanged = new Promise<void>(resolve => { wakeWaiters = resolve; });
+// Сколько плеер ждёт список перед запросом камеры; столько же длится сам запрос с чтением тела
+const ICE_WAIT_MS = 3000;
+const ICE_RECHECK_MS = 5 * 60_000;
+// Новый список — раньше конца срока учётных данных: открытая с ним сессия ещё успеет установиться
+const ICE_EARLY_MS = 10 * 60_000;
 
-function loadIceConfig(): void {
-    if (iceRequest) return;
-    const generation = iceGeneration;
-    iceRequest = fetch('/api/remote/ice')
+function loadIceConfig(): Promise<void> {
+    if (iceRequest && Date.now() < iceValidUntil) return iceRequest;
+    const generation = ++iceGeneration;
+    wakeWaiters();
+    generationChanged = new Promise<void>(resolve => { wakeWaiters = resolve; });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), ICE_WAIT_MS);
+    iceValidUntil = Infinity;
+    const request = fetch('/api/remote/ice', { signal: controller.signal })
         .then(response => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-        .then((body: { ice_servers?: RTCIceServer[]; relay_only?: boolean }) => {
+        .then((body: { ice_servers?: RTCIceServer[] | null; relay_only?: boolean; expires?: number | null }) => {
             if (generation !== iceGeneration) return;
-            const servers = Array.isArray(body.ice_servers) && body.ice_servers.length ? body.ice_servers : ICE_SERVERS;
-            // Удалённый вход: прямые пути до платы из чужой сети не работают, только ретранслятор
+            // null — у браузера свои адреса; список, в том числе пустой, — как есть (администратор выключил встроенные)
+            const servers = Array.isArray(body.ice_servers) ? body.ice_servers : ICE_SERVERS;
             iceConfig = { iceServers: servers, ...(body.relay_only ? { iceTransportPolicy: 'relay' as const } : {}) };
+            iceExpiresAt = typeof body.expires === 'number' ? body.expires * 1000 : 0;
+            iceValidUntil = iceExpiresAt ? Math.max(Date.now(), iceExpiresAt - ICE_EARLY_MS) : Date.now() + ICE_RECHECK_MS;
         })
         .catch(error => {
             if (generation !== iceGeneration) return;
             console.warn('[RTCManager] ICE list unavailable, using defaults:', error);
             // Следующий плеер попробует снова
             iceRequest = null;
-        });
+            iceValidUntil = 0;
+        })
+        .finally(() => window.clearTimeout(timer));
+    iceRequest = request;
+    return request;
 }
 
 // Список ICE на мастере изменён в этой вкладке: берётся заново сразу, чтобы плееры,
 // открытые после сохранения, уже получили новый
 export function reloadIceConfig(): void {
-    iceGeneration += 1;
-    iceRequest = null;
-    loadIceConfig();
+    iceValidUntil = 0;
+    void loadIceConfig();
+}
+
+// Плеер запрашивает камеру после списка ICE (не дольше ICE_WAIT_MS): соединение создаётся уже с ним, а не со встроенным.
+// Список перезагрузили, пока ждали, — ждать нового в пределах того же срока
+export async function iceConfigReady(): Promise<void> {
+    const deadline = Date.now() + ICE_WAIT_MS;
+    for (;;) {
+        const request = loadIceConfig();
+        const generation = iceGeneration;
+        const left = deadline - Date.now();
+        if (left <= 0) return;
+        await Promise.race([request, generationChanged, new Promise<void>(resolve => window.setTimeout(resolve, left))]);
+        if (generation === iceGeneration || Date.now() >= deadline) return;
+    }
+}
+
+// Настройки соединения: удалённый вход — только через ретранслятор, по политике входа, даже если список не получен.
+// Срок учётных данных прошёл, а новый список не получен — встроенные адреса
+export function peerConfig(): RTCConfiguration {
+    const base = iceExpiresAt && Date.now() >= iceExpiresAt ? { iceServers: ICE_SERVERS } : iceConfig;
+    return authPolicy().entrance === 'remote' ? { ...base, iceTransportPolicy: 'relay' } : base;
 }
 
 export class WebRTCManager {
@@ -85,7 +130,7 @@ export class WebRTCManager {
 
     constructor(handlers: RTCHandlers) {
         this.handlers = handlers;
-        loadIceConfig();
+        void loadIceConfig();
     }
 
     // ─── Публичный API ──────────────────────────────────────────────────────
@@ -109,7 +154,7 @@ export class WebRTCManager {
         console.log('[RTCManager] Creating RTCPeerConnection');
         this.handlers.onStatusChange?.('connecting');
 
-        const pc = new RTCPeerConnection(iceConfig);
+        const pc = new RTCPeerConnection(peerConfig());
         this.pc = pc;
 
         pc.addTransceiver('video', { direction: 'recvonly' });

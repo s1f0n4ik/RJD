@@ -78,9 +78,12 @@ def _surround_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[di
     }
 
 
-# Список ICE из настроек удалённого доступа, один на все платы; без списка части нет и ревизия прежняя
+# Список ICE из настроек удалённого доступа; без списка части нет и ревизия прежняя. Строка ретранслятора мастера — с адресом
+# мастера, с которого он видит IP этой платы (у самого мастера — его адрес в той же сети)
 def _webrtc_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[dict]:
-    servers = remote_settings.ice_servers()
+    device = registry.get(place)
+    relay_host = remote_settings.local_address(device["ip"]) if device and device.get("ip") else None
+    servers = remote_settings.ice_servers(relay_host)
     return {"ice_servers": servers} if servers else None
 
 

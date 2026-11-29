@@ -13,7 +13,6 @@ logger = logging.getLogger(__name__)
 ENTRANCE = ("127.0.0.1", 8090)
 SSH = ("127.0.0.1", 1668)
 CONNECT_S = 10
-CLOSE_S = 5
 READ = 64 * 1024
 
 
@@ -52,45 +51,4 @@ async def serve(session, stream: tunnel.Stream) -> None:
         logger.warning(f"Local {target} is unavailable: {error}")
         stream.close(f"{target} unavailable")
         return
-    await pipe(stream, reader, writer)
-
-
-async def pipe(stream: tunnel.Stream, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    # Обе стороны с обратным давлением; конец любой стороны закрывает обе. Закрытие потока сервером завершает передачу,
-    # даже когда обе половины ждут локальный сокет (служба не читает загрузку и молчит)
-    async def up() -> None:
-        while True:
-            data = await stream.read(READ)
-            if not data:
-                return
-            writer.write(data)
-            await writer.drain()
-
-    async def down() -> None:
-        while True:
-            data = await reader.read(READ)
-            if not data:
-                return
-            stream.write(data)
-            await stream.drain()
-
-    tasks = [asyncio.create_task(up()), asyncio.create_task(down()), asyncio.create_task(stream.wait_closed())]
-    try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for task in tasks:
-            task.cancel()
-        stream.close()
-        writer.close()
-        try:
-            await asyncio.gather(*tasks, return_exceptions=True)
-            # Закрытие ждёт отправки буфера: служба, которая не читает, не держит сокет — он обрывается
-            await asyncio.wait_for(writer.wait_closed(), CLOSE_S)
-        except asyncio.TimeoutError:
-            writer.transport.abort()
-        except asyncio.CancelledError:
-            # Туннель закрылся целиком, пока шло закрытие: сокет обрывается сразу, отмена идёт дальше
-            writer.transport.abort()
-            raise
-        except (OSError, ssl.SSLError):
-            pass
+    await tunnel.pipe(stream, reader, writer)

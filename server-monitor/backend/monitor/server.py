@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import logging
-import os
 import ssl
 from pathlib import Path
 
@@ -153,7 +152,7 @@ class Monitor:
             raise SystemExit(f"Server is not initialised: run `python -m monitor init` (data: {settings.data_dir})")
         self.db.migrate()
         ca.renew_if_needed(settings.data_dir, settings.domain, settings.ips)
-        turn.render(settings, os.environ.get("MONITOR_TURN_EXTERNAL_IP", "").strip())
+        turn.render(settings)
         self.load_certs()
         fleet = Fleet(self.db, settings.advertise, settings.machine_url)
         app = create_app(settings, self.db, fleet, own_ca=lambda: self.portal_own_ca)

@@ -57,6 +57,10 @@ class Conn:
     saved_ms: int = 0
     rtt_ms: Optional[int] = None
     agent: dict = field(default_factory=dict)
+    # Список ICE (B5): для какой карточки выдан и когда выдать новый (unix, с); открытые потоки ретранслятора
+    ice_machine: Optional[int] = None
+    ice_renew_at: float = 0.0
+    turn_streams: int = 0
 
     def __post_init__(self):
         self.last_beat_ms = self.saved_ms = self.connected_at

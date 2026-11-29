@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Удалённый доступ: настройки машины и список ICE от сервера (его пишет агент)
     REMOTE_SETTINGS_FILE: str = "/data/remote.json"
+    # Состояние связи агента удалённого доступа (пишет агент)
+    REMOTE_STATE_FILE: str = "/data/remote-state.json"
     REMOTE_ICE_FILE: str = "/data/remote-ice.json"
     REMOTE_CA_FILE: str = "/data/remote-ca.pem"
     # Агент удалённого доступа: локальный HTTP на хосте мастера

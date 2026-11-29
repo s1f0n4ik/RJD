@@ -3,17 +3,19 @@
 
 import asyncio
 import ipaddress
+import json
 import logging
+import posixpath
 import re
 import ssl
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import h11
 
-from monitor import auth
+from monitor import auth, ice
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 
@@ -41,6 +43,9 @@ EXPIRY_SLACK_S = 0.05
 STOP_S = 5
 MACHINE_HOST = b"127.0.0.1:8090"
 SSH_HOST = b"127.0.0.1:1668"
+# Список ICE для видео в приложении машины на удалённом входе отвечает сам прокси: coturn сервера, только relay
+ICE_PATH = "/api/remote/ice"
+TEXT = b"text/plain; charset=utf-8"
 # SSH через сервер: /_monitor/ssh/<имя адреса>/<ключ туннеля машины>/… с пропуском в заголовке X-Monitor-Pass
 SSH_PREFIX = PORTAL_PREFIX + "/ssh/"
 PASS_HEADER = b"x-monitor-pass"
@@ -101,6 +106,7 @@ class Route:
     portal: str = ""
     card: str = ""
     selected: int = 0
+    content_type: bytes = TEXT
 
 
 class Peer:
@@ -162,6 +168,13 @@ def header(headers, name: bytes) -> bytes:
 def header_tokens(headers, name: bytes) -> set[str]:
     # Значения списочного заголовка (Connection, Upgrade) из всех его строк, без регистра
     return {part.strip().lower() for key, value in headers if key == name for part in value.decode("latin-1").split(",")}
+
+
+def canonical_path(path: str) -> str:
+    # Путь так, как его увидит маршрутизатор машины (nginx): %XX раскрыты, повторные «/», «.» и «..» убраны
+    collapsed = re.sub(r"/{2,}", "/", unquote(path, errors="replace"))
+    normal = posixpath.normpath(collapsed) if collapsed else "/"
+    return "/" + normal.lstrip("/")
 
 
 def navigation(request: h11.Request) -> bool:
@@ -349,6 +362,10 @@ class Front:
         if expected and expected.decode("latin-1").strip() != str(machine["id"]):
             # Вкладка открыта для другой машины, а в браузере уже выбрана эта: запрос не уходит не той машине
             return Route("reply", status=409, text="Another machine is selected in this browser", selected=machine["id"])
+        if canonical_path(path) == ICE_PATH and request.method in (b"GET", b"HEAD"):
+            # Браузер вне ЛВС машины достаёт только coturn сервера: учётные данные на 12 ч выдаёт сервер, машина не спрашивается
+            answer = ice.browser_answer(self.settings, machine["id"])
+            return Route("reply", status=200, text=json.dumps(answer), content_type=b"application/json", selected=machine["id"])
         return Route("machine", machine={**machine, "admin": admin}, token=token,
                      card=self.portal_url(port, f"{PORTAL_PREFIX}/machines/{machine['id']}?open=failed"))
 
@@ -729,9 +746,10 @@ class Front:
         # Ответ без проксирования; False — соединение надо закрыть (тело не дочитано)
         status = 302 if route.kind == "redirect" else route.status
         extra = self.reject_headers(route)
+        kind = route.content_type
         if client.conn.they_are_waiting_for_100_continue:
             # Клиент ждёт разрешения на тело: отказ сразу, тело не принимается
-            await self.reply(client, status, route.text, route.location, close=True, head=head, extra=extra)
+            await self.reply(client, status, route.text, route.location, close=True, head=head, extra=extra, content_type=kind)
             return False
         deadline = time.monotonic() + DRAIN_S
         drained = 0
@@ -750,9 +768,9 @@ class Front:
                 else:
                     return False
         except (BodyTooLarge, asyncio.TimeoutError):
-            await self.reply(client, status, route.text, route.location, close=True, head=head, extra=extra)
+            await self.reply(client, status, route.text, route.location, close=True, head=head, extra=extra, content_type=kind)
             return False
-        await self.reply(client, status, route.text, route.location, head=head, extra=extra)
+        await self.reply(client, status, route.text, route.location, head=head, extra=extra, content_type=kind)
         return True
 
     @staticmethod
@@ -765,9 +783,9 @@ class Front:
         return extra
 
     async def reply(self, client: Peer, status: int, text: str, location: str = "", close: bool = False, head: bool = False,
-                    extra: Optional[list] = None) -> None:
+                    extra: Optional[list] = None, content_type: bytes = TEXT) -> None:
         body = text.encode("utf-8")
-        headers = [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(body)).encode()),
+        headers = [(b"content-type", content_type), (b"content-length", str(len(body)).encode()),
                    (b"cache-control", b"no-store")]
         if location:
             headers.append((b"location", location.encode("utf-8")))

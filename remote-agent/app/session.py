@@ -8,7 +8,7 @@ import logging
 import time
 from typing import Optional
 
-from app import entrance, report, tunnel
+from app import entrance, ice, report, tunnel
 from app.settings import signature, split_server
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,15 @@ class Session:
                 return
             self._servers = valid[:SERVER_ROWS_MAX]
             self._servers_new.set()
+        elif kind == "ice":
+            # Учётные данные coturn сервера для плат — только принятой машине
+            parsed = ice.parse(message)
+            if self.state != "on":
+                logger.info("ICE servers before the card is accepted, skipped")
+            elif parsed is None:
+                logger.warning("Server sent a malformed ICE server list, the previous one is kept")
+            else:
+                self.link.ice.set_servers(*parsed)
         elif self.link.on_ctl:
             await self.link.on_ctl(self, message)
         else:

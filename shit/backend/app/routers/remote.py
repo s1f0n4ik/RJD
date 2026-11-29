@@ -67,8 +67,9 @@ def _status(agent: Optional[dict]) -> dict:
 
 @router.get("/remote/ice", dependencies=PUBLIC)
 async def get_ice(request: Request) -> dict:
-    """Список для RTCPeerConnection; пустой — у браузера свой по умолчанию. На удалённом входе — только через ретранслятор."""
-    return {"ice_servers": remote_settings.ice_servers() or [], "relay_only": access.entrance(request) == "remote"}
+    """Список для RTCPeerConnection; null — у браузера свой по умолчанию, [] — без серверов. На удалённом входе — только
+    через ретранслятор."""
+    return {"ice_servers": remote_settings.ice_servers(browser=True), "relay_only": access.entrance(request) == "remote"}
 
 
 @router.put("/remote/server-rows", dependencies=ADMIN)

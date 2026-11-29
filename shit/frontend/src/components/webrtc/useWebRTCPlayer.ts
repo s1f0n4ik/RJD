@@ -20,7 +20,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { WebSocketManager } from './WebSocketManager';
 import type { WSStatus } from './WebSocketManager';
-import { WebRTCManager } from './WebRTCManager';
+import { WebRTCManager, iceConfigReady } from './WebRTCManager';
 import type { RTCStatus } from './WebRTCManager';
 import { describeError, type ErrorInfo } from './error-codes';
 
@@ -170,6 +170,9 @@ export function useWebRTCPlayer({
     const answerTimerRef = useRef<number | null>(null);
     // Ссылка на саму отправку: нужна, чтобы повтор вызывал свежую версию
     const sendRef = useRef<() => void>(() => {});
+    // Номер попытки запроса камеры: ожидание списка ICE отправляет запрос, только если за это время не началась другая
+    // попытка, не закрылся сигналинг и плеер не размонтирован
+    const requestSeqRef = useRef(0);
 
     const clearAnswerTimer = useCallback(() => {
         if (answerTimerRef.current !== null) {
@@ -305,9 +308,18 @@ export function useWebRTCPlayer({
         }, ANSWER_TIMEOUT_MS);
     }, [cameraId, stream, clearAnswerTimer, clearRetryTimer, scheduleRetry]);
 
-    useEffect(() => {
-        sendRef.current = sendConnectionRequest;
+    // Запрос камеры — после списка ICE (A-07): соединение создаётся после согласия камеры и уже с этим списком.
+    // Первый запрос и повторы идут здесь; новая попытка отменяет прежнее ожидание
+    const requestCamera = useCallback(() => {
+        const attempt = ++requestSeqRef.current;
+        void iceConfigReady().then(() => {
+            if (requestSeqRef.current === attempt) sendConnectionRequest();
+        });
     }, [sendConnectionRequest]);
+
+    useEffect(() => {
+        sendRef.current = requestCamera;
+    }, [requestCamera]);
 
     useEffect(() => () => {
         clearAnswerTimer();
@@ -400,7 +412,7 @@ export function useWebRTCPlayer({
             onOpen: () => {
                 // Свежий сокет — новый шанс: очередь пауз начинается заново
                 retryAttemptRef.current = 0;
-                sendConnectionRequest();
+                sendRef.current();
             },
 
             onMessage: (msg) => {
@@ -410,6 +422,8 @@ export function useWebRTCPlayer({
                     clearAnswerTimer();
 
                     if (msg.ret === 'success') {
+                        // Повтор, уже ждущий список ICE, относится к прежнему запросу: сессия принята, второй запрос не нужен
+                        requestSeqRef.current += 1;
                         retryAttemptRef.current = 0;
                         setAttempt(0);
                         clearRetryTimer();
@@ -493,6 +507,8 @@ export function useWebRTCPlayer({
                 // close(true) = пытаемся отправить close через WS (не получится если WS уже закрыт,
                 // WebSocketManager.send вернёт false — это нормально)
                 console.warn(`[Player:${cameraId}] WS closed: ${reason}`);
+                // Запрос, ждущий список ICE, относится к закрытому сокету
+                requestSeqRef.current += 1;
                 closeRTC(true);
                 rtcRef.current = null;
                 setErrorInfo({ code: null, kind: 'transport', text: 'Связь с сигналингом прервана' });
@@ -514,6 +530,7 @@ export function useWebRTCPlayer({
 
         return () => {
             console.log(`[Player:${cameraId}] unmount — destroying managers`);
+            requestSeqRef.current += 1;
             // destroy() у RTCManager отправит close через WS перед его закрытием
             rtcRef.current?.destroy();
             rtcRef.current = null;

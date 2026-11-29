@@ -469,3 +469,49 @@ class Mux:
         for stream in list(self.streams.values()):
             stream.remote_closed("tunnel closed")
         self.streams.clear()
+
+
+# Закрытие сокета ждёт отправки буфера не дольше этого
+PIPE_CLOSE_S = 5
+
+
+async def pipe(stream: Stream, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    # Поток туннеля ↔ сокет: обе стороны с обратным давлением; конец любой стороны закрывает обе. Закрытие потока другой
+    # стороной завершает передачу, даже когда обе половины ждут сокет (служба не читает и молчит)
+    async def up() -> None:
+        while True:
+            data = await stream.read(CHUNK)
+            if not data:
+                return
+            writer.write(data)
+            await writer.drain()
+
+    async def down() -> None:
+        while True:
+            data = await reader.read(CHUNK)
+            if not data:
+                return
+            stream.write(data)
+            await stream.drain()
+
+    tasks = [asyncio.create_task(up()), asyncio.create_task(down()), asyncio.create_task(stream.wait_closed())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        stream.close()
+        writer.close()
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # Закрытие ждёт отправки буфера: служба, которая не читает, не держит сокет — он обрывается
+            await asyncio.wait_for(writer.wait_closed(), PIPE_CLOSE_S)
+        except asyncio.TimeoutError:
+            writer.transport.abort()
+        except asyncio.CancelledError:
+            # Туннель закрылся целиком, пока шло закрытие: сокет обрывается сразу, отмена идёт дальше
+            writer.transport.abort()
+            raise
+        except OSError:
+            # В том числе ssl.SSLError
+            pass

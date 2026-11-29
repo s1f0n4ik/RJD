@@ -11,7 +11,7 @@ from typing import Optional
 
 import websockets
 
-from app import tunnel
+from app import ice, tunnel
 from app.keys import MachineKey, write_private
 from app.session import Session
 from app.settings import Settings, Target, load, signature
@@ -69,6 +69,9 @@ class Link:
         # Сообщения и потоки следующих этапов (ice, release, entrance): обработчики снаружи
         self.on_ctl = None
         self.on_stream = None
+        # Сеанс с сервером, пока он идёт: через него ретранслятор мастера открывает потоки. Список ICE от сервера для мастера
+        self.session: Optional[Session] = None
+        self.ice = ice.IceFile(data)
 
     def wake(self) -> None:
         self._wake.set()
@@ -185,7 +188,11 @@ class Link:
 
     async def _hold(self, socket, target: Target) -> Optional[str]:
         # Протокол туннеля: сессия до обрыва, отказа сервера или смены настроек
-        outcome = await Session(self, socket, target).run()
+        self.session = Session(self, socket, target)
+        try:
+            outcome = await self.session.run()
+        finally:
+            self.session = None
         self.status.update({"card": None, "rtt_ms": None})
         if outcome is None:
             self._restart = False
@@ -289,6 +296,10 @@ class Link:
             logger.info(f"State {state}" + (f" ({error})" if error else ""))
         if changed or last_ok_at or not self._written:
             self._write_state()
+        # Доступ выключен, карточка отключена или ключ ждёт подтверждения: учётные данные сервера не раздаются платам.
+        # Обрыв связи файл не трогает: прямой путь к coturn может работать и без туннеля
+        if state in ("off", "disabled", "wait"):
+            self.ice.clear()
 
     def _read_state(self) -> dict:
         try:

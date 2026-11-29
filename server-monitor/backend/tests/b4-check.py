@@ -370,7 +370,7 @@ def check_pipe_close() -> None:
         mux = type("M", (), {"close_stream": lambda self, *a: None, "credit": lambda self, *a: None, "_room": asyncio.Event()})()
         stream = tunnel.Stream(mux, 1, {"kind": "tcp"})
         stream.feed(b"x" * 1024)
-        task = asyncio.create_task(entrance.pipe(stream, Reader(), Writer()))
+        task = asyncio.create_task(tunnel.pipe(stream, Reader(), Writer()))
         await asyncio.sleep(0.2)
         assert not task.done()
         stream.remote_closed("server closed")
@@ -387,7 +387,7 @@ def check_pipe_close() -> None:
             async def wait_closed(self):
                 await stuck.wait()
         stream = tunnel.Stream(mux, 3, {"kind": "tcp"})
-        task = asyncio.create_task(entrance.pipe(stream, Reader(), Stuck()))
+        task = asyncio.create_task(tunnel.pipe(stream, Reader(), Stuck()))
         await asyncio.sleep(0.1)
         stream.remote_closed("server closed")
         await asyncio.sleep(0.1)

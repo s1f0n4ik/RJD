@@ -4,7 +4,9 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -20,6 +22,11 @@ ICE_SCHEMES = ("stun", "turn", "turns")
 ICE_PATHS = ("direct", "relay")
 DEFAULT_SERVER_PORT = 443
 DEFAULT_RELAY_PORT = 3478
+# Адрес-ключ строки ретранслятора мастера в разделе и переключателях: без порта — переключатель переживает смену порта
+RELAY_KEY = "turn:master?transport=tcp"
+_OLD_RELAY_KEY = re.compile(r"turn:master:[0-9]{1,5}\?transport=tcp")
+# Состояния агента, в которых учётные данные сервера платам не раздаются (доступ выключен, карточка отключена или ждёт)
+_SERVER_OFF = ("off", "disabled", "wait")
 
 # Строки ICE «по умолчанию»: встроенные адреса media-center (webrtc_session.cpp) и браузера (WebRTCManager.ts).
 # Первым идёт STUN media-center: первый включённый STUN становится его stun-server, как без списка.
@@ -152,10 +159,16 @@ def _manual_row(entry: Any) -> Optional[dict]:
     return {"source": "manual", **rows[0], "path": path, "enabled": enabled}
 
 
-# Строки, которые прислал сервер (пишет агент, этап B5).
+# Строки, которые прислал сервер (пишет агент, этап B5), и выведенная из них строка ретранслятора мастера: TCP-порт агента
+# в ЛВС машины с теми же учётными данными, пока агент слушает его. Адрес строки — ключ RELAY_KEY; плате уходит адрес мастера
+# в её сети и порт ретранслятора.
 def server_ice() -> list[dict]:
     data = _read(settings.REMOTE_ICE_FILE)
     entries = data.get("ice_servers") if isinstance(data, dict) else None
+    expires = data.get("expires") if isinstance(data, dict) else None
+    # Срок учётных данных прошёл (агент давно без связи с сервером): coturn их не примет
+    if type(expires) in (int, float) and expires <= time.time():
+        return []
     rows: list[dict] = []
     for entry in entries if isinstance(entries, list) else []:
         flat = _flatten(entry)
@@ -165,7 +178,23 @@ def server_ice() -> list[dict]:
         # Путь — для раздела (ретранслятор мастера или напрямую); платам и браузеру не уходит
         path = entry.get("path") if entry.get("path") in ICE_PATHS else "direct"
         rows += [{**row, "path": path} for row in flat]
+    # Порт, на котором ретранслятор агента действительно слушает; нет — порт занят чужой службой или агент прежний
+    port = data.get("relay_port") if isinstance(data, dict) else None
+    turn = next((row for row in rows if row["urls"].startswith("turn:")), None)
+    if turn and type(port) is int and 1 <= port <= 65535:
+        rows.append({"urls": RELAY_KEY, "username": turn["username"], "credential": turn["credential"], "path": "relay", "port": port})
     return rows
+
+
+def local_address(peer_ip: str) -> Optional[str]:
+    # Адрес мастера, с которого он ходит к этому IP (сеть хоста): connect у UDP пакетов не шлёт
+    try:
+        family = socket.AF_INET6 if ":" in peer_ip else socket.AF_INET
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.connect((peer_ip, 9))
+            return probe.getsockname()[0]
+    except (OSError, ValueError):
+        return None
 
 
 def _server_rows(value: Any) -> list[dict]:
@@ -191,7 +220,9 @@ def _ice_rows(value: Any) -> list[dict]:
                 rows.append(manual)
                 continue
         elif source in SOURCES and isinstance(row.get("urls"), str) and type(row.get("enabled")) is bool:
-            rows.append({"source": source, "urls": row["urls"], "enabled": row["enabled"]})
+            # Ключ ретранслятора первой редакции B5 был с портом
+            urls = RELAY_KEY if source == "server" and _OLD_RELAY_KEY.fullmatch(row["urls"]) else row["urls"]
+            rows.append({"source": source, "urls": urls, "enabled": row["enabled"]})
             continue
         # Без содержимого строки: в ручной строке TURN лежит пароль
         _report(f"Remote settings: invalid ICE row #{index} (source {source!r}) in {settings.REMOTE_SETTINGS_FILE} is skipped")
@@ -241,11 +272,28 @@ def _effective_ice(stored: list[dict]) -> list[dict]:
 
 
 # Список ICE для плат и браузера; None — у media-center и браузера свои адреса: включены только строки по умолчанию или ничего.
-def ice_servers() -> Optional[list[dict]]:
-    enabled = [row for row in _effective_ice(_stored()["ice"]) if row["enabled"]]
-    if not enabled or (len(enabled) == len(DEFAULT_ICE) and all(row["source"] == "default" for row in enabled)):
+# relay_host — адрес мастера для строки ретранслятора (плате — в её сети). Браузеру ЛВС строк сервера нет: в них учётные
+# данные машины на недели, а платы он видит напрямую
+def ice_servers(relay_host: Optional[str] = None, browser: bool = False) -> Optional[list[dict]]:
+    # Строки сервера — только пока агент не сообщил, что доступ выключен, карточка отключена или ждёт подтверждения
+    # (файл агента мог не удалиться). Браузеру — явный список, даже пустой: встроенные адреса он берёт только по None
+    state = _read(settings.REMOTE_STATE_FILE)
+    server_on = not (isinstance(state, dict) and state.get("state") in _SERVER_OFF)
+    rows, hidden = [], False
+    for row in _effective_ice(_stored()["ice"]):
+        if not row["enabled"]:
+            continue
+        if row["source"] == "server":
+            if browser or not server_on or (row["urls"] == RELAY_KEY and not relay_host):
+                hidden = True
+                continue
+            if row["urls"] == RELAY_KEY:
+                host = f"[{relay_host}]" if ":" in relay_host else relay_host
+                row = {**row, "urls": f"turn:{host}:{row['port']}?transport=tcp"}
+        rows.append(row)
+    if (not rows and not (browser and hidden)) or (len(rows) == len(DEFAULT_ICE) and all(row["source"] == "default" for row in rows)):
         return None
-    return [{key: row[key] for key in ("urls", "username", "credential") if key in row} for row in enabled]
+    return [{key: row[key] for key in ("urls", "username", "credential") if key in row} for row in rows]
 
 
 def load_settings() -> dict:
@@ -326,7 +374,7 @@ def _check_servers(rows: list[dict], current: list[dict]) -> list[dict]:
     return result
 
 
-def _check_ice(rows: list[dict], current: list[dict]) -> list[dict]:
+def _check_ice(rows: list[dict], current: list[dict], stored: list[dict]) -> list[dict]:
     known = {(row["source"], row["urls"]) for row in current if row["source"] != "manual"}
     result = []
     for row in rows:
@@ -342,6 +390,10 @@ def _check_ice(rows: list[dict], current: list[dict]) -> list[dict]:
                 result.append({"source": source, "urls": row["urls"], "enabled": row["enabled"]})
         else:
             raise ValueError("Invalid ICE row")
+    # Переключатели строк, которых сейчас нет в форме (ретранслятор не занял порт, список сервера ещё не пришёл),
+    # остаются как были: строка вернётся в прежнем положении
+    shown = {(row["source"], row["urls"]) for row in result if row["source"] != "manual"}
+    result += [row for row in stored if row["source"] != "manual" and (row["source"], row["urls"]) not in known | shown]
     if not any(row["enabled"] for row in _effective_ice(result)):
         raise ValueError("At least one ICE server must be enabled")
     return result
@@ -426,7 +478,7 @@ def _save_settings(values: dict, ca_pem: Optional[str], ca_remove: bool) -> None
         raise ValueError("Enabled remote access needs an enabled server address")
     if not 1 <= values["relay_port"] <= 65535:
         raise ValueError("Relay port must be 1..65535")
-    ice = _check_ice(values["ice"], _effective_ice(stored["ice"]))
+    ice = _check_ice(values["ice"], _effective_ice(stored["ice"]), stored["ice"])
 
     data = _read(settings.REMOTE_SETTINGS_FILE)
     data = data if isinstance(data, dict) else {}

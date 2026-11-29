@@ -12,6 +12,12 @@ services:
       - ${MONITOR_HOST_DATA:-/var/lib/monitor}:/var/lib/monitor
     environment:
       MONITOR_TURN_EXTERNAL_IP: ${MONITOR_TURN_EXTERNAL_IP:-}
+      # coturn для плат и браузеров: адрес (пусто — домен или первый адрес сервера) и порт, который они видят;
+      # relay-адрес coturn за NAT (пусто — внешний адрес); куда сервер ведёт ретранслятор мастера (пусто — 127.0.0.1:3478)
+      MONITOR_TURN_HOST: ${MONITOR_TURN_HOST:-}
+      MONITOR_TURN_PORT: ${MONITOR_TURN_PORT:-3478}
+      MONITOR_TURN_RELAY_IP: ${MONITOR_TURN_RELAY_IP:-}
+      MONITOR_TURN_UPSTREAM: ${MONITOR_TURN_UPSTREAM:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-m", "monitor", "health"]

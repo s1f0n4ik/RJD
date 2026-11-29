@@ -16,7 +16,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from websockets.server import WebSocketServerProtocol
 
-from monitor import tunnel
+from monitor import ice, tunnel
 from monitor.config import Settings
 from monitor.fleet import Conn, Fleet
 
@@ -27,6 +27,9 @@ AUTH_TIMEOUT_S = 10
 # Подпись агента: nonce || server_fp || метка протокола
 SIGN_LABEL = b"rjd-remote-v1"
 EXPIRE_CHECK_S = 5
+# Ретранслятор мастера (B5): потоки turn, которые открывает агент, — к coturn сервера по TCP
+TURN_STREAMS_MAX = 32
+TURN_CONNECT_S = 10
 
 
 def fingerprint(public_raw: bytes) -> str:
@@ -92,7 +95,24 @@ class Agents:
             else:
                 logger.info("Agent %s: unknown message %r skipped", conn.fp, kind)
 
-        mux = tunnel.Mux(ws, server_side=True, on_ctl=on_ctl)
+        def admit(stream: tunnel.Stream) -> str:
+            # Поток агента — только ретранслятор мастера принятой машины в текущем соединении, по порядку кадров
+            if stream.meta.get("kind") != "tcp" or stream.meta.get("target") != "turn":
+                return "unknown target"
+            if conn is None or not conn.machine_id or not self.fleet.current(conn):
+                return "not available"
+            if conn.turn_streams >= TURN_STREAMS_MAX:
+                return "too many relay streams"
+            conn.turn_streams += 1
+            return ""
+
+        async def on_open(stream: tunnel.Stream) -> None:
+            try:
+                await self.relay(stream)
+            finally:
+                conn.turn_streams -= 1
+
+        mux = tunnel.Mux(ws, server_side=True, on_ctl=on_ctl, on_open=on_open, admit=admit)
         reader = asyncio.create_task(mux.run())
         try:
             mux.send_ctl({"t": "hello", "v": tunnel.VERSION, "nonce": base64.b64encode(nonce).decode("ascii"), "server_fp": server_fp})
@@ -122,6 +142,12 @@ class Agents:
             conn = fresh
             # Полное объявление адресов, в том числе пустое: агент убирает из пула пропавшие адреса сервера
             mux.send_ctl({"t": "servers", "addresses": list(self.fleet.advertised)})
+            if conn.machine_id:
+                try:
+                    self.send_ice(conn)
+                except Exception:
+                    # Повтор — на плановой проверке: ice_machine не выставлен
+                    logger.exception("ICE servers for machine %s are not sent", conn.machine_id)
             await reader
         except (websockets.ConnectionClosed, tunnel.ProtocolError) as error:
             logger.info("Agent %s closed: %s", conn.fp if conn else ip, error)
@@ -154,11 +180,42 @@ class Agents:
         except (binascii.Error, ValueError, InvalidSignature):
             return None
 
+    def send_ice(self, conn: Conn) -> None:
+        # Учётные данные coturn для плат машины; новые — когда карточка стала другой или срок подходит к концу
+        message, renew_at = ice.machine_message(self.settings, conn.machine_id, conn.fp)
+        conn.send(message, key="ice")
+        conn.ice_machine, conn.ice_renew_at = conn.machine_id, renew_at
+
+    def renew_ice(self) -> None:
+        # Сбой выдачи одной машине (секрет coturn не читается) — повтор на следующей проверке, остальные не ждут
+        for conn in list(self.fleet.live.values()):
+            if conn.machine_id and (conn.ice_machine != conn.machine_id or ice.due(conn.ice_renew_at)):
+                try:
+                    self.send_ice(conn)
+                except Exception:
+                    logger.exception("ICE servers for machine %s are not sent", conn.machine_id)
+
+    async def relay(self, stream: tunnel.Stream) -> None:
+        # Ретранслятор мастера: байты TURN поверх TCP как есть, от агента к coturn сервера
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(*self.settings.turn_upstream), TURN_CONNECT_S)
+        except (OSError, asyncio.TimeoutError) as error:
+            logger.warning("coturn %s:%s is unavailable for the master relay: %s", *self.settings.turn_upstream, error)
+            stream.close("turn unavailable")
+            return
+        await tunnel.pipe(stream, reader, writer)
+
     async def _expire_loop(self) -> None:
+        # Шаги независимы: сбой одного (база, файл секрета) не останавливает ни другой, ни следующие проверки
         while True:
             await asyncio.sleep(EXPIRE_CHECK_S)
-            if self.fleet:
-                self.fleet.expire()
+            if not self.fleet:
+                continue
+            for step in (self.fleet.expire, self.renew_ice):
+                try:
+                    step()
+                except Exception:
+                    logger.exception("Periodic agent check %s failed", step.__name__)
 
     async def start(self, ssl_context: ssl.SSLContext) -> None:
         self.server = await websockets.serve(

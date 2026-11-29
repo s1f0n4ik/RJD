@@ -1,7 +1,9 @@
 # Настройки процесса: порты и каталоги из окружения, домен и адреса сервера из server.json (пишет monitor init)
 
+import ipaddress
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +28,14 @@ class Settings:
     machine_url: str = ""
     # Офлайн-карта портала: файлы журнала машины (map/, tiles/russia.mbtiles)
     map_dir: Path = Path("/var/lib/monitor/journal")
+    # coturn: адрес и порт, которые видят платы и браузеры (пусто — домен или первый адрес сервера); внешний адрес
+    # для конфига; адрес relay самого coturn, если он не совпадает с внешним (coturn за NAT, стенд в Docker);
+    # куда сервер ведёт ретранслятор мастера (TCP)
+    turn_host: str = ""
+    turn_port: int = 3478
+    turn_external_ip: str = ""
+    turn_relay_ip: str = ""
+    turn_upstream: tuple[str, int] = ("127.0.0.1", 3478)
 
     @property
     def db_path(self) -> Path:
@@ -40,6 +50,41 @@ def _int(name: str, default: int) -> int:
     return int(value) if value.strip() else default
 
 
+def _port(name: str, default: int) -> int:
+    value = _int(name, default)
+    if not 1 <= value <= 65535:
+        raise SystemExit(f"{name}={value} is not a port")
+    return value
+
+
+def _host(value: str) -> str:
+    # Имя или IP для адресов TURN, которые получают платы и браузеры; IPv6 — в скобках или без них, адрес разбирается
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    if not value:
+        return ""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        pass
+    labels = value.rstrip(".").split(".")
+    if len(value) > 253 or not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
+        raise SystemExit(f"Bad TURN host {value!r}")
+    return value.rstrip(".")
+
+
+def _endpoint(value: str, default: tuple[str, int]) -> tuple[str, int]:
+    # host:port, IPv6 — в скобках; пусто — по умолчанию
+    value = value.strip()
+    if not value:
+        return default
+    host, _, port = value.rpartition(":")
+    if not host or not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise SystemExit(f"Bad host:port {value!r}")
+    return host.strip("[]"), int(port)
+
+
 def load() -> Settings:
     data_dir = Path(os.environ.get("MONITOR_DATA", "/var/lib/monitor"))
     settings = Settings(
@@ -50,6 +95,11 @@ def load() -> Settings:
         portal_port=_int("MONITOR_PORTAL_PORT", 8443),
         internal_port=_int("MONITOR_INTERNAL_PORT", 8444),
         map_dir=Path(os.environ.get("MONITOR_MAP_DIR", "/var/lib/monitor/journal")),
+        turn_host=_host(os.environ.get("MONITOR_TURN_HOST", "")),
+        turn_port=_port("MONITOR_TURN_PORT", 3478),
+        turn_external_ip=os.environ.get("MONITOR_TURN_EXTERNAL_IP", "").strip(),
+        turn_relay_ip=os.environ.get("MONITOR_TURN_RELAY_IP", "").strip(),
+        turn_upstream=_endpoint(os.environ.get("MONITOR_TURN_UPSTREAM", ""), ("127.0.0.1", 3478)),
     )
     server = read_server(data_dir)
     settings.domain = str(server.get("domain") or "").strip().lower().rstrip(".")
