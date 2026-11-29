@@ -1,0 +1,318 @@
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Icon } from '@rjd/app/Icons';
+import { Modal } from '@rjd/app/Modal';
+import { useToast } from '@rjd/app/Toast';
+import { api, ApiError } from '../api';
+import { auditText } from '../audit-text';
+import { useFleet } from '../fleet';
+import { usePortal } from '../portal-state';
+import { crd, date, dotTone, dur, profileText, when, type AuditItem, type Machine } from '../model';
+import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
+
+// Мини-карта тянет MapLibre: отдельный кусок сборки, грузится с первой карточкой с координатами
+const MiniMap = lazy(() => import('./maps').then(module => ({ default: module.MiniMap })));
+
+function Panel({ title, end, children, extra }: { title: string; end?: ReactNode; children: ReactNode; extra?: ReactNode }) {
+    return (
+        <section className="sm-panel">
+            <div className="sm-panel-h"><h3>{title}</h3>{end ? <span className="end">{end}</span> : null}</div>
+            {extra}
+            <div className="sm-panel-b">{children}</div>
+        </section>
+    );
+}
+
+const Kv = ({ k, v, cls = '' }: { k: string; v: ReactNode; cls?: string }) => (
+    <div className="kv"><span className="k">{k}</span><span className={`v ${cls}`}>{v}</span></div>
+);
+const Unknown = () => <span className="muted">нет данных</span>;
+
+// Фазы раскатки службы обновлений (updater/app/master.py)
+const PHASE: Record<string, string> = {
+    delivery: 'доставка на платы', install: 'установка на платы', master: 'установка на мастер', done: 'установлено',
+    failed: 'не удалось', cancelled: 'отменено', rollback: 'возврат', rolled_back: 'возвращено', rollback_failed: 'возврат не удался',
+};
+const phaseText = (phase: string) => PHASE[phase] ?? phase;
+
+const shortFp = (fp: string | null) => (fp ? `${fp.slice(0, 15)}…${fp.slice(-8)}` : '—');
+
+// Ответ сервера при правке карточки — по-русски
+const EDIT_ERRORS: Record<string, string> = {
+    'Address name is taken': 'Имя адреса занято другой карточкой',
+    'Card changed meanwhile': 'Карточку уже изменил другой администратор — откройте правку заново',
+    'Machine not found': 'Карточку удалили',
+};
+
+function machineAddress(m: Machine, domain: string) {
+    const port = window.location.port ? `:${window.location.port}` : '';
+    return domain ? `${m.host}.${domain}${port}` : `${m.host}, открывается с портала`;
+}
+
+function EditDrawer({ m, onClose }: { m: Machine; onClose: () => void }) {
+    const { domain, reload } = useFleet();
+    const toast = useToast();
+    const alive = useAlive();
+    // Машина и значения на момент открытия: на сервер уходят только поля, изменённые в этой форме, и только для этой машины
+    const machineId = useRef(m.id).current;
+    const start = useRef({ org: m.org, note: m.api.note, host: m.host });
+    const [org, setOrg] = useState(m.org);
+    const [note, setNote] = useState(m.api.note);
+    const [host, setHost] = useState(m.host);
+    const [busy, setBusy] = useState(false);
+    const port = window.location.port ? `:${window.location.port}` : '';
+    const id = m.api.identity.machine;
+    const save = async () => {
+        setBusy(true);
+        try {
+            // Сервер сверяет, что изменённые поля всё ещё такие, какими их видела форма
+            const json: Record<string, unknown> = {};
+            const expected: Record<string, string> = {};
+            if (org !== start.current.org) { json.org = org; expected.org = start.current.org; }
+            if (note !== start.current.note) { json.note = note; expected.note = start.current.note; }
+            if (host.trim().toLowerCase() !== start.current.host) { json.host_name = host.trim().toLowerCase(); expected.host_name = start.current.host; }
+            if (Object.keys(expected).length) await api(`/machines/${machineId}`, { method: 'PATCH', json: { ...json, expected } });
+            void reload();
+            if (alive.current) onClose();
+        } catch (err) {
+            const text = err instanceof ApiError
+                ? EDIT_ERRORS[err.detail] ?? (err.status === 400 ? 'Имя адреса: латиница, цифры и дефис, до 63 знаков' : err.detail)
+                : 'Сервер не ответил';
+            toast('Карточка не сохранена', text, 'err');
+            if (alive.current) setBusy(false);
+        }
+    };
+    return (
+        <Drawer label="Изменить карточку" onClose={onClose}>
+            <div className="sm-dr-h"><div className="t"><b>Изменить карточку</b><small>{m.name}</small></div><CloseButton onClick={onClose} /></div>
+            <div className="sm-dr-b">
+                <div className="sm-dg-h">Из карточки машины<span className="end">меняется на машине</span></div>
+                <div className="sm-dg">
+                    <Kv k="Вид" v={id.series || '—'} />
+                    <Kv k="Заводской номер" v={id.serial || '—'} />
+                    <Kv k="IMEI" v={id.imei || '—'} />
+                </div>
+                <div className="sm-dg-h">На сервере</div>
+                <div className="sm-dg sm-form">
+                    <div className="sm-f"><label htmlFor="card-org">Организация</label><input id="card-org" className="inp" value={org} maxLength={200} onChange={e => setOrg(e.target.value)} /></div>
+                    <div className="sm-f"><label htmlFor="card-note">Примечание</label><textarea id="card-note" className="inp" value={note} maxLength={2000} onChange={e => setNote(e.target.value)} /></div>
+                </div>
+                <div className="sm-dg-h">Адрес машины</div>
+                <div className="sm-dg sm-form">
+                    <div className="sm-f">
+                        <label htmlFor="card-host">Имя адреса</label>
+                        <input id="card-host" className="inp mono" value={host} maxLength={63} onChange={e => setHost(e.target.value)} />
+                        {domain ? <span className="addr">https://<b>{host}</b>.{domain}{port}/</span> : <span className="addr">Домен не задан: машина открывается с портала</span>}
+                        {host.trim().toLowerCase() !== start.current.host ? <span className="hint">Старые закладки на прежнее имя перестанут открываться.</span> : null}
+                    </div>
+                </div>
+            </div>
+            <div className="sm-dr-f"><button className="btn btn--ghost" onClick={onClose}>Отмена</button><span className="spacer" /><button className="btn btn--save" disabled={busy || !host.trim()} onClick={() => void save()}>Сохранить</button></div>
+        </Drawer>
+    );
+}
+
+function DeleteModal({ m, onClose }: { m: Machine; onClose: () => void }) {
+    const { reload } = useFleet();
+    const toast = useToast();
+    const navigate = useNavigate();
+    const alive = useAlive();
+    const [typed, setTyped] = useState('');
+    const [busy, setBusy] = useState(false);
+    const remove = async () => {
+        setBusy(true);
+        try {
+            await api(`/machines/${m.id}`, { method: 'DELETE' });
+            void reload();
+            if (alive.current) navigate('/machines');
+        } catch (err) {
+            toast('Карточка не удалена', err instanceof ApiError ? err.detail : 'Сервер не ответил', 'err');
+            if (alive.current) setBusy(false);
+        }
+    };
+    return (
+        <Modal title={`Удалить карточку «${m.name}»?`} onClose={onClose} className="sm-confirm"
+            footer={<><button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button><button className="btn btn--err" disabled={busy || typed.trim() !== m.name} onClick={() => void remove()}>Удалить</button></>}>
+            <div className="modal-b sm-form">
+                <p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                    Сервер забудет ключ машины. При следующем подключении машина появится в заявках как новая. Журнал действий сохранится.
+                </p>
+                <div className="sm-f"><label htmlFor="card-delete">Введите название карточки</label><input id="card-delete" className="inp" autoFocus placeholder={m.name} value={typed} onChange={e => setTyped(e.target.value)} /></div>
+            </div>
+        </Modal>
+    );
+}
+
+// Журнал машины: результат привязан к машине; при частых событиях идёт одно чтение и одно повторное
+type Log = { id: number; items: AuditItem[] | null; error: boolean };
+
+function Columns({ m, log }: { m: Machine; log: Log }) {
+    const { domain } = useFleet();
+    const s = m.api.snapshot;
+    const on = m.state === 'on';
+    const id = m.api.identity.machine;
+    const note = s?.position_note || m.api.identity.position_note;
+    const disks = s?.disks ?? [];
+    const profile = m.profile;
+    const c1 = (
+        <>
+            <Panel title="Связь" end={on && m.ping != null ? `задержка ${m.ping} мс` : undefined}>
+                <Kv k="Состояние" cls={on ? 'sm-ok' : ''} v={on ? `на связи ${dur(m.link)}` : m.state === 'off' ? `нет связи ${m.api.last_seen_at ? dur(m.link) : ''}`.trim() : 'отключена на сервере'} />
+                <Kv k="Последний адрес" v={m.ip || '—'} />
+                <Kv k="Туннель" v={on ? 'TLS, ключ подтверждён' : '—'} />
+                {m.api.connected_at ? <Kv k="Подключилась" v={when(m.api.connected_at)} /> : null}
+            </Panel>
+            <Panel title="Карточка машины" end="с машины">
+                <Kv k="Вид" v={id.series || <span className="muted">не заполнен</span>} />
+                <Kv k="Заводской номер" v={id.serial || <span className="muted">не заполнен</span>} />
+                <Kv k="IMEI" v={id.imei || <span className="muted">нет</span>} />
+                <Kv k="Имя хоста" v={m.api.identity.host || '—'} />
+            </Panel>
+            <Panel title="На сервере">
+                <Kv k="Организация" v={m.org || <span className="muted">не указана</span>} />
+                <Kv k="Адрес машины" v={machineAddress(m, domain)} />
+                <Kv k="Примечание" v={m.api.note || <span className="muted">нет</span>} />
+            </Panel>
+            <Panel title="Ключ машины">
+                <Kv k="Отпечаток" v={<span className="sm-fp" title={m.api.key_fp ?? ''}>{shortFp(m.api.key_fp)}</span>} />
+                <Kv k="Подтвердил" v={m.api.key_by && m.api.key_at ? `${date(m.api.key_at)}, ${m.api.key_by}` : <span className="muted">неизвестно</span>} />
+            </Panel>
+        </>
+    );
+    const c2 = (
+        <>
+            <Panel title="Положение" extra={m.pos ? <Suspense fallback={<div className="sm-mini" />}><MiniMap lat={m.pos.lat} lon={m.pos.lon} stale={m.pos.stale} /></Suspense> : null}>
+                {m.pos ? <>
+                    <Kv k="Координаты" v={`${crd(m.pos.lat)}, ${crd(m.pos.lon)}`} />
+                    <Kv k="Получены" cls={m.pos.stale ? 'sm-warn' : ''}
+                        v={`${m.pos.age == null ? 'время неизвестно' : `${dur(m.pos.age)} назад`}${m.pos.stale ? ', устарели' : ''}`} />
+                    <Kv k="Источник" v="шлюз" />
+                </> : <Kv k="Координаты" cls="sm-warn" v={`не приходили${note ? `: ${note}` : ''}`} />}
+            </Panel>
+            <Panel title="Система" end={m.ver || undefined}>
+                {m.boards.length ? (
+                    <table className="sm-boards"><tbody>
+                        {m.boards.map(b => (
+                            <tr key={b.name}><td><b>{b.name}</b></td><td>{b.role}</td><td className={`r ${!on ? 'muted' : b.on ? 'sm-ok' : 'sm-err'}`}>{!on ? '—' : b.on ? 'на связи' : 'нет связи'}</td></tr>
+                        ))}
+                    </tbody></table>
+                ) : null}
+                <Kv k="Видеопотоки" cls={m.cams?.lost.length ? 'sm-err' : ''} v={m.cams
+                    ? `${m.cams.on}/${m.cams.all}${m.cams.all - m.cams.on - m.cams.lost.length > 0 ? `, неизвестно: ${m.cams.all - m.cams.on - m.cams.lost.length}` : ''}`
+                    : <Unknown />} />
+                {m.cams?.lost.length ? <div className="sm-li"><span className="w sm-err">нет потока: {m.cams.lost.join(', ')}</span></div> : null}
+                {disks.length ? disks.map((d, i) => (
+                    <Kv key={i} k={i ? '' : 'Диск'} cls={d.used_pct >= 90 ? 'sm-warn' : ''}
+                        v={`${diskText(d.used_pct)}, ${d.volume}${disks.some(x => x.board !== d.board) ? ` (${d.board})` : ''}${d.writing ? ', запись' : ''}`} />
+                )) : <Kv k="Диск" v={<Unknown />} />}
+                {s?.services.filter(x => !x.ok).map((x, i) => <div key={i} className="sm-li"><span className="w sm-err">{x.text}</span></div>)}
+            </Panel>
+            <Panel title="Профиль">
+                <Kv k="Действующий" v={profileText(profile)} />
+                <Kv k="Состояние" cls={profile.changed ? 'sm-warn' : ''}
+                    v={profile.changed ? (profile.version ? `изменён после v${profile.version}` : 'изменён') : profile.version ? `совпадает с v${profile.version}` : '—'} />
+            </Panel>
+        </>
+    );
+    const day = m.det.day;
+    const c3 = (
+        <>
+            <Panel title="Обнаружения" end={`за сутки: ${day ?? 'нет данных'}`}>
+                <div className="sm-list">
+                    {m.det.last.length
+                        ? m.det.last.map((d, i) => <div key={i} className="sm-li"><span className="tm">{d.t}</span><span className="w"><b>{d.cls}</b><small>{d.cam}</small></span></div>)
+                        : <div className="sm-li muted">{day == null ? 'Нет данных' : day > 0 ? 'Последние обнаружения не получены' : 'За сутки не было'}</div>}
+                </div>
+            </Panel>
+            <Panel title="Обновления">
+                <Kv k="Версия" v={m.ver || '—'} />
+                <Kv k="Установка с сервера" cls={m.install ? '' : 'muted'} v={m.install == null ? 'нет данных' : m.install ? 'разрешена на машине' : 'запрещена на машине'} />
+                {s?.update.phase ? <Kv k="Обновление" v={`${phaseText(s.update.phase)}${s.update.target ? `, ${s.update.target}` : ''}`} /> : null}
+                {s?.update.last_error ? <Kv k="Последняя ошибка" cls="sm-warn" v={s.update.last_error.text || phaseText(s.update.last_error.phase)} /> : null}
+            </Panel>
+            <Panel title="Журнал действий">
+                <div className="sm-list">
+                    {log.id !== m.id || log.items === null ? <div className="sm-li muted">{log.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>
+                        : log.items.length
+                            ? log.items.slice(0, 12).map(a => <div key={a.id} className="sm-li"><span className="tm">{when(a.at)}</span><span className="w">{a.server ? '' : `${a.actor}: `}{auditText(a)}</span></div>)
+                            : <div className="sm-li muted">Записей нет</div>}
+                    {log.id === m.id && log.items !== null && log.error ? <div className="sm-li sm-warn">Журнал не обновился, показана прежняя выдача</div> : null}
+                </div>
+            </Panel>
+        </>
+    );
+    return <div className="sm-cols"><div className="sm-col">{c1}</div><div className="sm-col">{c2}</div><div className="sm-col">{c3}</div></div>;
+}
+
+export function Card() {
+    const { machines, loaded, error, stale, updatedAt, reload } = useFleet();
+    const params = useParams();
+    const [search, setSearch] = useSearchParams();
+    const navigate = useNavigate();
+    const toast = useToast();
+    const open = useOpenMachine();
+    const id = Number(params.id);
+    const m = machines.find(x => x.id === id);
+    const loaded_log = useSerialLoad(String(id), () => api<{ items: AuditItem[] }>(`/audit?machine=${id}&limit=50`).then(body => body.items), updatedAt);
+    const log: Log = { id, items: loaded_log.data, error: loaded_log.error };
+    const mode = search.get('edit') ? 'edit' : search.get('delete') ? 'delete' : '';
+    const close = () => setSearch({}, { replace: true });
+    const { setCrumb } = usePortal();
+    // Хлебные крошки: «Машины › название карточки»
+    useEffect(() => { setCrumb(m?.name); }, [m?.name, setCrumb]);
+    useEffect(() => () => setCrumb(undefined), [setCrumb]);
+    if (!m) {
+        return (
+            <section className="screen"><div className="sm-scroll">
+                {loaded && !error
+                    ? <div className="empty"><Icon name="file" size={34} /><b>Карточки нет</b><p>Её удалили, или адрес набран с ошибкой.</p>
+                        <button className="btn" onClick={() => navigate('/machines')}>К машинам</button></div>
+                    : error
+                        ? <div className="empty"><Icon name="warn" size={34} /><b>Список машин не загрузился</b><p>Сервер не ответил: {error}.</p>
+                            <button className="btn" onClick={() => void reload()}>Повторить</button></div>
+                        : <div className="sm-panel"><div style={{ padding: 16 }}><div className="skel" style={{ width: '50%' }} /></div></div>}
+            </div></section>
+        );
+    }
+    const snapshotAt = m.api.snapshot_at;
+    return (
+        <section className="screen">
+            <div className="sm-head">
+                <button className="back" onClick={() => navigate('/machines')}><Icon name="chev" size={12} />Машины</button>
+                <i className={`dot ${dotTone(m)}`} />
+                <div className="nm"><b>{m.name}</b><small className="seps">{m.series ? <span>{m.series}</span> : null}{m.serial ? <span>№ {m.serial}</span> : null}{m.org ? <span>{m.org}</span> : null}</small></div>
+                <div className="acts">
+                    <button className="btn btn--acc" disabled={m.state !== 'on'} onClick={() => void open(m)}>Открыть машину</button>
+                    <button className="btn" onClick={() => setSearch({ edit: '1' }, { replace: true })}>Изменить</button>
+                    {m.state === 'disabled'
+                        ? <button className="btn btn--ok" onClick={() => void toggleMachine(m, reload, toast)}>Включить</button>
+                        : <button className="btn" onClick={() => void toggleMachine(m, reload, toast)}>Отключить</button>}
+                    <button className="btn btn--ghost sm-err" onClick={() => setSearch({ delete: '1' }, { replace: true })}><Icon name="trash" size={15} />Удалить</button>
+                </div>
+            </div>
+            <div className={`sm-with-drawer${mode === 'edit' ? ' has-dr' : ''}`}>
+                <div className={`sm-scroll${error || stale ? ' sm-stale' : ''}`}>
+                    {error || stale ? (
+                        <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />
+                            Данные не обновляются{updatedAt ? `, показаны на ${when(updatedAt)}` : ''}.
+                            <button className="btn btn--sm" onClick={() => void reload()}>Повторить</button>
+                        </div>
+                    ) : null}
+                    {m.state === 'disabled' ? (
+                        <div className="banner" style={{ marginBottom: 14 }}><Icon name="lock" size={15} />
+                            Карточка отключена. Машина получает отказ при подключении. Данные — на момент отключения.
+                        </div>
+                    ) : m.state === 'off' ? (
+                        <div className="banner is-info" style={{ marginBottom: 14 }}><Icon name="clock" size={15} />
+                            Нет связи{m.api.last_seen_at ? ` ${dur(m.link)}` : ''}.{snapshotAt ? ` Ниже последний снимок состояния от ${when(snapshotAt)}.` : ' Снимков состояния ещё не было.'}
+                        </div>
+                    ) : null}
+                    <ProbTags m={m} style={{ padding: '0 0 14px' }} />
+                    <Columns m={m} log={log} />
+                </div>
+                {mode === 'edit' ? <EditDrawer key={m.id} m={m} onClose={close} /> : null}
+            </div>
+            {mode === 'delete' ? <DeleteModal key={m.id} m={m} onClose={close} /> : null}
+        </section>
+    );
+}

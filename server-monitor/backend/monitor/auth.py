@@ -204,13 +204,15 @@ def _active_left(tx, admin_id: int) -> int:
 
 
 def update_admin(db: Database, admin_id: int, name: Optional[str] = None, password: Optional[str] = None,
-                 disabled: Optional[bool] = None, by: Optional[dict] = None, actor: Optional[str] = None) -> dict:
+                 disabled: Optional[bool] = None, by: Optional[dict] = None, actor: Optional[str] = None,
+                 created_at: Optional[int] = None) -> dict:
     if password is not None:
         validate_password(password)
     password_hash = hash_password(password) if password is not None else None
     with db.tx() as tx:
         row = tx.execute("SELECT * FROM admins WHERE id=?", (admin_id,)).fetchone()
-        if not row:
+        # Форма портала передаёт время создания: номер удалённой записи мог перейти к другой
+        if not row or (created_at is not None and row["created_at"] != created_at):
             raise AdminError("Admin not found", missing=True)
         if disabled and not row["disabled"] and _active_left(tx, admin_id) == 0:
             raise AdminError("Cannot disable the last active admin")
@@ -232,10 +234,10 @@ def update_admin(db: Database, admin_id: int, name: Optional[str] = None, passwo
     return admin_view(row)
 
 
-def delete_admin(db: Database, admin_id: int, by: Optional[dict] = None) -> dict:
+def delete_admin(db: Database, admin_id: int, by: Optional[dict] = None, created_at: Optional[int] = None) -> dict:
     with db.tx() as tx:
         row = tx.execute("SELECT * FROM admins WHERE id=?", (admin_id,)).fetchone()
-        if not row:
+        if not row or (created_at is not None and row["created_at"] != created_at):
             raise AdminError("Admin not found", missing=True)
         if not row["disabled"] and _active_left(tx, admin_id) == 0:
             raise AdminError("Cannot delete the last active admin")

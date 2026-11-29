@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
-from monitor import audit, auth
+from monitor import audit, auth, maps
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
@@ -43,6 +43,8 @@ class AdminBody(BaseModel):
 
 
 class AdminPatch(BaseModel):
+    # Время создания учётной записи из формы: номер мог перейти к другой записи
+    created_at: int
     name: Optional[str] = Field(default=None, max_length=auth.NAME_MAX)
     password: Optional[str] = Field(default=None, max_length=auth.PASSWORD_MAX)
     disabled: Optional[StrictBool] = None
@@ -52,6 +54,8 @@ class MachinePatch(BaseModel):
     org: Optional[str] = Field(default=None, max_length=200)
     note: Optional[str] = Field(default=None, max_length=2000)
     host_name: Optional[str] = Field(default=None, max_length=63)
+    # Значения, которые видела форма (org, note, host_name): изменённые с тех пор — конфликт
+    expected: Optional[dict[str, str]] = None
 
 
 class AcceptBody(BaseModel):
@@ -69,6 +73,8 @@ class RequestBody(BaseModel):
 class BindBody(BaseModel):
     key_fp: str = Field(max_length=80)
     machine_id: int
+    # Ключ карточки, который видел администратор (null — у карточки не было ключа); поле обязательно
+    machine_key_fp: Optional[str] = Field(max_length=80)
 
 
 def client_ip(request: Request) -> str:
@@ -174,24 +180,24 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
         if admin_id == admin["id"] and body.disabled:
             raise HTTPException(400, "Cannot disable yourself")
         try:
-            return {"admin": auth.update_admin(db, admin_id, body.name, body.password, body.disabled, by=admin)}
+            return {"admin": auth.update_admin(db, admin_id, body.name, body.password, body.disabled, by=admin, created_at=body.created_at)}
         except auth.AdminError as error:
             raise HTTPException(404 if error.missing else 400, str(error))
 
     @router.delete("/admins/{admin_id}")
-    def delete_admin(admin_id: int, admin: dict = Depends(current_admin)) -> dict:
+    def delete_admin(admin_id: int, created_at: int, admin: dict = Depends(current_admin)) -> dict:
         if admin_id == admin["id"]:
             raise HTTPException(400, "Cannot delete yourself")
         try:
-            auth.delete_admin(db, admin_id, by=admin)
+            auth.delete_admin(db, admin_id, by=admin, created_at=created_at)
         except auth.AdminError as error:
             raise HTTPException(404 if error.missing else 400, str(error))
         return {"ok": True}
 
     @router.get("/audit")
-    def read_audit(machine: Optional[int] = None, limit: int = 200, before: Optional[int] = None,
-                   admin: dict = Depends(current_admin)) -> dict:
-        return {"items": audit.read(db, machine, limit, before)}
+    def read_audit(machine: Optional[int] = None, limit: int = 200, before: Optional[int] = None, action: Optional[str] = None,
+                   since: Optional[int] = None, admin: dict = Depends(current_admin)) -> dict:
+        return {"items": audit.read(db, machine, limit, before, action, since)}
 
     # Парк живёт в цикле событий (соединения агентов, очереди событий): его обработчики — async, не в пуле потоков
     def fleet_call(fn, *args):
@@ -210,7 +216,7 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
 
     @router.patch("/machines/{machine_id}")
     async def patch_machine(machine_id: int, body: MachinePatch, admin: dict = Depends(current_admin)) -> dict:
-        return {"machine": fleet_call(fleet.patch, machine_id, admin, body.org, body.note, body.host_name)}
+        return {"machine": fleet_call(fleet.patch, machine_id, admin, body.org, body.note, body.host_name, body.expected)}
 
     @router.post("/machines/{machine_id}/disable")
     async def disable_machine(machine_id: int, admin: dict = Depends(current_admin)) -> dict:
@@ -248,7 +254,7 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
 
     @router.post("/requests/{request_id}/bind")
     async def bind_request(request_id: int, body: BindBody, admin: dict = Depends(current_admin)) -> dict:
-        return {"machine": fleet_call(fleet.bind, request_id, admin, body.key_fp, body.machine_id)}
+        return {"machine": fleet_call(fleet.bind, request_id, admin, body.key_fp, body.machine_id, body.machine_key_fp, True)}
 
     @router.post("/requests/{request_id}/reject")
     async def reject_request(request_id: int, body: RequestBody, admin: dict = Depends(current_admin)) -> dict:
@@ -261,9 +267,11 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
         return {"ok": True}
 
     @router.delete("/requests/{request_id}")
-    async def delete_request(request_id: int, key_fp: str, admin: dict = Depends(current_admin)) -> dict:
-        # Ключ заявки из формы — в адресе: у DELETE тела нет
-        fleet_call(fleet.delete_request, request_id, admin, key_fp)
+    async def delete_request(request_id: int, key_fp: str, state: str, admin: dict = Depends(current_admin)) -> dict:
+        # Ключ и раздел заявки из формы — в адресе: у DELETE тела нет
+        if state not in ("wait", "rejected"):
+            raise HTTPException(400, "Unknown request state")
+        fleet_call(fleet.delete_request, request_id, admin, key_fp, state)
         return {"ok": True}
 
     @router.get("/events")
@@ -283,6 +291,7 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None) 
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     app.include_router(router)
+    app.include_router(maps.router(settings.map_dir, current_admin, API))
 
     # Только для healthcheck на 127.0.0.1:8444: входной прокси пересылает порталу лишь /_monitor/*
     @app.get(HEALTH_PATH, include_in_schema=False)

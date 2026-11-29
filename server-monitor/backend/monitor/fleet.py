@@ -209,9 +209,9 @@ def suggest_host(identity: dict) -> str:
     return slug[:63].strip("-") or "machine"
 
 
-def problems(snapshot: Optional[dict], online: bool) -> list[dict]:
+def problems(snapshot: Optional[dict], online: bool, snapshot_at: Optional[int] = None) -> list[dict]:
     # Критичные (err) мешают работе машины, прочие (warn) требуют внимания; без связи неполадок не считаем.
-    # Снимок уже прошёл clean_snapshot
+    # Снимок уже прошёл clean_snapshot; давность точки — на момент выдачи (растёт от времени снимка)
     if not online or not snapshot:
         return []
     result = []
@@ -234,10 +234,13 @@ def problems(snapshot: Optional[dict], online: bool) -> list[dict]:
         version = profile.get("version")
         result.append({"t": f"профиль изменён после v{version}" if version else "профиль изменён после версии", "tone": "warn"})
     position = snapshot["position"]
+    age = None
+    if position is not None and position["age_ms"] is not None:
+        age = position["age_ms"] + (max(0, now_ms() - snapshot_at) if snapshot_at else 0)
     if position is None:
         result.append({"t": "нет координат", "tone": "warn"})
-    elif not position["valid"] or (position["age_ms"] or 0) > POSITION_STALE_MS:
-        result.append({"t": "положение устарело", "tone": "warn", "age_ms": position["age_ms"]})
+    elif not position["valid"] or (age or 0) > POSITION_STALE_MS:
+        result.append({"t": "положение устарело", "tone": "warn", "age_ms": age})
     return result
 
 
@@ -432,7 +435,7 @@ class Fleet:
         broken = False
         try:
             snapshot = clean_snapshot(json.loads(snapshot_row["body_json"])) if snapshot_row else None
-            found = problems(snapshot, conn is not None)
+            found = problems(snapshot, conn is not None, snapshot_row["at"] if snapshot_row else None)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError) as error:
             # Список запрашивается часто: в журнал — один раз на испорченную запись
             if (row["id"], snapshot_row["at"]) not in self._unreadable:
@@ -443,7 +446,8 @@ class Fleet:
         return {
             "id": row["id"], "name": display_name(identity, row["host_name"]), "identity": identity,
             "org": row["org"], "note": row["note"], "host_name": row["host_name"], "state": state,
-            "key_fp": row["key_fp"], "created_by": row["created_by"], "created_at": row["created_at"],
+            "key_fp": row["key_fp"], "key_by": row["key_by"], "key_at": row["key_at"],
+            "created_by": row["created_by"], "created_at": row["created_at"],
             "connected_at": conn.connected_at if conn else None, "last_seen_at": row["last_seen_at"],
             "ip": conn.ip if conn else row["last_ip"], "rtt_ms": conn.rtt_ms if conn else None,
             "agent": conn.agent if conn else None,
@@ -502,11 +506,16 @@ class Fleet:
             conn.send({"t": "state", "state": state})
             self._drop(fp)
 
-    def patch(self, machine_id: int, admin: dict, org: Optional[str], note: Optional[str], host_name: Optional[str]) -> dict:
+    def patch(self, machine_id: int, admin: dict, org: Optional[str], note: Optional[str], host_name: Optional[str],
+              expected: Optional[dict] = None) -> dict:
         with self.db.tx() as tx:
             row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
             if not row:
                 raise FleetError("Machine not found", 404)
+            # Форма передаёт значения, которые видела: изменённое с тех пор другим администратором — конфликт, а не перезапись
+            for key, value in (expected or {}).items():
+                if key in ("org", "note", "host_name") and row[key] != value:
+                    raise FleetError("Card changed meanwhile", 409)
             fields = {}
             if org is not None:
                 fields["org"] = _text(org, 200)
@@ -529,6 +538,8 @@ class Fleet:
             row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
             if not row:
                 raise FleetError("Machine not found", 404)
+            if row["state"] == ("active" if active else "disabled"):
+                return self.machine(machine_id)
             tx.execute("UPDATE machines SET state=? WHERE id=?", ("active" if active else "disabled", machine_id))
             audit.insert(tx, "machine_enable" if active else "machine_disable", admin, machine_id,
                          name=display_name(load_identity(row["identity_json"]), row["host_name"]))
@@ -592,10 +603,10 @@ class Fleet:
                 raise FleetError("Key is already bound to a card", 409)
             host_name = self._check_host(tx, host_name)
             machine_id = tx.execute(
-                "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip, key_by, key_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["key_fp"], row["identity_json"], _text(org, 200), _text(note, 2000), host_name, admin["login"], now_ms(),
-                 row["last_seen_at"], row["ip"])).lastrowid
+                 row["last_seen_at"], row["ip"], admin["login"], now_ms())).lastrowid
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "machine_create", admin, machine_id, name=display_name(load_identity(row["identity_json"]), host_name),
                          key=row["key_fp"], host_name=host_name)
@@ -604,18 +615,22 @@ class Fleet:
         self.publish("requests")
         return self.machine(machine_id)
 
-    def bind(self, request_id: int, admin: dict, key_fp: str, machine_id: int) -> dict:
-        # Новый ключ у существующей карточки: старый ключ отзывается, его соединение рвётся
+    def bind(self, request_id: int, admin: dict, key_fp: str, machine_id: int, machine_key_fp: Optional[str] = None,
+             check_machine_key: bool = False) -> dict:
+        # Новый ключ у существующей карточки: старый ключ отзывается, его соединение рвётся.
+        # Отзывается только тот ключ карточки, который видел администратор: сменённый с тех пор — конфликт
         with self.db.tx() as tx:
             row = self._request(tx, request_id, key_fp, "wait")
             machine = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
             if not machine:
                 raise FleetError("Machine not found", 404)
+            if check_machine_key and machine["key_fp"] != machine_key_fp:
+                raise FleetError("Card key changed", 409)
             old_fp = machine["key_fp"]
             fresh = self.live.get(row["key_fp"])
             seen = max(row["last_seen_at"], fresh.last_beat_ms) if fresh else row["last_seen_at"]
-            tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=? WHERE id=?",
-                       (row["key_fp"], row["identity_json"], row["ip"], seen, machine_id))
+            tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=?, key_by=?, key_at=? WHERE id=?",
+                       (row["key_fp"], row["identity_json"], row["ip"], seen, admin["login"], now_ms(), machine_id))
             tx.execute("DELETE FROM snapshots WHERE machine_id=?", (machine_id,))
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "machine_bind", admin, machine_id, name=display_name(load_identity(row["identity_json"]), machine["host_name"]),
@@ -640,9 +655,9 @@ class Fleet:
             self._push_state(row["key_fp"], "disabled")
         self.publish("requests")
 
-    def delete_request(self, request_id: int, admin: dict, key_fp: str) -> None:
+    def delete_request(self, request_id: int, admin: dict, key_fp: str, state: Optional[str] = None) -> None:
         with self.db.tx() as tx:
-            row = self._request(tx, request_id, key_fp)
+            row = self._request(tx, request_id, key_fp, state)
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "request_delete", admin, None, name=display_name(load_identity(row["identity_json"]), row["host"]),
                          key=row["key_fp"])

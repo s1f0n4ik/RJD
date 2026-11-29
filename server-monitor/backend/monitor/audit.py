@@ -28,8 +28,15 @@ def write(db: Database, action: str, admin: Optional[dict] = None, machine_id: O
         insert(tx, action, admin, machine_id, **details)
 
 
-def read(db: Database, machine_id: Optional[int] = None, limit: int = 200, before: Optional[int] = None) -> list[dict]:
+def read(db: Database, machine_id: Optional[int] = None, limit: int = 200, before: Optional[int] = None,
+         action: Optional[str] = None, since: Optional[int] = None) -> list[dict]:
     where, args = [], []
+    if action is not None:
+        where.append("action = ?")
+        args.append(action)
+    if since is not None:
+        where.append("at >= ?")
+        args.append(since)
     if machine_id is not None:
         where.append("machine_id = ?")
         args.append(machine_id)

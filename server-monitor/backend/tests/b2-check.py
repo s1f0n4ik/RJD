@@ -240,7 +240,8 @@ async def scenario(root: Path, env: dict, ports: dict) -> None:
         return [r for r in await requests() if r["key_fp"] == link2.key.fingerprint and r["match"]]
     newer = await until(bound_request, what="request of the new key")
     assert newer[0]["match"] == {"id": machine_id, "name": "РСМ-2000 №0187"}, newer
-    assert (await portal.post(f"/_monitor/api/requests/{newer[0]['id']}/bind", json={"key_fp": newer[0]["key_fp"], "machine_id": machine_id})).status_code == 200
+    assert (await portal.post(f"/_monitor/api/requests/{newer[0]['id']}/bind", json={"key_fp": newer[0]["key_fp"], "machine_id": machine_id,
+                                                                                          "machine_key_fp": link1.key.fingerprint})).status_code == 200
     await until(lambda: link2.status["state"] == "on", what="bound key on")
     assert (await portal.get(f"/_monitor/api/machines/{machine_id}")).json()["machine"]["key_fp"] == link2.key.fingerprint
     # Прежний ключ после привязки — новая заявка, не карточка

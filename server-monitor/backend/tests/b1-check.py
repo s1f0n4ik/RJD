@@ -305,16 +305,21 @@ def check_server(root: Path) -> None:
             admins = {a["login"]: a for a in c.get("/_monitor/api/admins").json()["admins"]}
             assert set(admins) == {"admin", "ops", "a.petrov"} and admins["admin"]["last_login_at"] is None
             mine = admins["ops"]["id"]
-            assert c.patch(f"/_monitor/api/admins/{mine}", json={"disabled": True}).status_code == 400
-            assert c.delete(f"/_monitor/api/admins/{mine}").status_code == 400
+            # Изменение и удаление — с временем создания учётной записи (B3): без него — 422, с чужим — 404
+            mine_at, petrov_at = admins["ops"]["created_at"], admins["a.petrov"]["created_at"]
+            assert c.patch(f"/_monitor/api/admins/{petrov}", json={"name": "x"}).status_code == 422
+            assert c.delete(f"/_monitor/api/admins/{petrov}").status_code == 422
+            assert c.patch(f"/_monitor/api/admins/{petrov}", json={"name": "x", "created_at": petrov_at + 1}).status_code == 404
+            assert c.patch(f"/_monitor/api/admins/{mine}", json={"disabled": True, "created_at": mine_at}).status_code == 400
+            assert c.delete(f"/_monitor/api/admins/{mine}?created_at={mine_at}").status_code == 400
             with httpx.Client(base_url=base, verify=cafile, headers={"origin": base}) as other:
                 assert other.post("/_monitor/api/login", json={"login": "a.petrov", "password": "petrov-password1"}).status_code == 200
                 assert other.get("/_monitor/api/me").status_code == 200
                 # Новый пароль закрывает его сессии
-                assert c.patch(f"/_monitor/api/admins/{petrov}", json={"password": "petrov-password2", "name": "Петров А."}).status_code == 200
+                assert c.patch(f"/_monitor/api/admins/{petrov}", json={"password": "petrov-password2", "name": "Петров А.", "created_at": petrov_at}).status_code == 200
                 assert other.get("/_monitor/api/me").status_code == 401
-            assert c.delete(f"/_monitor/api/admins/{petrov}").status_code == 200
-            assert c.delete(f"/_monitor/api/admins/{petrov}").status_code == 404
+            assert c.delete(f"/_monitor/api/admins/{petrov}?created_at={petrov_at}").status_code == 200
+            assert c.delete(f"/_monitor/api/admins/{petrov}?created_at={petrov_at}").status_code == 404
             # Журнал действий
             items = c.get("/_monitor/api/audit").json()["items"]
             for action in ("login_locked", "login", "admin_add", "admin_change", "admin_delete"):
@@ -574,12 +579,13 @@ def check_machine_path(root: Path) -> None:
         early_port = early.sockets[0].getsockname()[1]
         portal = await asyncio.start_server(one_shot_portal, "127.0.0.1", 0)
 
-        async def opener(machine):
+        # Вид потока и сессия (B4) — необязательные: подстановка подходит и к прежнему виду вызова
+        async def opener(machine, *rest):
             return await asyncio.open_connection("127.0.0.1", early_port if machine["id"] == 9 else upstream_port)
 
         lookup = lambda sub, machine_id: ({"id": 7, "host_name": sub} if sub == "m1" else {"id": 9} if sub == "m9" else  # noqa: E731
                                           {"id": int(machine_id)} if machine_id in ("7", "3") else None)
-        on_open = lambda admin, machine: opened.append((admin["login"], machine["id"]))  # noqa: E731
+        on_open = lambda admin, machine, *rest: opened.append((admin["login"], machine["id"]))  # noqa: E731
         results = {}
         for mode, domain in (("domain", "monitor.test"), ("plain", "")):
             settings = config.Settings(data_dir=data, static_dir=data, bind="127.0.0.1", agents_port=0, portal_port=free_port(),

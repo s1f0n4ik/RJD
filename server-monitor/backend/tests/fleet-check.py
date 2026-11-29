@@ -353,6 +353,78 @@ async def rotation_case(root: Path) -> None:
     await server.wait_closed()
 
 
+def b3_cases(root: Path) -> None:
+    from monitor import audit as audit_module, auth as auth_module
+    db = Database(root / "b3.db")
+    db.migrate()
+    fleet = Fleet(db, [])
+    # B3R1-02: привязка с ключом карточки, который видел администратор; сменённый с тех пор — конфликт, ключ не отозван
+    first, machine = new_machine(fleet, "SHA256:k1", "0301", "b3m")
+    assert fleet.machine(machine)["key_by"] == "admin" and fleet.machine(machine)["key_at"]
+    for fp in ("SHA256:k2", "SHA256:k3"):
+        fleet.connected(conn(fp), "a2V5")
+    req2 = next(r for r in fleet.requests() if r["key_fp"] == "SHA256:k2")["id"]
+    req3 = next(r for r in fleet.requests() if r["key_fp"] == "SHA256:k3")["id"]
+    fleet.bind(req2, {"id": 2, "login": "other"}, "SHA256:k2", machine, "SHA256:k1", True)
+    expect(409, fleet.bind, req3, ADMIN, "SHA256:k3", machine, "SHA256:k1", True)
+    view = fleet.machine(machine)
+    assert view["key_fp"] == "SHA256:k2" and view["key_by"] == "other", view
+    # B3R1-13: повторное отключение — без второй записи в журнале
+    fleet.set_state(machine, ADMIN, False)
+    fleet.set_state(machine, ADMIN, False)
+    disables = [i for i in audit_module.read(db, machine) if i["action"] == "machine_disable"]
+    assert len(disables) == 1, disables
+    # B3R1-10: удаление из раздела «Отклонённые» — только отклонённой заявки
+    fleet.reject(req3, ADMIN, "SHA256:k3")
+    fleet.reject(req3, ADMIN, "SHA256:k3", True)
+    expect(409, fleet.delete_request, req3, ADMIN, "SHA256:k3", "rejected")
+    fleet.delete_request(req3, ADMIN, "SHA256:k3", "wait")
+    # B3R1-11: отбор журнала по действию и времени
+    audit_module.write(db, "key_duplicate", None, machine, ip="10.0.0.9")
+    found = audit_module.read(db, None, 20, None, "key_duplicate", now_ms() - 60_000)
+    assert [i["action"] for i in found] == ["key_duplicate"], found
+    assert not audit_module.read(db, None, 20, None, "key_duplicate", now_ms() + 60_000)
+    # B3R1-03: форма администратора сверяет время создания учётной записи
+    auth_module.add_admin(db, "keeper", "", "keeper-password-1")
+    created = auth_module.add_admin(db, "temp", "", "temp-password-1")
+    try:
+        auth_module.update_admin(db, created["id"], name="x", created_at=created["created_at"] + 1)
+        raise AssertionError("stale admin form accepted")
+    except auth_module.AdminError as error:
+        assert error.missing
+    try:
+        auth_module.delete_admin(db, created["id"], created_at=created["created_at"] + 1)
+        raise AssertionError("stale admin delete accepted")
+    except auth_module.AdminError as error:
+        assert error.missing
+    auth_module.delete_admin(db, created["id"], created_at=created["created_at"])
+    # Номер удалённой записи переходит к новой (INTEGER PRIMARY KEY): форма, открытая для старой, отвергается
+    time.sleep(0.01)
+    reused = auth_module.add_admin(db, "reused", "", "reused-password-1")
+    if reused["id"] == created["id"]:
+        try:
+            auth_module.update_admin(db, reused["id"], disabled=True, created_at=created["created_at"])
+            raise AssertionError("form of a deleted admin applied to the new one")
+        except auth_module.AdminError as error:
+            assert error.missing
+    # B3R2-02: правка карточки сверяет значения, которые видела форма
+    fleet.patch(machine, ADMIN, "org-a", None, None)
+    expect(409, fleet.patch, machine, ADMIN, "org-b", None, None, {"org": "старое"})
+    fleet.patch(machine, ADMIN, "org-b", None, None, {"org": "org-a"})
+    assert fleet.machine(machine)["org"] == "org-b"
+    # B3R2-14: давность точки растёт от времени снимка — после часа без нового снимка положение устарело
+    live = conn("SHA256:k2")
+    live.machine_id = machine
+    fleet.set_state(machine, ADMIN, True)
+    fleet.live["SHA256:k2"] = live
+    fleet.snapshot(live, snapshot(position={"lat": 1, "lon": 2, "valid": True, "age_ms": 59 * 60_000}))
+    assert "положение устарело" not in [p["t"] for p in fleet.machine(machine)["problems"]]
+    with db.tx() as tx:
+        tx.execute("UPDATE snapshots SET at=at-120000 WHERE machine_id=?", (machine,))
+    assert "положение устарело" in [p["t"] for p in fleet.machine(machine)["problems"]]
+    db.close()
+
+
 def migration_case(root: Path) -> None:
     from monitor import db as db_module
     path = root / "v3.db"
@@ -369,16 +441,21 @@ def migration_case(root: Path) -> None:
         tx.execute("INSERT INTO snapshots(machine_id, at, body_json) VALUES(2, 5, ?)", (json.dumps(snapshot(version="v3")),))
         # Карточка 7 удалена ещё на v3: её номер остался только в журнале
         tx.execute("INSERT INTO audit(at, actor, action, machine_id) VALUES(1, 'admin', 'machine_delete', 7)")
+        tx.execute("INSERT INTO audit(at, actor, action, machine_id, details_json) VALUES(3, 'binder', 'machine_bind', 2, '{\"key\": \"SHA256:k\"}')")
+        tx.execute("INSERT INTO audit(at, actor, action, machine_id, details_json) VALUES(4, 'stranger', 'machine_bind', 2, '{\"key\": \"SHA256:other\"}')")
+        tx.execute("INSERT INTO machines(id, key_fp, identity_json, host_name, created_by, created_at) VALUES(3, NULL, '{}', 'm3', 'creator', 1)")
         tx.execute("INSERT INTO requests(id, key_fp, first_seen_at, last_seen_at) VALUES(4, 'SHA256:k', 1, 1)")
     old.close()
     migrated = Database(path)
     assert migrated.migrate() == len(db_module.MIGRATIONS)
     assert json.loads(migrated.one("SELECT body_json FROM snapshots WHERE machine_id=2")[0])["version"] == "v3"
     assert not migrated.query("PRAGMA foreign_key_check") and migrated.one("PRAGMA integrity_check")[0] == "ok"
+    assert tuple(migrated.one("SELECT key_by, key_at FROM machines WHERE id=2")) == ("binder", 3)
+    assert tuple(migrated.one("SELECT key_by, key_at FROM machines WHERE id=3")) == ("", None)
     with migrated.tx() as tx:
         tx.execute("DELETE FROM requests")
         new_id = tx.execute("INSERT INTO machines(key_fp, identity_json, host_name, created_by, created_at) VALUES(NULL, '{}', 'm8', 'admin', 2)").lastrowid
-        tx.execute("DELETE FROM machines WHERE id=2")
+        tx.execute("DELETE FROM machines WHERE id IN (2, 3)")
     assert new_id == 8, new_id
     assert migrated.one("SELECT COUNT(*) FROM snapshots")[0] == 0, "snapshot of a deleted card must cascade"
     migrated.close()
@@ -388,6 +465,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="fleet-check-", ignore_cleanup_errors=True) as folder:
         root = Path(folder)
         fleet_cases(root)
+        b3_cases(root)
         migration_case(root)
         asyncio.run(stream_case())
         asyncio.run(events_case(root))

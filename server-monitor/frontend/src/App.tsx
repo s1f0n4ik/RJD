@@ -1,15 +1,39 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api, ApiError, setUnauthorizedHandler, type Admin } from './api';
 import { Login } from './Login';
 import { safeNext } from './next-url';
 import { Shell } from './Shell';
+import { FleetProvider, useFleet } from './fleet';
+import { plural } from './model';
 import { PortalProvider } from './portal-state';
+import { Admins } from './screens/Admins';
+import { Card } from './screens/Card';
 import { Empty } from './screens/Empty';
+import { Machines } from './screens/Machines';
+import { Requests } from './screens/Requests';
+
+// Карта (MapLibre) грузится при первом открытии экрана карты
+const MapScreen = lazy(() => import('./screens/MapScreen').then(module => ({ default: module.MapScreen })));
 
 interface Me {
     admin: Admin;
     domain: string;
+}
+
+// Плашки верхней панели и значок заявок — из данных парка
+function FleetPortal({ children }: { children: ReactNode }) {
+    const { machines, requests, loaded, error, stale, requestsLoaded } = useFleet();
+    const on = machines.filter(m => m.state === 'on').length;
+    // Числа — только по успешно прочитанному списку; устаревшее приглушено и подписано
+    const old = stale || !!error;
+    const pills = loaded ? (
+        <>
+            <span className={`pill${old ? ' sm-stale' : ' ok'}`} title={old ? 'Данные не обновляются' : undefined}><span className="dot" />{on} на связи</span>
+            <span className={`pill${old ? ' sm-stale' : ''}`}><span className="dot" style={{ background: 'var(--fg-3)' }} />{machines.length} {plural(machines.length, 'машина', 'машины', 'машин')} в парке</span>
+        </>
+    ) : null;
+    return <PortalProvider requests={requestsLoaded ? requests.filter(r => r.state === 'wait').length : 0} pills={pills}>{children}</PortalProvider>;
 }
 
 export function App() {
@@ -55,19 +79,22 @@ export function App() {
     if (me === null) return <Login onLogin={() => void onLogin()} />;
     return (
         <BrowserRouter basename="/_monitor">
-            <PortalProvider>
+            <FleetProvider>
+            <FleetPortal>
                 <Routes>
                     <Route element={<Shell admin={me.admin} onLogout={logout} />}>
-                        <Route path="/machines" element={<Empty icon="grid" title="Машин пока нет" text="Машина появится заявкой, когда её агент подключится к серверу." />} />
-                        <Route path="/map" element={<Empty icon="map" title="Машин пока нет" text="На карте будут машины с карточками на сервере." />} />
-                        <Route path="/requests" element={<Empty icon="link" title="Заявок нет" text="Неизвестная серверу машина подключается сама и ждёт здесь решения администратора." />} />
+                        <Route path="/machines" element={<Machines />} />
+                        <Route path="/machines/:id" element={<Card />} />
+                        <Route path="/map" element={<Suspense fallback={<section className="screen" />}><MapScreen /></Suspense>} />
+                        <Route path="/requests" element={<Requests />} />
                         <Route path="/updates" element={<Empty icon="up" title="Релизов пока нет" text="Загрузите файл обновления, собранный scripts/build-update.sh." />} />
-                        <Route path="/admins" element={<Empty icon="lock" title="Администраторы" text="Список администраторов и журнал действий." />} />
+                        <Route path="/admins" element={<Admins me={me.admin} />} />
                         <Route path="/login" element={<Navigate to="/machines" replace />} />
                         <Route path="*" element={<Navigate to="/machines" replace />} />
                     </Route>
                 </Routes>
-            </PortalProvider>
+            </FleetPortal>
+            </FleetProvider>
         </BrowserRouter>
     );
 }

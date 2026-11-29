@@ -24,6 +24,8 @@ class Settings:
     advertise: list[str] = field(default_factory=list)
     # Адрес машины на портале с подстановкой {host} — при домене; без домена машина открывается с портала
     machine_url: str = ""
+    # Офлайн-карта портала: файлы журнала машины (map/, tiles/russia.mbtiles)
+    map_dir: Path = Path("/var/lib/monitor/journal")
 
     @property
     def db_path(self) -> Path:
@@ -47,6 +49,7 @@ def load() -> Settings:
         agents_port=_int("MONITOR_AGENTS_PORT", 443),
         portal_port=_int("MONITOR_PORTAL_PORT", 8443),
         internal_port=_int("MONITOR_INTERNAL_PORT", 8444),
+        map_dir=Path(os.environ.get("MONITOR_MAP_DIR", "/var/lib/monitor/journal")),
     )
     server = read_server(data_dir)
     settings.domain = str(server.get("domain") or "").strip().lower().rstrip(".")

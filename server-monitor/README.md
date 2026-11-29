@@ -36,6 +36,19 @@ docker compose -f server-monitor/docker-compose.yml up -d
 
 Без домена приложение машины работает на одном адресе с порталом. Открывайте так только машины, которым доверяете как порталу; при домене машины и портал — разные сайты.
 
+## Карта
+
+Карта портала офлайновая: те же файлы, что у журнала машины (каталог `journal` дополнительного пакета). Их копируют в `/var/lib/monitor/journal` на сервере (внутри контейнера — `MONITOR_MAP_DIR`, по умолчанию `/var/lib/monitor/journal`):
+
+```
+journal/map/style.json
+journal/map/glyphs/…
+journal/map/sprite/…
+journal/tiles/russia.mbtiles
+```
+
+Без этих файлов экран «Карта» сообщает, что карта недоступна; остальной портал работает. Карта отдаётся только после входа.
+
 ## Администраторы и сертификаты
 
 ```sh
@@ -74,4 +87,7 @@ stat -c '%a %n' /root/monitor-backup/*.tar.gz
 
 ```sh
 docker run --rm --entrypoint python varan/server-monitor:latest tests/b1-check.py
+docker run --rm --entrypoint python varan/server-monitor:latest tests/fleet-check.py
 ```
+
+`tests/tunnel-compat-check.py` и `tests/b2-check.py` берут агент из `remote-agent/` репозитория: их запускают из исходников, не из образа.

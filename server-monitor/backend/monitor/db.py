@@ -150,6 +150,19 @@ MIGRATIONS: list[str] = [
     INSERT INTO sqlite_sequence(name, seq) SELECT 'machines', 0 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='machines');
     UPDATE sqlite_sequence SET seq=MAX(seq, (SELECT COALESCE(MAX(machine_id), 0) FROM audit)) WHERE name='machines';
     """,
+    # B3: кто и когда подтвердил действующий ключ карточки (заведение или привязка); для прежних карточек — из журнала
+    """
+    ALTER TABLE machines ADD COLUMN key_by TEXT NOT NULL DEFAULT '';
+    ALTER TABLE machines ADD COLUMN key_at INTEGER;
+    UPDATE machines SET
+        key_by = COALESCE((SELECT actor FROM audit WHERE audit.machine_id = machines.id AND action IN ('machine_create', 'machine_bind')
+                           AND machines.key_fp IS NOT NULL AND json_extract(audit.details_json, '$.key') = machines.key_fp
+                           ORDER BY id DESC LIMIT 1), ''),
+        key_at = (SELECT at FROM audit WHERE audit.machine_id = machines.id AND action IN ('machine_create', 'machine_bind')
+                  AND machines.key_fp IS NOT NULL AND json_extract(audit.details_json, '$.key') = machines.key_fp
+                  ORDER BY id DESC LIMIT 1);
+    """,
+
 ]
 
 

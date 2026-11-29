@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { HTMLAttributes } from 'react';
 import { Icon } from './Icons';
 
@@ -21,14 +21,44 @@ interface ModalProps {
     className?: string;
 }
 
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+
 export function Modal({ title, onClose, children, footer, size = 'default', head, className }: ModalProps) {
     const idRef = useRef(Symbol('modal'));
+    const dialogRef = useRef<HTMLDivElement>(null);
+    // Кнопка вызова запоминается при первой отрисовке — до того, как autoFocus поля внутри окна заберёт фокус
+    const [opener] = useState(() => document.activeElement as HTMLElement | null);
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
 
+    // Фокус внутри окна: при открытии — на первое поле (если его не взял autoFocus), Tab по кругу, при закрытии — обратно
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        if (dialog && !dialog.contains(document.activeElement)) {
+            (dialog.querySelector<HTMLElement>('input, textarea, select') ?? dialog.querySelector<HTMLElement>(FOCUSABLE))?.focus();
+        }
+        return () => { if (opener?.isConnected) opener.focus(); };
+    }, [opener]);
+
+    // Окно встаёт в стек один раз за открытие; актуальный onClose — через ref
     useEffect(() => {
         const id = idRef.current;
         modalStack.push(id);
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape' && modalStack[modalStack.length - 1] === id) onClose();
+            if (modalStack[modalStack.length - 1] !== id) return;
+            if (e.key === 'Escape') closeRef.current();
+            if (e.key === 'Tab' && dialogRef.current) {
+                const items = [...dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(el => el.offsetParent !== null);
+                if (!items.length) return;
+                const first = items[0], last = items[items.length - 1];
+                if (e.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+                    last.focus();
+                    e.preventDefault();
+                } else if (!e.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+                    first.focus();
+                    e.preventDefault();
+                }
+            }
         };
         document.addEventListener('keydown', onKey);
         return () => {
@@ -36,7 +66,7 @@ export function Modal({ title, onClose, children, footer, size = 'default', head
             if (i >= 0) modalStack.splice(i, 1);
             document.removeEventListener('keydown', onKey);
         };
-    }, [onClose]);
+    }, []);
 
     const sizeClass = size === 'wide' ? ' modal--wide' : size === 'mid' ? ' modal--mid' : '';
 
@@ -44,10 +74,10 @@ export function Modal({ title, onClose, children, footer, size = 'default', head
         <div
             className="overlay"
             onMouseDown={e => {
-                if (e.target === e.currentTarget) onClose();
+                if (e.target === e.currentTarget) closeRef.current();
             }}
         >
-            <div className={`modal${sizeClass}${className ? ` ${className}` : ''}`} role="dialog" aria-label={title}>
+            <div ref={dialogRef} className={`modal${sizeClass}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title}>
                 <div className="modal-h">
                     <h3>{title}</h3>
                     {head}
