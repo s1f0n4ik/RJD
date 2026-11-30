@@ -8,7 +8,7 @@ import { useSystem } from '../../app/SystemContext';
 import { useToast } from '../../app/Toast';
 import { describeError } from '../../components/webrtc/error-codes';
 import { neuralApi } from '../../features/neural/api/client';
-import type { ConfigSummary, ModelDesc, NeuralSlot, PlacedStream, SlotPatch, SlotStatus, TileState } from '../../features/neural/api/types';
+import type { ConfigSummary, ModelDesc, NeuralSlot, PlacedStream, SlotPatch, SlotState, SlotStatus, TileState } from '../../features/neural/api/types';
 import type { Device } from '../../services/devices';
 import { modelClasses, modelQuant, modelSize, plural } from './model-desc';
 import { DeviceLine, Fold, npuCores, useFlip } from './parts';
@@ -47,6 +47,8 @@ interface ConfigExtras {
 
 // Бэкенд отдаёт раскладку описательной фразой (output_layout_name), в строке модели нужно короткое имя
 const layoutName = (layout: string): string => {
+    // Уже короткое имя (описание .rjdm) — как есть
+    if (/^[A-Z_]+$/.test(layout)) return layout;
     const l = layout.toLowerCase();
     if (l.includes('masks')) return l.startsWith('split') ? 'SPLIT_LEVELS_SEG' : 'SINGLE_SEG';
     if (l.startsWith('single')) return 'SINGLE';
@@ -59,8 +61,11 @@ const fmt1 = (v: number) => v.toLocaleString('ru-RU', { maximumFractionDigits: 1
 const misfit = (v: PlacedStream | null | undefined, m: ModelDesc | null | undefined) =>
     !!v && !!m && (m.input_width !== v.width || m.input_height !== v.height);
 
-/** Что видно у слота сейчас: желаемое (профиль) против подтверждённого (статус платы) */
-type Phase = 'running' | 'stopped' | 'starting' | 'stopping' | 'failed' | 'lost' | 'offline' | 'nomod';
+/** Что видно у слота сейчас: желаемое (профиль) против подтверждённого (статус платы);
+ *  halted — слот включён, но техзрение на плате остановлено целиком */
+type Phase = 'running' | 'stopped' | 'starting' | 'stopping' | 'failed' | 'lost' | 'halted' | 'offline' | 'nomod';
+// Плата прежней версии state не присылает
+const stateOf = (r: SlotStatus): SlotState => r.state ?? (r.running ? 'running' : r.code !== 0 ? 'error' : 'starting');
 const BUSY: Phase[] = ['starting', 'stopping'];
 // Переход дольше этого плата не подтвердила — показываем причину вместо индикатора
 const CONFIRM_MS = 20000;
@@ -121,16 +126,20 @@ export function InferenceScreen() {
         if (entry?.state === 'no_module') return { phase: 'nomod', row: null };
         // Статуса ещё нет: показываем желаемое без перехода
         if (!entry?.slots) return { phase: s.enabled ? 'running' : 'stopped', row: null };
-        const row = entry.slots.find(r => r.stream_id === s.stream_id && r.config_id === s.config_id) ?? null;
+        // Пока слот перезапускается, у платы две строки пары: гасимая и новая
+        const rows = entry.slots.filter(r => r.stream_id === s.stream_id && r.config_id === s.config_id);
+        const row = rows.find(r => stateOf(r) !== 'stopping') ?? null;
+        const state = row ? stateOf(row) : null;
         const now = Date.now();
         const overdue = () => {
             if (!since.current.has(s.key)) since.current.set(s.key, now);
             return now - since.current.get(s.key)! > CONFIRM_MS;
         };
-        if (s.enabled && row?.running) { since.current.delete(s.key); return { phase: 'running', row }; }
-        if (s.enabled && row && row.code !== 0) { since.current.delete(s.key); return { phase: 'failed', row }; }
+        if (s.enabled && state === 'running') { since.current.delete(s.key); return { phase: 'running', row }; }
+        if (s.enabled && state === 'error') { since.current.delete(s.key); return { phase: 'failed', row }; }
+        if (s.enabled && state === 'stopped') { since.current.delete(s.key); return { phase: 'halted', row }; }
         if (s.enabled) return { phase: overdue() ? 'lost' : 'starting', row };
-        if (row) return { phase: overdue() ? 'lost' : 'stopping', row };
+        if ((row && state !== 'stopped') || rows.some(r => stateOf(r) === 'stopping')) return { phase: overdue() ? 'lost' : 'stopping', row };
         since.current.delete(s.key);
         return { phase: 'stopped', row: null };
     };
@@ -304,7 +313,7 @@ function SlotCard({ s, phase, row, requesting, leaving, fresh, device, stream: v
     const locked = !away && (s.enabled || phase === 'stopping');
     const running = phase === 'running' && !!row;
     const wrong = misfit(v, c?.model);
-    const failed = wrong || phase === 'failed' || phase === 'lost' || phase === 'nomod';
+    const failed = wrong || phase === 'failed' || phase === 'lost' || phase === 'halted' || phase === 'nomod';
     const error = phase === 'failed' && row ? describeError({ code: row.code, description: row.error }) : null;
     // Кнопка называет действие; в переходе — начатое действие с индикатором
     const verb = busy ? (s.enabled ? 'start' : 'stop') : s.enabled ? 'stop' : 'start';
@@ -312,7 +321,7 @@ function SlotCard({ s, phase, row, requesting, leaving, fresh, device, stream: v
     // Модель работающего слота, иначе описание из конфигурации
     const model = row?.model
         ? { size: `${row.model.input_width}×${row.model.input_height}`, quant: row.model.quantized ? 'int8' : 'fp16', layout: layoutName(row.layout), tip: row.layout, classes: row.model.class_count, bytes: row.model.weight_bytes }
-        : c?.model ? { size: modelSize(c.model), quant: modelQuant(c.model), layout: c.model.layout, tip: c.model.layout, classes: c.model.class_count, bytes: c.model.weight_bytes } : null;
+        : c?.model ? { size: modelSize(c.model), quant: modelQuant(c.model), layout: layoutName(c.model.layout), tip: c.model.layout, classes: c.model.class_count, bytes: c.model.weight_bytes } : null;
     const events = eventTypes.filter(t => t !== ZONE_UP || !!extras?.zones);
     // Состояние тайлов — из статуса работающего слота, иначе по списку тайлов потока
     const tiles = row?.tiles?.length ? row.tiles.map(t => ({ camera: t.camera, state: t.state as TileState | null }))
@@ -488,6 +497,9 @@ function SlotCard({ s, phase, row, requesting, leaving, fresh, device, stream: v
                     <Icon name="warn" className="ico" />
                     <span>{s.enabled ? 'Плата не подтвердила запуск слота' : 'Плата не подтвердила остановку слота'}</span>
                 </div>
+            )}
+            {phase === 'halted' && (
+                <div className="err-line"><Icon name="warn" className="ico" /><span>Техзрение на устройстве остановлено</span></div>
             )}
             {phase === 'nomod' && (
                 <div className="err-line"><Icon name="warn" className="ico" /><span>На устройстве нет модуля техзрения</span></div>

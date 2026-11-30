@@ -195,11 +195,16 @@ export interface ModelInfo {
     internal_bytes: number;
 }
 
+/** Состояние слота на плате; stopped — техзрение на плате остановлено целиком */
+export type SlotState = 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
+
 /** Запись из GET /neural/status */
 export interface SlotStatus {
     stream_id: string;
     config_id: string;
     running: boolean;
+    /** Нет у платы прежней версии — тогда состояние выводится из running и code */
+    state?: SlotState;
     canvas: { width: number; height: number };
     /** Пусто — полотно ещё не собиралось */
     tiles: TilePlacement[];
