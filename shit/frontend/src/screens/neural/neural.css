@@ -270,15 +270,15 @@
 .ve-back{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 8px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);font-size:12.5px;color:var(--fg-2)}
 .ve-back:hover{border-color:var(--line-hi);color:var(--fg)}
 .ve-back svg{transform:rotate(180deg)}
-.ve-name{min-width:120px;max-width:280px;height:36px;padding:0 8px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--fg);font:inherit;font-size:18px;font-weight:700;letter-spacing:-.01em;field-sizing:content}
-.ve-name:hover{border-color:var(--line)}
-.ve-name:focus{outline:none;border-color:var(--acc-dim);background:var(--input)}
-/* Название с карандашом: щелчок ставит курсор для переименования */
-.ve-namebox{display:inline-flex;align-items:center;gap:2px;min-width:0;cursor:text}
+.ve-name{min-width:2ch;max-width:280px;height:34px;padding:0;border:0;background:transparent;color:var(--fg);font:inherit;font-size:18px;font-weight:700;letter-spacing:-.01em;field-sizing:content}
+.ve-name:focus{outline:none}
+/* Поле названия: карандаш внутри, сразу справа от текста; щелчок ставит курсор для переименования */
+.ve-namebox{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 10px;min-width:0;border:1px solid transparent;border-radius:var(--r);cursor:text;transition:border-color var(--t-fast) var(--ease-out),background-color var(--t-fast) var(--ease-out)}
+.ve-namebox:hover{border-color:var(--line)}
+.ve-namebox:focus-within{border-color:var(--acc-dim);background:var(--input)}
 .ve-namebox svg{flex:0 0 14px;color:var(--fg-3);transition:color var(--t-fast) var(--ease-out)}
 .ve-namebox:hover svg,.ve-namebox:focus-within svg{color:var(--acc)}
 .ve-id{font-family:var(--mono);font-size:11.5px;color:var(--fg-3)}
-.ve-idin{width:170px;font-family:var(--mono)}
 .ve-cfg{min-width:190px}
 .ve-h .spacer{margin-left:auto}
 
@@ -301,8 +301,8 @@
 .ve-zbtn svg{width:15px;height:15px}
 .ve-zbtn.is-on{background:rgba(var(--acc-rgb),.2);border-color:var(--acc-dim);color:var(--acc);box-shadow:0 0 12px rgba(var(--acc-rgb),.3)}
 .ve-zbtn[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
-/* Зоны каталога строкой под шапкой кадра */
-.ve-zrow{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-height:42px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--surface);flex:0 0 auto}
+/* Зоны каталога строкой под шапкой кадра; высота как у полосы «Просмотр», лишнее прокручивается */
+.ve-zrow{display:flex;align-items:center;gap:5px;height:42px;padding:0 10px;border-bottom:1px solid var(--line);background:var(--surface);flex:0 0 42px;box-sizing:border-box;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 .ve-zc{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px 0 6px;border-radius:7px;border:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--fg-2);white-space:nowrap;transition:var(--tr-ui)}
 .ve-zc b{font-family:var(--mono);font-size:10.5px;font-weight:700;color:var(--fg-3);min-width:9px;text-align:center}
 .ve-zc:hover{border-color:var(--line-hi);color:var(--fg)}
@@ -315,18 +315,27 @@
 .ve-zst{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--fg);white-space:nowrap}
 .ve-zn{font-family:var(--mono);font-size:11px;color:var(--fg-3);white-space:nowrap}
 .ve-pane-f .ve-zn+.ve-hint,.ve-pane-f .ve-zst+.ve-hint{margin-left:auto}
+/* Масштаб кадра в подвале: шаги и процент — вернуть кадр целиком */
+.ve-zoom{display:inline-flex;align-items:center;gap:2px}
+.ve-zoom .icon-btn{font-size:16px;line-height:1;color:var(--fg-2)}
+.ve-zoom .icon-btn:disabled{opacity:.4;cursor:default}
+.ve-zoom-v{min-width:46px;height:28px;padding:0 6px;border-radius:var(--r);font-family:var(--mono);font-size:11px;color:var(--fg-2);font-variant-numeric:tabular-nums}
+.ve-zoom-v:hover{color:var(--fg);background:var(--panel)}
 .ve-dimbtn.is-on{border-color:var(--acc-dim);background:rgba(var(--acc-rgb),.15);color:var(--acc);box-shadow:0 0 10px rgba(var(--acc-rgb),.3)}
-/* Подвал полотна: конфигурация и модель, легенда зон */
+/* Подвал полотна: конфигурация и модель */
 .ve-dim{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
 .ve-mf{font-family:var(--mono);font-size:11.5px;color:var(--fg-2);white-space:nowrap}
 .ve-mf .w{color:var(--warn)}
-.ve-leg{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--fg-2)}
+/* Легенда зон поверх полотна в режиме зон: высота панели не меняется */
+.ve-leg{position:absolute;left:12px;bottom:12px;max-width:calc(100% - 24px);display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:7px 11px;border:1px solid var(--line);border-radius:var(--r);background:rgba(12,14,19,.8);backdrop-filter:blur(6px);font-size:11.5px;color:var(--fg-2);pointer-events:none;animation:ve-rise .2s ease-out}
 .ve-leg>span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .ve-leg b{font-family:var(--mono);font-size:10.5px;color:var(--fg-3)}
-.ve-view{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 14px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--fg-3);flex:0 0 auto}
+/* Полоса «Просмотр»: высота как у полосы зон, текст в одну строку */
+.ve-view{display:flex;align-items:center;gap:8px;height:42px;padding:0 14px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--fg-3);flex:0 0 42px;box-sizing:border-box;overflow:hidden}
+.ve-view>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ve-view i{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:0 0 6px}
 .ve-view b{font-weight:500;color:var(--fg-2)}
-.ve-view.warn{background:color-mix(in srgb,var(--warn) 9%,transparent);color:var(--warn);border-bottom-color:color-mix(in srgb,var(--warn) 30%,transparent);font-family:var(--ui);font-size:12px;line-height:1.4;padding:7px 14px}
+.ve-view.warn{background:color-mix(in srgb,var(--warn) 9%,transparent);color:var(--warn);border-bottom-color:color-mix(in srgb,var(--warn) 30%,transparent);font-family:var(--ui);font-size:12px}
 .ve-view.warn i{background:var(--warn)}
 .ve-view.warn b{color:var(--warn);font-weight:600}
 .ve-stage{flex:1;min-height:0;position:relative;display:flex;padding:16px;background:#0c0e13;overflow:hidden}
@@ -366,6 +375,10 @@
 /* Видео, вписанное в сцену, и слой разметки поверх */
 .vbox-host{flex:1;min-width:0;min-height:0;display:grid;place-items:center}
 .vbox{position:relative;background:#000}
+/* Слой масштаба: видео и разметка вместе; увеличенный кадр выходит за коробку, сцена его обрезает */
+.vbox-z{position:absolute;inset:0;transform-origin:0 0}
+.vbox-host.is-pan,.vbox-host.is-pan *{cursor:grab!important}
+.vbox-host.is-panning,.vbox-host.is-panning *{cursor:grabbing!important}
 .vbox video{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block}
 .vbox-state{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--fg-3);font-size:12px}
 .vbox-state .why{font-size:11px;color:var(--err);max-width:80%;text-align:center}

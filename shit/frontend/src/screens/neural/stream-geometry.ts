@@ -108,8 +108,12 @@ export function freeCells(s: VideoStream): Cell[] {
     return out;
 }
 
-/** Координата указателя в единицах вьюбокса SVG */
+/** Координата указателя в единицах вьюбокса SVG. Коробка SVG в пропорции вьюбокса, поэтому хватает её прямоугольника —
+ *  он учитывает и CSS-масштаб редактора */
 export function svgPoint(svg: SVGSVGElement, e: { clientX: number; clientY: number }) {
+    const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+    if (vb && vb.width > 0 && vb.height > 0 && r.width > 0 && r.height > 0)
+        return { x: vb.x + ((e.clientX - r.left) / r.width) * vb.width, y: vb.y + ((e.clientY - r.top) / r.height) * vb.height };
     const p = svg.createSVGPoint();
     p.x = e.clientX;
     p.y = e.clientY;

@@ -13,9 +13,10 @@ import { loadEditorCameras, type EditorCamera } from './editor-cameras';
 import { modelQuant, modelSize, plural } from './model-desc';
 import { DeviceLine } from './parts';
 import { cellRect, freeCells, tileCell } from './stream-geometry';
+import { freeId } from './stream-id';
 import { StreamEditor } from './StreamEditor';
 
-// Новый видеопоток до сохранения; id вводится в шапке редактора
+// Новый видеопоток до сохранения; id получается из названия в шапке редактора
 const NEW_ID = '_new';
 const OFF_TIP = 'Редактор работает с живой картинкой камер — устройство не в сети';
 
@@ -96,6 +97,7 @@ export function VideoStreamsScreen() {
                 zonesBy={zonesBy}
                 cameras={cameras.filter(c => c.device === editing.place)}
                 slotConfigs={usage[editing.id] ?? []}
+                takenIds={(streams ?? []).map(s => s.id)}
                 onBack={() => { open(null); void reload(); }}
                 onSaved={s => {
                     setStreams(prev => [...(prev ?? []).filter(x => x.id !== s.id), { ...s, place: editing.place }]);
@@ -226,11 +228,12 @@ function NewStreamModal({ devices, cameras, configs, taken, onClose, onBlank, on
     const own = cameras.filter(c => c.device === device);
     const cam = own.find(c => c.id === camera);
     const model = configs.find(c => c.id === config)?.model ?? null;
-    const id = camera && config ? `${config}_${camera}` : '';
+    // Пара уже занята — идентификатор получает номер, создать можно всегда
+    const base = camera && config ? `${config}_${camera}` : '';
+    const id = freeId(base, taken);
     const size = model ? { w: model.input_width, h: model.input_height } : { w: Number(width), h: Number(height) };
     const sizeOk = Number.isInteger(size.w) && Number.isInteger(size.h) && size.w > 0 && size.h > 0;
-    const dupe = !!id && taken.includes(id);
-    const ready = !!device && (mode === 'blank' || (!!camera && !!config && sizeOk && !dupe));
+    const ready = !!device && (mode === 'blank' || (!!camera && !!config && sizeOk));
 
     const deviceOptions: SelectOption[] = devices.map(d => {
         const on = d.status === 'online';
@@ -245,8 +248,10 @@ function NewStreamModal({ devices, cameras, configs, taken, onClose, onBlank, on
         if (mode === 'blank') { onBlank(device); return; }
         setBusy(true);
         try {
+            // Пока окно было открыто, идентификатор мог занять другой поток
+            const fresh = await neuralApi.listStreams().then(r => (r.streams ?? []).map(x => x.id)).catch(() => null);
             const s = await neuralApi.saveStream(device, {
-                id, name: cam?.name ?? camera, width: size.w, height: size.h, rows: 1, cols: 1, row_fr: [], col_fr: [],
+                id: fresh ? freeId(base, fresh) : id, name: cam?.name ?? camera, width: size.w, height: size.h, rows: 1, cols: 1, row_fr: [], col_fr: [],
                 tiles: [{ camera, row: 0, col: 0, row_span: 1, col_span: 1, crop: [0, 0, 1, 1], fit: 'letterbox' }],
             });
             toast('Видеопоток создан', s.name || s.id, 'ok');
@@ -295,7 +300,7 @@ function NewStreamModal({ devices, cameras, configs, taken, onClose, onBlank, on
                             </>
                         )}
                         <div className="tf">
-                            <span className="tf-cap">Идентификатор{dupe && <span className="w">уже есть</span>}</span>
+                            <span className="tf-cap">Идентификатор</span>
                             <input className="tf-in is-ro" value={id} readOnly />
                         </div>
                         <div className="hint">Один тайл на всё полотно размером со вход модели, кадр целиком. Потом поток можно править в редакторе.</div>

@@ -14,8 +14,9 @@ import {
     borderRuns, cellRect, clamp, cropForCell, edges, moveCrop, resizeCrop, svgPoint, tileAt, tileCell, tileDst,
     withCamerasOnly, zoomCrop, type Cell, type Crop, type Handle, type Rect,
 } from './stream-geometry';
+import { freeId, slugOf } from './stream-id';
 import { EDITOR_STREAM_ID, useEditorSession } from './useEditorSession';
-import { VideoBox } from './VideoBox';
+import { FIT_VIEW, MAX_ZOOM, VideoBox, zoomView, type View } from './VideoBox';
 import { drawOrder, flatOf, ptsOf, ZoneOverlay, type ZoneState } from './ZoneOverlay';
 
 // Размеры разметки в экранных пикселях: делятся на масштаб «пикселей экрана на единицу»
@@ -52,11 +53,13 @@ interface StreamEditorProps {
     cameras: EditorCamera[];
     /** Конфигурации слотов на этом потоке */
     slotConfigs: string[];
+    /** Идентификаторы всех потоков профиля: новый не должен совпасть */
+    takenIds: string[];
     onBack: () => void;
     onSaved: (stream: VideoStream) => void;
 }
 
-export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras, slotConfigs, onBack, onSaved }: StreamEditorProps) {
+export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras, slotConfigs, takenIds, onBack, onSaved }: StreamEditorProps) {
     const toast = useToast();
     const navigate = useNavigate();
 
@@ -79,6 +82,8 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
     const [zs, setZsState] = useState<ZoneState>({ zone: 0, poly: null, armed: false, draw: null });
     // Режим зон: кадр вне окон модели затемнён
     const [dimOut, setDimOut] = useState(true);
+    // Масштаб кадра камеры слева: общий для окон и зон, сбрасывается со сменой камеры
+    const [view, setView] = useState<View>(FIT_VIEW);
     const setZs = useCallback((p: Partial<ZoneState>) => setZsState(s => ({ ...s, ...p })), []);
 
     const sRef = useRef(S);
@@ -236,8 +241,8 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
     });
 
     const save = async () => {
-        const s = sRef.current;
-        if (!created && !ID_RE.test(s.id)) { toast('Нужен идентификатор', 'Латиница, цифры, «_» и «-»', 'err'); return; }
+        let s = sRef.current;
+        if (!created && !ID_RE.test(s.id)) { toast('Нужно название', 'Из него получается идентификатор: нужны буквы или цифры', 'err'); return; }
         if (!s.tiles.some(t => t.camera)) { toast('Нет камер', 'Поставьте в полотно хотя бы одну камеру', 'err'); return; }
         if (blocking.length) {
             const n = blocking.length;
@@ -246,6 +251,16 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
         }
         setSaving(true);
         try {
+            // Новый поток: за время правки идентификатор мог занять другой — сверка со свежим списком, занят — номер.
+            // Иначе мастер чужой поток этого устройства перезапишет, а другого — отвергнет
+            if (!created) {
+                const fresh = await neuralApi.listStreams().then(r => (r.streams ?? []).map(x => x.id)).catch(() => null);
+                const id = fresh ? freeId(slugOf(s.name), fresh) : s.id;
+                if (id !== s.id) {
+                    s = { ...s, id };
+                    setS(s);
+                }
+            }
             const res = await neuralApi.saveStream(device, withCamerasOnly({ ...s, name: s.name.trim() || s.id }));
             const next = { ...s, name: res.name };
             setS(next);
@@ -342,10 +357,10 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
         if (d?.moved) update(sRef.current, true);
     };
 
-    // Колесо — масштаб окна; итог уходит, когда прокрутка затихла
+    // Колесо — масштаб окна; итог уходит, когда прокрутка затихла. Ctrl+колесо над кадром камеры — масштаб самого кадра
     const wheelEnd = useRef<number | null>(null);
     const onWheel = (source: boolean) => (e: WheelEvent, svg: SVGSVGElement) => {
-        if (mode === 'zones') return;
+        if (mode === 'zones' || (source && e.ctrlKey)) return;
         const a = (e.target as Element).closest(source ? '[data-act="win"]' : '[data-act="tile"]') as SVGElement | null;
         if (!a) return;
         const s = sRef.current, i = Number(a.dataset.i), t = s.tiles[i];
@@ -387,6 +402,11 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
     const stageCamObj = stageCam ? camOf(stageCam) : null;
     const stageView = stageCamObj ? viewFor(stageCamObj) : null;
     const stageFrame = stageCam ? frameOf(stageCam) : FALLBACK_FRAME;
+    // На сцене видео камеры — масштаб доступен
+    const stageLive = !!stageCam && !dead(stageCam) && !!stageCamObj && !!stageView;
+    useEffect(() => setView(FIT_VIEW), [stageCam]);
+    // Новый поток берёт идентификатор из названия; у сохранённого он не меняется
+    const rename = (name: string) => setS(created ? { ...S, name } : { ...S, name, id: freeId(slugOf(name), takenIds) });
     const selPoly = zs.poly != null ? polys[zs.poly] ?? null : null;
     const stZone = catalog.find(z => z.id === (selPoly ? selPoly.zone : curZone)) ?? null;
     const vertices = zs.draw ? zs.draw.pts.length : selPoly ? selPoly.points.length / 2 : 0;
@@ -408,13 +428,10 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                 </span>
                 <label className="ve-namebox" data-tip="Переименовать видеопоток">
                     <input className="ve-name" value={S.name} placeholder={created ? S.id : 'Название'} aria-label="Название видеопотока"
-                        onChange={e => setS({ ...S, name: e.target.value })} />
+                        onChange={e => rename(e.target.value)} />
                     <Icon name="pen" size={14} />
                 </label>
-                {created
-                    ? <span className="ve-id">{S.id}</span>
-                    : <input className="tf-in ve-idin" value={S.id} placeholder="идентификатор" aria-label="Идентификатор"
-                        onChange={e => setS({ ...S, id: e.target.value.trim() })} />}
+                {S.id && <span className="ve-id" data-tip={created ? 'Идентификатор потока, не меняется' : 'Идентификатор из названия — закрепится при сохранении'}>{S.id}</span>}
                 <span className="spacer" />
                 {dirty && <span className="tag is-warn">не сохранено</span>}
                 <button className="btn" disabled={!created || JSON.stringify(S) === saved || saving} onClick={undo}>Отменить</button>
@@ -440,7 +457,6 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                                 </span>
                                 <CellCap s={S} sel={sel} idx={selIdx} />
                                 <span className="spacer" />
-                                {zoneBtn}
                                 <Seg className="ve-fit">
                                     {(['letterbox', 'stretch'] as TileFit[]).map(f => (
                                         <button key={f} className={selTile.fit === f ? 'is-on' : ''} onClick={() => patchTile(selIdx, { fit: f })}>
@@ -448,6 +464,8 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                                         </button>
                                     ))}
                                 </Seg>
+                                {/* «Зоны» всегда с правого края шапки — на месте при смене режима */}
+                                {zoneBtn}
                             </>
                         ) : (
                             <><CellCap s={S} sel={sel} idx={selIdx} /><span className="spacer" />{zoneBtn}</>
@@ -465,16 +483,19 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                                 Изменить в конфигурации<Icon name="chev" />
                             </button>
                         </div>
-                    ) : selTile?.camera && stageCamObj && !dead(selTile.camera) && (
-                        stageView === null ? (
-                            <div className="ve-view warn"><i />У камеры нет потока с назначением «Просмотр» — кадр показать нечем</div>
-                        ) : stageView.self ? (
-                            <div className="ve-view"><i />Просмотр: <b>{stageView.stream.key} · {stageView.stream.width}×{stageView.stream.height}</b> — тот же поток, что идёт в нейронку</div>
-                        ) : stageView.same ? (
-                            <div className="ve-view"><i />Просмотр: <b>{stageView.stream.key} · {stageView.stream.width}×{stageView.stream.height}</b> — пропорция как у нейронки ({stageCamObj.neural.width}×{stageCamObj.neural.height})</div>
-                        ) : (
-                            <div className="ve-view warn"><i /><span>Просмотр <b>{stageView.stream.width}×{stageView.stream.height} ({ratio(stageView.stream.width, stageView.stream.height)})</b> растянут под нейронку <b>{stageCamObj.neural.width}×{stageCamObj.neural.height} ({ratio(stageCamObj.neural.width, stageCamObj.neural.height)})</b>: картинка искажена, окно стоит точно. Без искажений — добавьте камере поток просмотра {ratio(stageCamObj.neural.width, stageCamObj.neural.height)}.</span></div>
-                        )
+                    ) : !selTile?.camera || !stageCamObj || dead(selTile.camera) ? (
+                        // Полоса остаётся и пустой: высота под шапкой одна во всех режимах, кадр не прыгает
+                        <div className="ve-view" />
+                    ) : stageView === null ? (
+                        <div className="ve-view warn"><i /><span>У камеры нет потока с назначением «Просмотр» — кадр показать нечем</span></div>
+                    ) : stageView.self ? (
+                        <div className="ve-view"><i /><span>Просмотр: <b>{stageView.stream.key} · {stageView.stream.width}×{stageView.stream.height}</b> — тот же поток, что идёт в нейронку</span></div>
+                    ) : stageView.same ? (
+                        <div className="ve-view"><i /><span>Просмотр: <b>{stageView.stream.key} · {stageView.stream.width}×{stageView.stream.height}</b> — пропорция как у нейронки ({stageCamObj.neural.width}×{stageCamObj.neural.height})</span></div>
+                    ) : (
+                        <div className="ve-view warn" data-tip={`Картинка искажена, окно стоит точно. Без искажений — добавьте камере поток просмотра ${ratio(stageCamObj.neural.width, stageCamObj.neural.height)}`}>
+                            <i /><span>Просмотр <b>{stageView.stream.width}×{stageView.stream.height} ({ratio(stageView.stream.width, stageView.stream.height)})</b> растянут под нейронку <b>{stageCamObj.neural.width}×{stageCamObj.neural.height} ({ratio(stageCamObj.neural.width, stageCamObj.neural.height)})</b>: картинка искажена, окно стоит точно. Без искажений — добавьте камере поток просмотра {ratio(stageCamObj.neural.width, stageCamObj.neural.height)}.</span>
+                        </div>
                     )}
 
                     <div className="ve-stage">
@@ -484,7 +505,8 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                             <div className="ve-nocam">Камеры {stageCam} нет в хранилище.<br />Её ячейка уходит в модель серой, остальные работают.</div>
                         ) : stageCamObj && stageView ? (
                             <VideoBox key={`${stageCam}:${stageView.stream.key}`} cameraId={stageCam} stream={stageView.stream.key}
-                                signalingUrl={signalingWsUrl(deviceId, `/client/${stageCam}`)} aspect={stageFrame.width / stageFrame.height}>
+                                signalingUrl={signalingWsUrl(deviceId, `/client/${stageCam}`)} aspect={stageFrame.width / stageFrame.height}
+                                view={view} onView={setView} wheelZoom={zonesOn}>
                                 {size => zonesOn ? (
                                     <ZoneOverlay
                                         polys={polys} catalog={catalog} frame={stageFrame} u={stageFrame.width / size.w} dim={dimOut}
@@ -522,6 +544,7 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                                     onClick={() => setDimOut(v => !v)}>
                                     <Icon name="dim" size={15} />
                                 </button>
+                                {stageLive && <ZoomCtl view={view} onView={setView} plain />}
                             </>
                         ) : selTile?.camera ? (
                             <>
@@ -532,6 +555,7 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                                     </span>
                                 </span>
                                 <span className="spacer" />
+                                {stageLive && <ZoomCtl view={view} onView={setView} plain={false} />}
                                 <button className="icon-btn" data-tip="Окно под ячейку"
                                     onClick={() => patchTile(selIdx, { crop: cropForCell(selTile.crop, tileCell(S, selTile), stageFrame.width, stageFrame.height) })}>
                                     <Icon name="gab" size={15} />
@@ -569,6 +593,14 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                                 />
                             )}
                         </VideoBox>
+                        {/* Легенда зон поверх полотна: подвал не растёт, полотно не прыгает */}
+                        {zonesOn && catalog.length > 0 && (
+                            <div className="ve-leg">
+                                {catalog.map((z, i) => (
+                                    <span key={z.id}><i className="zone-g" style={{ '--z': z.color } as React.CSSProperties} /><b>{i + 1}</b>{z.name}</span>
+                                ))}
+                            </div>
+                        )}
                         {session.phase !== 'open' && (
                             <div className="ve-session">
                                 {session.phase === 'busy' ? (
@@ -599,16 +631,6 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                             </span>
                             {config?.model && <><span>{modelQuant(config.model)}</span><span>{modelTask(config.model)}</span></>}
                         </span>
-                        {zonesOn && (
-                            <>
-                                <span className="spacer" />
-                                <span className="ve-leg">
-                                    {catalog.map((z, i) => (
-                                        <span key={z.id}><i className="zone-g" style={{ '--z': z.color } as React.CSSProperties} /><b>{i + 1}</b>{z.name}</span>
-                                    ))}
-                                </span>
-                            </>
-                        )}
                     </div>
                 </section>
             </div>
@@ -631,6 +653,18 @@ function CellCap({ s, sel, idx }: { s: VideoStream; sel: Cell; idx: number }) {
     if (!t || !t.camera) return <span className="ve-cellcap"><b>Пустая ячейка</b><span>ячейка {sel.r + 1}·{sel.c + 1}</span></span>;
     const span = (a: number, n: number) => (n > 1 ? `${a + 1}–${a + n}` : String(a + 1));
     return <span className="ve-cellcap"><b>{idx + 1}</b><span>ячейка {span(t.row, t.row_span)}·{span(t.col, t.col_span)}</span></span>;
+}
+
+// Масштаб кадра камеры: шаги, процент — вернуть кадр целиком; plain — колесо масштабирует и без Ctrl
+function ZoomCtl({ view, onView, plain }: { view: View; onView: (v: View) => void; plain: boolean }) {
+    const tip = `Кадр целиком · ${plain ? 'колесо' : 'Ctrl+колесо'} — масштаб, Shift, пробел или средняя кнопка — сдвиг`;
+    return (
+        <span className="ve-zoom">
+            <button className="icon-btn" disabled={view.k <= 1} aria-label="Уменьшить" onClick={() => onView(zoomView(view, 1 / 1.5))}>−</button>
+            <button className="ve-zoom-v" data-tip={tip} onClick={() => onView(FIT_VIEW)}>{Math.round(view.k * 100)}%</button>
+            <button className="icon-btn" disabled={view.k >= MAX_ZOOM} aria-label="Увеличить" onClick={() => onView(zoomView(view, 1.5))}>+</button>
+        </span>
+    );
 }
 
 function Picker({ cameras, deviceId, sel, onPick }: { cameras: EditorCamera[]; deviceId: string; sel: Cell; onPick: (id: string) => void }) {
