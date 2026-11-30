@@ -11,6 +11,7 @@
 #include <set>
 #include <map>
 #include <cstdlib>
+#include <utility>
 
 namespace varan {
 namespace neural {
@@ -299,25 +300,28 @@ namespace neural {
 
     bool UNeuralLoader::reload_from_state() { return load_state(); }
 
+    // Дескриптор слота в виде записи файла состояния
+    static boost::json::object desc_json(const FNeuralCoreConfig& d) {
+        boost::json::object entry;
+        entry["stream_id"] = d.stream_id;
+        entry["config_id"] = d.config_id;
+        entry["depth"] = d.depth;
+        entry["fps"] = d.fps;
+        if (d.streaming) {
+            boost::json::object st;
+            st["enabled"] = true;
+            st["name"] = d.streaming->name;
+            if (!d.streaming->id.empty()) st["id"] = d.streaming->id;
+            entry["streaming"] = std::move(st);
+        }
+        write_event_masks(entry, d);
+        return entry;
+    }
+
     bool UNeuralLoader::persist_state(const std::vector<FNeuralCoreConfig>& resolved) {
         try {
             boost::json::array arr;
-            for (const auto& d : resolved) {
-                boost::json::object entry;
-                entry["stream_id"] = d.stream_id;
-                entry["config_id"] = d.config_id;
-                entry["depth"] = d.depth;
-                entry["fps"] = d.fps;
-                if (d.streaming) {
-                    boost::json::object st;
-                    st["enabled"] = true;
-                    st["name"] = d.streaming->name;
-                    if (!d.streaming->id.empty()) st["id"] = d.streaming->id;
-                    entry["streaming"] = std::move(st);
-                }
-                write_event_masks(entry, d);
-                arr.push_back(std::move(entry));
-            }
+            for (const auto& d : resolved) arr.push_back(desc_json(d));
 
             std::filesystem::create_directories(m_state_path.parent_path());
             std::ostringstream oss;
@@ -388,48 +392,186 @@ namespace neural {
         return configurator.load_config(id);
     }
 
-    // Запуск всех ядер конфигураий сразу
-    bool UNeuralLoader::start_loader() {
-        // Прошлые слоты гасятся до захвата m_loader_mutex
-        cleanup_after_failure();
-
+    static boost::json::value read_json_file(const std::filesystem::path& path) {
         try {
-            std::unique_lock<std::mutex> lock(m_loader_mutex);
-
-            if (m_active_descs.empty()) throw std::runtime_error("no active slots");
-
-            if (!m_json_configurator.read(m_config_path))
-                throw std::runtime_error("Cannot read " + m_config_path.string());
-
-            // Слот, который не поднялся, остаётся на своём месте с причиной; остальные работают
-            m_slots.clear();
-            m_failed.clear();
-            m_slots.resize(m_active_descs.size());
-            int started = 0;
-
-            for (size_t i = 0; i < m_active_descs.size(); ++i) {
-                // Проверяем флаг остановки, чтобы не создавать лишние слоты при shutdown
-                if (!m_supervisor_running.load()) {
-                    throw std::runtime_error("shutdown requested during start");
-                }
-                try {
-                    m_slots[i] = make_slot(m_active_descs[i]);
-                    if (m_slots[i]->start()) ++started;
-                    if (const auto* info = m_slots[i]->model_info()) sync_model(m_slots[i]->config_id(), *info);
-                }
-                catch (const FNeuralError& e) {
-                    m_logger.error("slot " + m_active_descs[i].config_id + ": [" + std::to_string(e.code) + "] " + e.what());
-                    m_failed[i] = { e.code, e.what() };
-                }
-            }
-
-            m_logger.info("start_loader(): " + std::to_string(started) + " of " +
-                std::to_string(m_active_descs.size()) + " slot(s) started");
-            return true;
+            std::ifstream f(path);
+            if (!f) return nullptr;
+            std::stringstream ss; ss << f.rdbuf();
+            return boost::json::parse(ss.str());
         }
-        catch (const std::exception& e) {
-            m_logger.error("start_loader(): " + std::string(e.what()));
-            return false;
+        catch (...) {
+            return nullptr;
+        }
+    }
+
+    static std::string pretty(const boost::json::value& value) {
+        std::ostringstream oss;
+        pretty_print(oss, value);
+        return oss.str();
+    }
+
+    // На чём стоит слот: дескриптор, конфигурация и видеопоток. Описание модели не входит —
+    // его дописывает в конфигурацию сам слот после загрузки
+    static std::string slot_basis(const FNeuralCoreConfig& d, const boost::json::object& configs,
+        const std::map<std::string, FVideoStream>& streams) {
+        boost::json::object basis;
+        basis["slot"] = desc_json(d);
+        if (const auto* c = configs.if_contains(d.config_id); c && c->is_object()) {
+            auto config = c->as_object();
+            config.erase("model");
+            basis["config"] = std::move(config);
+        }
+        if (const auto it = streams.find(d.stream_id); it != streams.end())
+            basis["stream"] = serialize_stream(it->second);
+        return boost::json::serialize(basis);
+    }
+
+    void UNeuralLoader::reconcile() {
+        const auto configs_v = [this] {
+            std::lock_guard<std::mutex> lk(m_configs_mutex);
+            if (!m_json_configurator.read(m_config_path))
+                m_logger.warn("reconcile(): cannot read " + m_config_path.string());
+            return read_json_file(m_config_path);
+        }();
+        const boost::json::object configs = configs_v.is_object() ? configs_v.as_object() : boost::json::object{};
+        const auto streams = [this] {
+            std::lock_guard<std::mutex> lk(m_streams_mutex);
+            return read_streams();
+        }();
+
+        std::vector<FSlotEntry> gone;
+        {
+            std::lock_guard<std::mutex> lk(m_loader_mutex);
+            const bool rebuild = m_rebuild.exchange(false);
+            const auto replaced = std::exchange(m_replaced_configs, {});
+            std::map<std::string, int> pairs;
+            std::vector<FSlotEntry> next;
+            size_t kept = 0;
+            for (const auto& d : m_active_descs) {
+                FSlotEntry entry;
+                const std::string pair = d.stream_id + "|" + d.config_id;
+                const int n = ++pairs[pair];
+                entry.key = n == 1 ? pair : pair + "#" + std::to_string(n);
+                entry.desc = d;
+                entry.basis = slot_basis(d, configs, streams);
+                const auto old = std::find_if(m_entries.begin(), m_entries.end(),
+                    [&](const FSlotEntry& e) { return e.key == entry.key; });
+                if (old != m_entries.end() && old->basis == entry.basis && !rebuild && !replaced.count(d.config_id)) {
+                    next.push_back(std::move(*old));
+                    m_entries.erase(old);
+                    ++kept;
+                }
+                else next.push_back(std::move(entry));
+            }
+            // От прежних остались лишние и изменённые слоты
+            for (auto& e : m_entries) {
+                m_stopping.push_back(e.desc);
+                gone.push_back(std::move(e));
+            }
+            m_entries = std::move(next);
+            m_logger.info("reconcile(): " + std::to_string(kept) + " kept, " + std::to_string(gone.size()) + " to stop, "
+                + std::to_string(m_entries.size() - kept) + " to start");
+        }
+        // Прежний слот гасится до нового: у них общий вывод и ядра NPU
+        stop_entries(std::move(gone));
+
+        // Пришло новое состояние — недоподнятые слоты доберёт следующий проход
+        for (size_t i = 0; m_supervisor_running.load() && !m_reload.load(); ++i) {
+            {
+                std::lock_guard<std::mutex> lk(m_loader_mutex);
+                if (i >= m_entries.size()) break;
+                if (m_entries[i].slot || m_entries[i].code != 0) continue;
+            }
+            start_entry(i);
+        }
+    }
+
+    void UNeuralLoader::start_entry(size_t index) {
+        std::unique_ptr<USlot> slot;
+        std::string key;
+        {
+            std::lock_guard<std::mutex> lk(m_loader_mutex);
+            auto& e = m_entries[index];
+            key = e.key;
+            try {
+                slot = make_slot(e.desc);
+            }
+            catch (const FNeuralError& err) {
+                m_logger.error("slot " + key + ": [" + std::to_string(err.code) + "] " + err.what());
+                e.code = err.code;
+                e.error = err.what();
+                return;
+            }
+            catch (const std::exception& err) {
+                m_logger.error("slot " + key + ": " + err.what());
+                e.code = signaling::CODE_NEURAL_INIT;
+                e.error = err.what();
+                return;
+            }
+        }
+        // Модель грузится в NPU секунды: статус тем временем отвечает «starting»
+        try {
+            slot->start();
+            if (const auto* info = slot->model_info()) sync_model(slot->config_id(), *info);
+        }
+        catch (const std::exception& err) {
+            m_logger.error("slot " + key + ": start: " + err.what());
+            slot.reset();
+            std::lock_guard<std::mutex> lk(m_loader_mutex);
+            m_entries[index].code = signaling::CODE_NEURAL_INIT;
+            m_entries[index].error = err.what();
+            return;
+        }
+        std::lock_guard<std::mutex> lk(m_loader_mutex);
+        m_entries[index].slot = std::move(slot);
+    }
+
+    void UNeuralLoader::stop_entries(std::vector<FSlotEntry> entries) {
+        if (entries.empty()) return;
+        for (auto& e : entries) {
+            if (!e.slot) continue;
+            m_logger.info("slot " + e.key + ": stopping");
+            e.slot->stop();
+        }
+        entries.clear();
+        std::lock_guard<std::mutex> lk(m_loader_mutex);
+        m_stopping.clear();
+    }
+
+    void UNeuralLoader::stop_all() {
+        std::vector<FSlotEntry> entries;
+        {
+            std::lock_guard<std::mutex> lk(m_loader_mutex);
+            entries.swap(m_entries);
+            for (const auto& e : entries) m_stopping.push_back(e.desc);
+        }
+        stop_entries(std::move(entries));
+    }
+
+    void UNeuralLoader::watch(int tick) {
+        // Слот с ошибкой старта поднимать бессмысленно, его правит оператор. Исключение — камера (6006):
+        // она появляется в хранилище позже слота или после своего перезапуска
+        std::vector<size_t> died;
+        {
+            std::lock_guard<std::mutex> lk(m_loader_mutex);
+            for (size_t i = 0; i < m_entries.size(); ++i) {
+                const auto& slot = m_entries[i].slot;
+                if (!slot || slot->is_running()) continue;
+                if (slot->error_code() == 0) died.push_back(i);
+                else if (slot->error_code() == signaling::CODE_NEURAL_CAMERA && tick % 5 == 0) slot->start();
+            }
+        }
+        for (const size_t i : died) {
+            if (!m_supervisor_running.load() || m_reload.load()) return;
+            std::unique_ptr<USlot> slot;
+            {
+                std::lock_guard<std::mutex> lk(m_loader_mutex);
+                m_logger.warn("slot " + m_entries[i].key + " died, restarting");
+                slot = std::move(m_entries[i].slot);
+            }
+            slot->stop();
+            slot.reset();
+            start_entry(i);
         }
     }
 
@@ -477,36 +619,12 @@ namespace neural {
         );
     }
 
-    void UNeuralLoader::restart_slot(size_t index) {
-        m_logger.warn("slot " + m_active_descs[index].config_id + " died, restarting");
-        if (m_slots[index]) m_slots[index]->stop();
-        m_slots[index].reset();
-        try {
-            m_slots[index] = make_slot(m_active_descs[index]);
-            m_slots[index]->start();
-            if (const auto* info = m_slots[index]->model_info()) sync_model(m_slots[index]->config_id(), *info);
-        }
-        catch (const FNeuralError& e) {
-            m_logger.error("slot " + m_active_descs[index].config_id + ": [" + std::to_string(e.code) + "] " + e.what());
-            m_failed[index] = { e.code, e.what() };
-        }
-    }
-
-    void UNeuralLoader::cleanup_after_failure() {
-        // Слоты гасятся и разрушаются без m_loader_mutex
-        std::vector<std::unique_ptr<USlot>> slots;
-        {
-            std::lock_guard<std::mutex> lk(m_loader_mutex);
-            slots.swap(m_slots);
-        }
-        for (auto& s : slots) if (s) s->stop();
-        slots.clear();
-    }
-
     // Фкнкции управления
     bool UNeuralLoader::async_run() {
         if (!m_start_allowed) return false;
         if (m_supervisor_running.exchange(true)) return false;
+        // Первый проход супервизора поднимает слоты по состоянию
+        m_reload.store(true);
         // Клиент шлюза общий на процесс — его жизненным циклом владеет main
         m_supervisor = std::thread(&UNeuralLoader::supervisor_loop, this);
         return true;
@@ -516,7 +634,7 @@ namespace neural {
         if (!m_supervisor_running.exchange(false)) return;
         m_supervisor_cv.notify_all();
         if (m_supervisor.joinable()) m_supervisor.join();
-        cleanup_after_failure();
+        stop_all();
     }
 
     bool UNeuralLoader::is_running() const { return m_supervisor_running.load(); }
@@ -526,12 +644,17 @@ namespace neural {
         m_sender_provider = std::move(provider);
     }
 
-    bool UNeuralLoader::restart() {
-        if (!m_supervisor_running.load()) return async_run();
+    bool UNeuralLoader::reapply() {
         reload_from_state();
+        if (!m_supervisor_running.load()) return async_run();
         m_reload.store(true);
         m_supervisor_cv.notify_all();
         return true;
+    }
+
+    bool UNeuralLoader::restart() {
+        m_rebuild.store(true);
+        return reapply();
     }
 
     std::optional<std::string> UNeuralLoader::find_camera_config(const std::string& camera_id) const {
@@ -556,24 +679,34 @@ namespace neural {
 
     std::vector<UNeuralLoader::FSlotStatus> UNeuralLoader::get_slots() const {
         std::lock_guard<std::mutex> lk(m_loader_mutex);
-        std::vector<FSlotStatus> result;
-        for (size_t i = 0; i < m_slots.size(); ++i) {
-            const auto& s = m_slots[i];
+        // Строка из дескриптора: слот ещё не поднят, не создался или гасится
+        const auto from_desc = [](const FNeuralCoreConfig& d, const char* state) {
             FSlotStatus status;
+            status.stream_id = d.stream_id;
+            status.config_id = d.config_id;
+            status.depth = d.depth;
+            status.fps_limit = d.fps;
+            status.state = state;
+            return status;
+        };
+        std::vector<FSlotStatus> result;
+        // Гасимые — первыми: при повторе пары читатель без state берёт последнюю строку, живую
+        for (const auto& d : m_stopping) result.push_back(from_desc(d, "stopping"));
+        // Супервизор не работает: слоты в состоянии есть, но не поднимаются
+        if (!m_supervisor_running.load() && m_entries.empty() && m_stopping.empty()) {
+            for (const auto& d : m_active_descs) result.push_back(from_desc(d, "stopped"));
+            return result;
+        }
+        for (const auto& e : m_entries) {
+            const auto& s = e.slot;
             if (!s) {
-                // Слот не создан: строка из дескриптора и причина из m_failed
-                const auto& d = m_active_descs[i];
-                status.stream_id = d.stream_id;
-                status.config_id = d.config_id;
-                status.depth = d.depth;
-                status.fps_limit = d.fps;
-                if (auto it = m_failed.find(i); it != m_failed.end()) {
-                    status.code = it->second.first;
-                    status.error = it->second.second;
-                }
+                auto status = from_desc(e.desc, e.code != 0 ? "error" : "starting");
+                status.code = e.code;
+                status.error = e.error;
                 result.push_back(std::move(status));
                 continue;
             }
+            FSlotStatus status;
             status.stream_id = s->video_id();
             status.config_id = s->config_id();
             status.video = s->video();
@@ -599,80 +732,37 @@ namespace neural {
             status.detections = s->detections();
             status.tracks = s->tracks();
             status.dropped = s->dropped();
+            // Не работает без ошибки — умер на ходу, супервизор поднимет его заново
+            status.state = status.running ? "running" : status.code != 0 ? "error" : "starting";
             result.push_back(std::move(status));
         }
         return result;
     }
 
-    // Работчник, который постоянно запускает потоки конфигураций
+    // Супервизор: сверяет слоты с состоянием по его изменению, в остальное время следит за работающими.
+    // Без слотов просто ждёт нового состояния
     void UNeuralLoader::supervisor_loop() {
         using namespace std::chrono;
-        int backoff_ms = 1000;
-        while (m_supervisor_running) {
-            m_logger.info("supervisor: starting...");
-            bool started = false;
-            try { started = start_loader(); }
-            catch (const std::exception& e) { m_logger.error("supervisor: " + std::string(e.what())); }
-
-            if (!started) {
-                cleanup_after_failure();
-                std::unique_lock<std::mutex> lk(m_supervisor_cv_mutex);
-                m_supervisor_cv.wait_for(lk, milliseconds(backoff_ms),
-                    [this] { return !m_supervisor_running.load(); });
-                if (!m_supervisor_running) break;
-                backoff_ms = std::min(backoff_ms * 2, 30000);
-                continue;
-            }
-
-            backoff_ms = 1000;
-            m_reload.store(false);
-            int tick = 0;
-            while (m_supervisor_running && !m_reload.load()) {
+        m_logger.info("supervisor: started");
+        int tick = 0;
+        while (m_supervisor_running.load()) {
+            try {
+                if (m_reload.exchange(false)) {
+                    reconcile();
+                    continue;
+                }
                 {
                     std::unique_lock<std::mutex> lk(m_supervisor_cv_mutex);
                     m_supervisor_cv.wait_for(lk, seconds(1),
                         [this] { return !m_supervisor_running.load() || m_reload.load(); });
                 }
-                if (!m_supervisor_running || m_reload.load()) break;
-                ++tick;
-
-                // Перезапускаем только слоты, которые работали и умерли на ходу;
-                // слот с ошибкой старта поднимать бессмысленно, его правит оператор.
-                // Исключение — камера (6006): она появляется в хранилище позже
-                // слота или после своего перезапуска, пробуем раз в 5 секунд
-                std::lock_guard<std::mutex> sl(m_loader_mutex);
-                for (size_t i = 0; i < m_slots.size(); ++i) {
-                    if (!m_slots[i] || m_slots[i]->is_running()) continue;
-                    if (m_slots[i]->error_code() == 0)
-                        restart_slot(i);
-                    else if (m_slots[i]->error_code() == signaling::CODE_NEURAL_CAMERA && tick % 5 == 0)
-                        m_slots[i]->start();
-                }
+                if (m_supervisor_running.load() && !m_reload.load()) watch(++tick);
             }
-
-            if (!m_supervisor_running) break;
-            m_logger.info("supervisor: state changed, rebuilding slots");
-            cleanup_after_failure();
+            catch (const std::exception& e) {
+                m_logger.error("supervisor: " + std::string(e.what()));
+            }
         }
         m_logger.info("supervisor: exiting");
-    }
-
-    static boost::json::value read_json_file(const std::filesystem::path& path) {
-        try {
-            std::ifstream f(path);
-            if (!f) return nullptr;
-            std::stringstream ss; ss << f.rdbuf();
-            return boost::json::parse(ss.str());
-        }
-        catch (...) {
-            return nullptr;
-        }
-    }
-
-    static std::string pretty(const boost::json::value& value) {
-        std::ostringstream oss;
-        pretty_print(oss, value);
-        return oss.str();
     }
 
     std::string UNeuralLoader::apply_config(const boost::json::value& part) {
@@ -687,6 +777,8 @@ namespace neural {
         const auto current_v = read_json_file(m_config_path);
         const boost::json::object current = current_v.is_object() ? current_v.as_object() : boost::json::object{};
         boost::json::object configs;
+        // Файл модели заменён при том же имени: слоты конфигурации перезапускаются
+        std::set<std::string> replaced_configs;
         for (const auto& [key, v] : configs_v->as_object()) {
             const std::string id(key);
             if (!v.is_object()) return "configuration <" + id + "> must be an object";
@@ -703,6 +795,7 @@ namespace neural {
 
             bool replaced = false;
             if (auto error = place_asset(paths().neural.models / name, sha, replaced); !error.empty()) return error;
+            if (replaced) replaced_configs.insert(id);
             entry.erase("model_file");
             entry.erase("_assets");
             const auto model_path = (paths().neural.models / name).string();
@@ -753,24 +846,13 @@ namespace neural {
         m_logger.info("apply_config(): configurations " + std::string(configs_changed ? "changed" : "unchanged")
             + ", streams " + (streams_changed ? "changed" : "unchanged")
             + ", slots " + (slots_changed ? "changed" : "unchanged"));
-        // Слоты пересобираются, только если изменилось то, на чём они стоят
-        std::set<std::string> used_streams, used_configs;
-        for (const auto& s : slots_v->as_array()) {
-            if (!s.is_object()) continue;
-            if (const auto* v = s.as_object().if_contains("stream_id"); v && v->is_string()) used_streams.insert(v->as_string().c_str());
-            if (const auto* v = s.as_object().if_contains("config_id"); v && v->is_string()) used_configs.insert(v->as_string().c_str());
+        if (!configs_changed && !streams_changed && !slots_changed && replaced_configs.empty()) return {};
+        {
+            std::lock_guard<std::mutex> lk(m_loader_mutex);
+            m_replaced_configs.insert(replaced_configs.begin(), replaced_configs.end());
         }
-        const auto touched = [](const boost::json::object& a, const boost::json::object& b, const std::set<std::string>& used) {
-            for (const auto& id : used) {
-                const auto* x = a.if_contains(id);
-                const auto* y = b.if_contains(id);
-                if ((x == nullptr) != (y == nullptr) || (x && *x != *y)) return true;
-            }
-            return false;
-        };
-        if (!slots_changed && !touched(configs, current, used_configs) && !touched(streams_new, streams_now, used_streams)) return {};
-        if (m_start_allowed && (slots_changed || m_supervisor_running.load())) restart();
-        else reload_from_state();
+        // Супервизор сверит слоты с новым состоянием и тронет только изменённые
+        reapply();
         return {};
     }
 

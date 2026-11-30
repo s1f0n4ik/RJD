@@ -188,6 +188,7 @@ UNeuralController::get_status(const http::request<http::string_body>& req) {
             item["stream_id"] = s.stream_id;
             item["config_id"] = s.config_id;
             item["running"] = s.running;
+            item["state"] = s.state;
             boost::json::object canvas;
             canvas["width"] = s.canvas_width;
             canvas["height"] = s.canvas_height;
@@ -272,6 +273,8 @@ UNeuralController::get_summary(const http::request<http::string_body>& req) {
     try {
         int64_t slots = 0, running = 0, failed = 0;
         for (const auto& s : m_loader->get_slots()) {
+            // Гасимый слот уже убран из состояния
+            if (s.state == "stopping") continue;
             ++slots;
             if (s.running) ++running;
             if (s.code != 0) ++failed;
