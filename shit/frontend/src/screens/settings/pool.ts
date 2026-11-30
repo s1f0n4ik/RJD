@@ -28,13 +28,22 @@ export interface PoolVolume {
     last_ms: number | null;
 }
 
+export interface UnsuitableDisk {
+    path: string;
+    fstype: string;
+    reason: 'fs' | 'marker';
+    total_bytes?: number | null;
+    used_bytes?: number | null;
+}
+
 // ok — пишем; ring — весь набор у порогов, удаляются старые; stuck — писать некуда
 export type PoolState = 'ok' | 'ring' | 'stuck';
 
 export interface Pool {
     device_id: string | null;
     volumes: PoolVolume[];
-    unsuitable: Array<{ path: string; fstype: string; reason: 'fs' | 'marker' }>;
+    // Подключённые диски, на которые писать нельзя: не та ФС или метка не записалась
+    unsuitable: UnsuitableDisk[];
     summary: {
         state: PoolState;
         total_bytes: number;
@@ -56,6 +65,8 @@ export const STOP_PERCENT = 99;
 export const MIN_HIGH = 50;
 export const MAX_HIGH = 98;
 export const MIN_GAP = 5;
+// Служба принимает нижний порог больше нуля; метка не опускается ниже 1 %
+export const MIN_LOW = 1;
 
 // 1 диск · 3 диска · 5 дисков; внешних нет — «без дисков»
 export function disksLabel(n: number): string {

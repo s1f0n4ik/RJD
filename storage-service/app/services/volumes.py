@@ -434,11 +434,17 @@ class VolumePool:
                     "last_ms": stat.get("last_ms"),
                 })
 
+            # Неподходящий диск всё равно подключён: его объём показывается в списке дисков
+            unsuitable = []
+            for u in self._unsuitable:
+                usage = _usage(u["path"])
+                unsuitable.append({**u, "total_bytes": usage.total if usage else None, "used_bytes": usage.used if usage else None})
+
             return {
                 "device_id": self._data.get("device_id"),
                 "target": self._target,
                 "volumes": volumes,
-                "unsuitable": list(self._unsuitable),
+                "unsuitable": unsuitable,
                 "summary": self._summary(volumes, internal_measured),
             }
 
