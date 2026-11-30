@@ -37,6 +37,10 @@ LINGER_MAX = 16 << 20
 EARLY_GRACE_S = 2
 # Запросы к API портала — короткий JSON, принимается целиком до передачи порталу
 PORTAL_BODY_MAX = 64 * 1024
+# Кроме загрузки файлов релиза и профиля (B6): тело идёт порталу потоком, только с действующей сессией. Портал
+# проверяет файл после конца тела (sha256 частей пакета до 8 ГиБ): ответ ждётся дольше обычного
+UPLOAD_PATHS = (PORTAL_PREFIX + "/api/releases", PORTAL_PREFIX + "/api/profiles")
+UPLOAD_RESPONSE_S = 1800
 # Как часто открытый WebSocket сверяет сессию администратора; проверка в срок пропуска SSH — на столько позже его конца
 SESSION_CHECK_S = 30
 EXPIRY_SLACK_S = 0.05
@@ -320,7 +324,7 @@ class Front:
         if domain:
             if hostname == domain:
                 if portal_path:
-                    return Route("portal")
+                    return self.portal_route(request, path)
                 return Route("redirect", location=PORTAL_PREFIX + "/")
             if not hostname.endswith("." + domain):
                 # Портал только на домене: на IP браузер не примет cookie домена
@@ -332,7 +336,7 @@ class Front:
                 # Страница машины и портал — разные сайты: портал на поддомене машины не отдаётся
                 return Route("redirect", location=self.portal_url(port, target))
         elif portal_path:
-            return Route("portal")
+            return self.portal_route(request, path)
         # Запись и WebSocket к машине — только со страниц этой же машины (соседний поддомен — тот же сайт для cookie)
         origin = header(request.headers, b"origin")
         upgrade = bool(header(request.headers, b"upgrade"))
@@ -368,6 +372,17 @@ class Front:
             return Route("reply", status=200, text=json.dumps(answer), content_type=b"application/json", selected=machine["id"])
         return Route("machine", machine={**machine, "admin": admin}, token=token,
                      card=self.portal_url(port, f"{PORTAL_PREFIX}/machines/{machine['id']}?open=failed"))
+
+    def portal_route(self, request: h11.Request, path: str) -> Route:
+        # Загрузка файла — потоком и только с действующей сессией: без входа тело не читается и до портала не доходит
+        if request.method != b"POST" or canonical_path(path) not in UPLOAD_PATHS:
+            return Route("portal")
+        token = dict(reversed(cookie_pairs(request.headers))).get(SESSION_COOKIE, "")
+        if not auth.session_admin(self.db, token):
+            return Route("reply", status=401, text="Login required", stream="upload")
+        if not header(request.headers, b"content-length").isdigit():
+            return Route("reply", status=411, text="Content-Length is required", stream="upload")
+        return Route("portal", stream="upload")
 
     def ssh_route(self, request: h11.Request, target: str) -> Route:
         # Только WebSocket wstunnel с действующим пропуском этой машины; путь к машине — без префикса сервера
@@ -405,8 +420,9 @@ class Front:
                 route = self.route(event)
                 used = False
                 if route.kind in ("reply", "redirect"):
-                    if route.status == 400:
-                        await self.reply(client, 400, route.text, close=True, head=head)
+                    if route.status == 400 or route.stream == "upload":
+                        # Отказ загрузке файла — до чтения тела, с закрытием: тело не принимается вовсе
+                        await self.reply(client, route.status, route.text, close=True, head=head)
                         break
                     if not await self.reject(client, route, head):
                         break
@@ -415,7 +431,7 @@ class Front:
                     if upstream and (upstream_key != key or upstream.conn.our_state is not h11.IDLE or not upstream.alive()):
                         upstream.close()
                         upstream = None
-                    if route.kind == "portal":
+                    if route.kind == "portal" and route.stream != "upload":
                         body = await self.read_body(client, event, head)
                         if body is None:
                             break
@@ -436,7 +452,9 @@ class Front:
                             continue
                         upstream_key = key
                     used = True
-                    if route.kind == "portal":
+                    if route.kind == "portal" and route.stream == "upload":
+                        outcome = await self.exchange_upload(client, upstream, event, ip)
+                    elif route.kind == "portal":
                         outcome = await self.exchange_portal(client, upstream, event, body, ip)
                     else:
                         outcome = await self.exchange_machine(client, upstream, event, route)
@@ -595,6 +613,48 @@ class Front:
             raise ConnectionError("portal closed before response")
         await client.send(h11.Response(status_code=event.status_code, reason=event.reason, headers=list(event.headers)))
         return await self.forward_body(client, upstream, False)
+
+    async def exchange_upload(self, client: Peer, upstream: Peer, request: h11.Request, ip: str) -> str:
+        # Файл релиза или профиля: тело порталу потоком с Content-Length клиента. Портал проверяет файл после конца тела —
+        # ответ ждётся до RESPONSE_IDLE_S; ответ раньше конца тела (отказ) уходит клиенту, соединение закрывается
+        headers = [(k, v) for k, v in request.headers if k not in DROP_TO_PORTAL and k not in (b"transfer-encoding", b"expect")]
+        headers.append((CLIENT_IP_HEADER, ip.encode("latin-1")))
+        if client.conn.they_are_waiting_for_100_continue:
+            await client.send(h11.InformationalResponse(status_code=100, headers=[]))
+        try:
+            await upstream.send(h11.Request(method=request.method, target=request.target, headers=headers))
+        except (ConnectionError, OSError, asyncio.TimeoutError, h11.LocalProtocolError) as error:
+            logger.warning("Portal did not take the upload: %s", error)
+            return await self.fail(client, 502, "Portal did not answer", False)
+        pump = asyncio.create_task(self.pump(client, upstream))
+        answer = asyncio.create_task(upstream.event())
+        try:
+            await asyncio.wait({pump, answer}, return_when=asyncio.FIRST_COMPLETED)
+            if not answer.done():
+                await asyncio.wait({answer}, timeout=EARLY_GRACE_S if pump.exception() is not None else UPLOAD_RESPONSE_S)
+                if not answer.done():
+                    return await self.fail(client, 502 if pump.exception() is not None else 504, "Portal did not answer", False)
+            try:
+                event = answer.result()
+                while isinstance(event, h11.InformationalResponse):
+                    event = await upstream.event(idle=RESPONSE_IDLE_S)
+            except (ConnectionError, OSError, asyncio.TimeoutError, h11.RemoteProtocolError) as error:
+                logger.warning("Portal failed during the upload: %s", error)
+                return await self.fail(client, 502, "Portal closed the connection", False)
+            if not isinstance(event, h11.Response):
+                return await self.fail(client, 502, "Portal closed the connection", False)
+            if not pump.done():
+                await asyncio.wait({pump}, timeout=EARLY_GRACE_S)
+            early = not pump.done() or pump.exception() is not None
+            await cancel(pump)
+            headers = list(event.headers)
+            if early:
+                headers = [(k, v) for k, v in headers if k != b"connection"] + [(b"connection", b"close")]
+            await client.send(h11.Response(status_code=event.status_code, reason=event.reason, headers=headers))
+            return await self.forward_body(client, upstream, early)
+        finally:
+            await cancel(pump)
+            await cancel(answer)
 
     async def forward_body(self, client: Peer, upstream: Peer, early: bool) -> str:
         while True:

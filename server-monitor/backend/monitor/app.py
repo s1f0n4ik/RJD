@@ -4,7 +4,8 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import AsyncIterator, Awaitable, Callable, Optional
+from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -14,12 +15,16 @@ from monitor import audit, auth, ca, maps, ssh
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
+from monitor.releases import Catalog, CatalogError
 
 logger = logging.getLogger(__name__)
 API = PORTAL_PREFIX + "/api"
 HEALTH_PATH = "/internal/health"
 EVENTS_PING_S = 15
 UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
+# Загрузка файла релиза или профиля: тело идёт потоком через входной прокси (front.UPLOAD_PATHS)
+UPLOADS = {API + "/releases": "release", API + "/profiles": "profile"}
+NAME_HEADER_MAX = 200
 
 # Портал не встраивается в чужие страницы и не ходит за ресурсами на другие адреса
 SECURITY_HEADERS = {
@@ -80,6 +85,19 @@ class SshPassBody(BaseModel):
     password: str = Field(max_length=auth.PASSWORD_MAX)
 
 
+class InstallBody(BaseModel):
+    # Установить текущий релиз или применить доставленный профиль — тот, что видел администратор в подтверждении
+    what: Literal["release", "profile"]
+    sha256: str = Field(max_length=64)
+    key: Optional[str] = Field(default=None, max_length=64)
+    revision: Optional[int] = None
+
+
+class ProfileBody(BaseModel):
+    # Профиль сервера для карточки; null — действующий на машине
+    key: Optional[str] = Field(max_length=64)
+
+
 class BindBody(BaseModel):
     key_fp: str = Field(max_length=80)
     machine_id: int
@@ -102,7 +120,10 @@ def foreign_write(request: Request) -> Optional[str]:
     if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
         return "Request from another site"
     has_body = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
-    if has_body and not request.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json":
+    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    # Файл релиза или профиля — двоичным телом, только на своих маршрутах загрузки
+    upload = request.method == "POST" and request.url.path in UPLOADS and kind == "application/octet-stream"
+    if has_body and kind != "application/json" and not upload:
         return "JSON body required"
     return None
 
@@ -135,7 +156,8 @@ async def event_stream(listener, disconnected: Callable[[], Awaitable[bool]], se
             yield f"event: changed\ndata: {json.dumps({'kind': item})}\n\n"
 
 
-def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, own_ca: Optional[Callable[[], bool]] = None) -> FastAPI:
+def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, own_ca: Optional[Callable[[], bool]] = None,
+               catalog: Optional[Catalog] = None) -> FastAPI:
     # own_ca — слушатель портала сейчас отдаёт сертификат собственного УЦ (без него — по выбранному на диске файлу)
     # Без входа сервер не отдаёт ничего, кроме формы входа: /docs и схема API выключены
     app = FastAPI(title="RJD fleet server", docs_url=None, openapi_url=None, redoc_url=None)
@@ -341,6 +363,56 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
             raise HTTPException(400, "Unknown request state")
         fleet_call(fleet.delete_request, request_id, admin, key_fp, state)
         return {"ok": True}
+
+    # ── Обновления и профили (B6) ──
+
+    def catalog_call(fn, *args):
+        try:
+            return fn(*args)
+        except CatalogError as error:
+            raise HTTPException(error.status, str(error))
+
+    @router.get("/releases")
+    async def releases_list(admin: dict = Depends(current_admin)) -> dict:
+        return catalog.listing()
+
+    async def upload(what: str, request: Request, admin: dict) -> dict:
+        # Тело — сам файл, потоком; имя файла — в X-File-Name (в кодировке адреса)
+        length = request.headers.get("content-length", "")
+        size = int(length) if length.isascii() and length.isdigit() else None
+        name = unquote(request.headers.get("x-file-name", ""))[:NAME_HEADER_MAX]
+        try:
+            return {"item": await catalog.upload(what, request.stream(), size, name, admin)}
+        except CatalogError as error:
+            raise HTTPException(error.status, str(error))
+
+    @router.post("/releases")
+    async def upload_release(request: Request, admin: dict = Depends(current_admin)) -> dict:
+        return await upload("release", request, admin)
+
+    @router.post("/profiles")
+    async def upload_profile(request: Request, admin: dict = Depends(current_admin)) -> dict:
+        return await upload("profile", request, admin)
+
+    @router.delete("/releases/{item_id}")
+    async def delete_release(item_id: int, admin: dict = Depends(current_admin)) -> dict:
+        catalog_call(catalog.delete, "release", item_id, admin)
+        return {"ok": True}
+
+    @router.delete("/profiles/{item_id}")
+    async def delete_profile(item_id: int, admin: dict = Depends(current_admin)) -> dict:
+        catalog_call(catalog.delete, "profile", item_id, admin)
+        return {"ok": True}
+
+    @router.post("/machines/{machine_id}/install")
+    async def install(machine_id: int, body: InstallBody, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(catalog.install, machine_id, admin, body.what, {"sha256": body.sha256, "key": body.key, "revision": body.revision})
+        return {"ok": True}
+
+    @router.put("/machines/{machine_id}/profile")
+    async def assign_profile(machine_id: int, body: ProfileBody, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(catalog.assign, machine_id, admin, body.key or None)
+        return {"machine": fleet_call(fleet.machine, machine_id)}
 
     @router.get("/events")
     async def events(request: Request, admin: dict = Depends(current_admin)):

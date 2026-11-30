@@ -183,6 +183,45 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (session_id, machine_id)
     );
     """,
+    # B6: релизы и профили (файлы — releases/<sha256>.tar, profiles/<sha256>.varan; текущий релиз — последний загруженный),
+    # ход доставки с машины, профиль, назначенный на карточке (NULL — действующий на машине)
+    """
+    CREATE TABLE releases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tag TEXT NOT NULL UNIQUE,
+        base TEXT NOT NULL DEFAULT '',
+        sha256 TEXT NOT NULL UNIQUE,
+        size INTEGER NOT NULL,
+        uploaded_at INTEGER NOT NULL,
+        uploaded_by TEXT NOT NULL
+    );
+    CREATE TABLE profiles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        series TEXT NOT NULL DEFAULT '',
+        revision INTEGER NOT NULL,
+        file_version INTEGER,
+        sha256 TEXT NOT NULL UNIQUE,
+        size INTEGER NOT NULL,
+        uploaded_at INTEGER NOT NULL,
+        uploaded_by TEXT NOT NULL,
+        UNIQUE (profile_key, revision)
+    );
+    CREATE TABLE deliveries (
+        machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+        what TEXT NOT NULL,
+        ref TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        bytes INTEGER,
+        size INTEGER,
+        error TEXT NOT NULL DEFAULT '',
+        body_json TEXT NOT NULL DEFAULT '{}',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (machine_id, what)
+    );
+    ALTER TABLE machines ADD COLUMN profile_key TEXT;
+    """,
 ]
 
 

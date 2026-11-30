@@ -2,8 +2,10 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Icon } from '@rjd/app/Icons';
 import { Modal } from '@rjd/app/Modal';
+import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
 import { API, api, ApiError } from '../api';
+import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
@@ -227,6 +229,79 @@ function SshModal({ m, onClose }: { m: Machine; onClose: () => void }) {
     );
 }
 
+// Обновления (B6): версия, доставка текущего релиза, установка с сервера, ход и последняя ошибка службы обновлений
+function UpdatesPanel({ m }: { m: Machine }) {
+    // Предмет подтверждения — на момент нажатия: сменившийся тем временем релиз не подменяет подтверждённый
+    const [asking, setAsking] = useState<{ sha256: string; tag: string } | null>(null);
+    const s = m.api.snapshot;
+    const d = m.api.delivery?.release;
+    const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
+    return (
+        <Panel title="Обновления">
+            <Kv k="Версия" v={m.ver || '—'} />
+            <Kv k="Доставка" v={d ? <><DeliveryCell what="release" d={d} /> <span className="muted">{d.tag}</span></> : <span className="muted">нет новых</span>} />
+            {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Kv k="Установка" cls="sm-warn" v={d.error} /> : null}
+            <Kv k="Установка с сервера" cls={m.install ? '' : 'muted'} v={m.install == null ? 'нет данных' : m.install ? 'разрешена на машине' : 'запрещена на машине'} />
+            {s?.update.phase ? <Kv k="Обновление" v={`${phaseText(s.update.phase)}${s.update.target ? `, ${s.update.target}` : ''}`} /> : null}
+            {s?.update.last_error ? <Kv k="Последняя ошибка" cls="sm-warn" v={s.update.last_error.text || phaseText(s.update.last_error.phase)} /> : null}
+            {ready ? <div style={{ paddingTop: 10 }}><button className="btn btn--sm btn--acc" onClick={() => setAsking({ sha256: d.sha256, tag: d.tag })}>Установить {d.tag}</button></div> : null}
+            {asking ? <InstallModal machines={[m]} what="release" expected={{ sha256: asking.sha256 }} title={`Установить ${asking.tag} на «${m.name}»?`}
+                onClose={() => setAsking(null)} /> : null}
+        </Panel>
+    );
+}
+
+// Профиль: действующий на машине, назначение на карточке (профиль сервера или действующий), доставка и применение
+function ProfilePanel({ m }: { m: Machine }) {
+    const { updatedAt, reload } = useFleet();
+    const toast = useToast();
+    const catalog = useCatalog(updatedAt);
+    // Предмет подтверждения — на момент нажатия
+    const [asking, setAsking] = useState<{ sha256: string; key: string; revision: number | null; name: string } | null>(null);
+    const [saving, setSaving] = useState(false);
+    const profile = m.profile;
+    const d = m.api.delivery?.profile;
+    const applied = m.api.delivery?.applied;
+    const assigned = m.api.profile_key ?? '';
+    const known = catalog.data?.profiles ?? [];
+    const offered = known.find(p => p.key === (d?.key ?? ''));
+    const options = [{ value: '', label: 'Действующий на машине' },
+        ...known.map(p => ({ value: p.key, label: p.name, hint: `r${p.revision}` })),
+        ...(assigned && !known.some(p => p.key === assigned) ? [{ value: assigned, label: assigned, muted: true }] : [])];
+    const assign = async (key: string) => {
+        if (key === assigned) return;
+        setSaving(true);
+        try {
+            await api(`/machines/${m.id}/profile`, { method: 'PUT', json: { key: key || null } });
+            void reload();
+        } catch (err) {
+            toast('Профиль не назначен', errorText(err), 'err');
+        } finally {
+            setSaving(false);
+        }
+    };
+    const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
+    return (
+        <Panel title="Профиль">
+            <Kv k="Действующий" v={profileText(profile)} />
+            <Kv k="Состояние" cls={profile.changed ? 'sm-warn' : ''}
+                v={profile.changed ? (profile.version ? `изменён после v${profile.version}` : 'изменён') : profile.version ? `совпадает с v${profile.version}` : '—'} />
+            <div className="kv"><span className="k">С сервера</span><span className="v">
+                <Select value={assigned} options={options} onChange={key => void assign(key)} disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
+            </span></div>
+            {applied && (applied.key !== d?.key || applied.revision !== d?.revision)
+                ? <Kv k="Действует" v={`«${known.find(p => p.key === applied.key)?.name ?? applied.key}» r${applied.revision}${applied.version ? ` (v${applied.version})` : ''}`} /> : null}
+            {d ? <Kv k="Доставка" v={<><DeliveryCell what="profile" d={d} />{' '}
+                <span className="muted">{offered ? `«${offered.name}» ` : ''}r{d.revision}{d.version ? ` → v${d.version}` : ''}</span></>} /> : null}
+            {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Kv k="Применение" cls="sm-warn" v={d.error} /> : null}
+            {ready ? <div style={{ paddingTop: 10 }}><button className="btn btn--sm btn--acc"
+                onClick={() => setAsking({ sha256: d.sha256, key: d.key, revision: d.revision, name: offered?.name ?? d.key })}>Применить r{d.revision}</button></div> : null}
+            {asking ? <InstallModal machines={[m]} what="profile" expected={{ sha256: asking.sha256, key: asking.key, revision: asking.revision }}
+                onClose={() => setAsking(null)} title={`Применить профиль «${asking.name}» r${asking.revision} на «${m.name}»?`} /> : null}
+        </Panel>
+    );
+}
+
 // Журнал машины: результат привязан к машине; при частых событиях идёт одно чтение и одно повторное
 type Log = { id: number; items: AuditItem[] | null; error: boolean };
 
@@ -237,7 +312,6 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
     const id = m.api.identity.machine;
     const note = s?.position_note || m.api.identity.position_note;
     const disks = s?.disks ?? [];
-    const profile = m.profile;
     const c1 = (
         <>
             <Panel title="Связь" end={on && m.ping != null ? `задержка ${m.ping} мс` : undefined}>
@@ -291,11 +365,7 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
                 )) : <Kv k="Диск" v={<Unknown />} />}
                 {s?.services.filter(x => !x.ok).map((x, i) => <div key={i} className="sm-li"><span className="w sm-err">{x.text}</span></div>)}
             </Panel>
-            <Panel title="Профиль">
-                <Kv k="Действующий" v={profileText(profile)} />
-                <Kv k="Состояние" cls={profile.changed ? 'sm-warn' : ''}
-                    v={profile.changed ? (profile.version ? `изменён после v${profile.version}` : 'изменён') : profile.version ? `совпадает с v${profile.version}` : '—'} />
-            </Panel>
+            <ProfilePanel m={m} />
         </>
     );
     const day = m.det.day;
@@ -308,12 +378,7 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
                         : <div className="sm-li muted">{day == null ? 'Нет данных' : day > 0 ? 'Последние обнаружения не получены' : 'За сутки не было'}</div>}
                 </div>
             </Panel>
-            <Panel title="Обновления">
-                <Kv k="Версия" v={m.ver || '—'} />
-                <Kv k="Установка с сервера" cls={m.install ? '' : 'muted'} v={m.install == null ? 'нет данных' : m.install ? 'разрешена на машине' : 'запрещена на машине'} />
-                {s?.update.phase ? <Kv k="Обновление" v={`${phaseText(s.update.phase)}${s.update.target ? `, ${s.update.target}` : ''}`} /> : null}
-                {s?.update.last_error ? <Kv k="Последняя ошибка" cls="sm-warn" v={s.update.last_error.text || phaseText(s.update.last_error.phase)} /> : null}
-            </Panel>
+            <UpdatesPanel m={m} />
             <Panel title="Журнал действий">
                 <div className="sm-list">
                     {log.id !== m.id || log.items === null ? <div className="sm-li muted">{log.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>

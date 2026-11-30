@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import io
 import json
@@ -254,6 +255,42 @@ def main() -> None:
         s = upload(make_file(root / "new.tar", NEW, BASE))
         assert s["file"]["kind"] == "delta" and s["file"]["label"] == "20 нояб. 2026, 14:30" and s["file"]["changed"] == 2, s["file"]
         assert s["system"]["version"] == BASE and not s["busy"]
+        # Условие агента (X-If-File): замена только того файла, который он видел, или только при пустом месте; иначе 409
+        seen = s["file"]["sha256"]
+        for expected in ("none", "0" * 64):
+            try:
+                put_file(url + "/file", make_file(root / "cond.tar", NEWER, BASE), lambda n: None, threading.Event(), headers={"X-If-File": expected})
+                raise AssertionError(f"conditional upload with {expected} accepted")
+            except HttpError as e:
+                assert e.status == 409 and "changed meanwhile" in str(e), e
+        assert state()["file"]["sha256"] == seen
+        s = put_file(url + "/file", root / "new.tar", lambda n: None, threading.Event(), headers={"X-If-File": seen})
+        assert s["file"]["sha256"] == seen and s["file"]["tag"] == NEW, s["file"]
+        # Манифест без base и components читается: состояние службы обращается к ним напрямую
+        bare = package.check_manifest({"format": 1, "tag": NEW, "parts": [{"path": "updater.deb", "role": "all", "size": 1, "sha256": "0" * 64}]})
+        assert bare["base"] == "" and bare["components"] == [], bare
+        try:
+            package.check_manifest({"format": 1, "tag": NEW, "components": ["x"], "parts": [{"path": "updater.deb", "role": "all", "size": 1, "sha256": "0" * 64}]})
+            raise AssertionError("components of strings accepted")
+        except package.PackageError:
+            pass
+        # Команда сервера парка без «Разрешена» в разделе машины — отказ в момент запуска, после проверок плат
+        try:
+            call("POST", url + "/start", {"sha256": seen}, timeout=20, headers={"X-Remote-Install": "1"})
+            raise AssertionError("remote install without permission started")
+        except HttpError as e:
+            assert e.status == 409 and "not allowed" in str(e), e
+        assert not state()["busy"]
+        # Пакет, сохранённый прежней версией службы без base, приводится к нынешнему виду при запуске
+        legacy = dataclasses.replace(cfg, state_dir=root / "legacy-state")
+        (legacy.state_dir / "upload").mkdir(parents=True)
+        stored = json.loads((cfg.state_dir / "upload" / "file.json").read_text(encoding="utf-8"))
+        stored["manifest"].pop("base")
+        (legacy.state_dir / "upload" / "file.json").write_text(json.dumps(stored), encoding="utf-8")
+        assert Master(legacy).file["manifest"]["base"] == ""
+        stored["manifest"]["components"] = "broken"
+        (legacy.state_dir / "upload" / "file.json").write_text(json.dumps(stored), encoding="utf-8")
+        assert Master(legacy).file is None and not (legacy.state_dir / "upload" / "file.json").exists()
         levels = {c["title"]: c["level"] for c in s["checks"]}
         assert "err" not in levels.values(), s["checks"]
         assert levels["Базовая версия подходит"] == "ok" and levels["«Плата 4» офлайн, будет пропущена"] == "skip", levels

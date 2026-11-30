@@ -36,6 +36,8 @@ class Settings:
     turn_external_ip: str = ""
     turn_relay_ip: str = ""
     turn_upstream: tuple[str, int] = ("127.0.0.1", 3478)
+    # Наибольший файл релиза или профиля, который принимает портал
+    upload_max: int = 8 << 30
 
     @property
     def db_path(self) -> Path:
@@ -100,6 +102,7 @@ def load() -> Settings:
         turn_external_ip=os.environ.get("MONITOR_TURN_EXTERNAL_IP", "").strip(),
         turn_relay_ip=os.environ.get("MONITOR_TURN_RELAY_IP", "").strip(),
         turn_upstream=_endpoint(os.environ.get("MONITOR_TURN_UPSTREAM", ""), ("127.0.0.1", 3478)),
+        upload_max=_int("MONITOR_UPLOAD_MAX", 8 << 30),
     )
     server = read_server(data_dir)
     settings.domain = str(server.get("domain") or "").strip().lower().rstrip(".")

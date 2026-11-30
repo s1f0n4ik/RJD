@@ -1,0 +1,228 @@
+// Экран «Обновления и профили» (макет: экран «Обновления»): релизы и профили сервера, текущий релиз по машинам.
+// Машины скачивают сами; «Установить» запускает штатный update-master на машине, если там установка разрешена
+import { useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Icon } from '@rjd/app/Icons';
+import { Modal } from '@rjd/app/Modal';
+import { useToast } from '@rjd/app/Toast';
+import { api, ApiError, uploadFile } from '../api';
+import { useFleet } from '../fleet';
+import { compareReleases, date, shortVer, sizeText, type ApiProfile, type ApiRelease, type Machine } from '../model';
+import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
+import { Pop, useAlive } from './parts';
+
+type Kind = 'releases' | 'profiles';
+
+// Кнопка загрузки файла: выбор, ход отправки на кнопке, итог — уведомлением
+function UploadButton({ kind, accent, onDone }: { kind: Kind; accent?: boolean; onDone: () => void }) {
+    const toast = useToast();
+    const alive = useAlive();
+    const input = useRef<HTMLInputElement>(null);
+    const [share, setShare] = useState<number | null>(null);
+    const label = kind === 'releases' ? 'Загрузить релиз' : 'Загрузить профиль';
+    const pick = async (file: File | undefined) => {
+        if (!file) return;
+        setShare(0);
+        try {
+            const body = await uploadFile<{ item: { tag?: string; name?: string; revision?: number } }>(`/${kind}`, file, s => { if (alive.current) setShare(s); });
+            toast(kind === 'releases' ? `Релиз ${body.item.tag} загружен` : `Профиль «${body.item.name}» r${body.item.revision} загружен`,
+                kind === 'releases' ? 'Он стал текущим: машины на связи скачают его сами' : 'Машины с этим профилем скачают ревизию сами', 'ok');
+            onDone();
+        } catch (err) {
+            if (err instanceof ApiError && err.status !== 502 && err.status !== 504) {
+                toast(kind === 'releases' ? 'Релиз не загружен' : 'Профиль не загружен', errorText(err), 'err');
+            } else {
+                // Ответ потерян (обрыв, срок прокси): файл мог быть принят — список перечитывается, исход виден в нём
+                toast('Исход загрузки неизвестен', 'Ответ сервера не пришёл. Проверьте список: файл мог быть принят.', 'info');
+                onDone();
+            }
+        } finally {
+            if (alive.current) setShare(null);
+            if (input.current) input.current.value = '';
+        }
+    };
+    return (
+        <>
+            <button className={`btn btn--sm${accent ? ' btn--acc' : ''}`} disabled={share !== null} onClick={() => input.current?.click()}>
+                <Icon name="up" size={14} />{share === null ? label : share < 1 ? `Загрузка ${Math.floor(share * 100)} %` : 'Проверка файла…'}
+            </button>
+            <input ref={input} type="file" hidden accept={kind === 'releases' ? '.tar' : '.varan,.zip'} onChange={e => void pick(e.target.files?.[0])} />
+        </>
+    );
+}
+
+function installCell(m: Machine, sha: string, ask: (m: Machine) => void) {
+    const d = m.api.delivery?.release;
+    const mine = d && d.sha256 === sha;
+    if (mine && d.state === 'installing') return <span className="sm-acc">ставится</span>;
+    if (mine && d.state === 'installed') return <span className="sm-ok">установлен</span>;
+    if (m.state !== 'on') return <span className="muted">ждёт связи</span>;
+    if (!mine || d.state !== 'delivered') return <span className="muted">после доставки</span>;
+    if (!m.install) return <span className="muted">запрещена на машине</span>;
+    return <button className="btn btn--sm btn--acc-dim" onClick={() => ask(m)}>Установить</button>;
+}
+
+function CurrentRelease({ release, machines, loaded }: { release: ApiRelease; machines: Machine[]; loaded: boolean }) {
+    const navigate = useNavigate();
+    // Предмет подтверждения запоминается при нажатии: сменившийся тем временем релиз не подменяет подтверждённый
+    const [asking, setAsking] = useState<{ machines: Machine[]; sha256: string; tag: string } | null>(null);
+    const ask = (list: Machine[]) => setAsking({ machines: list, sha256: release.sha256, tag: release.tag });
+    // Машины, которым нужен текущий релиз (версия старше или неизвестна, как считает агент); на более новом — отдельно.
+    // Отключённые карточки не участвуют
+    const active = machines.filter(m => m.state !== 'disabled');
+    const targets = active.filter(m => compareReleases(m.ver, release.tag) < 0);
+    const same = active.filter(m => compareReleases(m.ver, release.tag) === 0).length;
+    const newer = active.filter(m => compareReleases(m.ver, release.tag) > 0).length;
+    const ready = targets.filter(m => m.state === 'on' && m.install && m.api.delivery?.release?.state === 'delivered' && m.api.delivery.release.sha256 === release.sha256);
+    const end = !loaded ? '' : !active.length ? 'машин нет'
+        : targets.length ? `не установлен на ${targets.length}${newer ? `, новее: ${newer}` : ''}`
+            : !same ? 'все машины на более новом релизе' : `установлен везде${newer ? `, новее: ${newer}` : ''}`;
+    return (
+        <section className="sm-panel">
+            <div className="sm-panel-h"><h3>{release.tag}</h3><span className="end">{end}</span></div>
+            <div className="sm-upd-bar">
+                <span className="tag is-acc"><Icon name="down" size={13} />машины скачивают сами</span><span className="spacer" />
+                <button className="btn btn--sm btn--acc" disabled={!ready.length} onClick={() => ask(ready)}>Установить на доставленных: {ready.length}</button>
+            </div>
+            {targets.length ? (
+                <table className="tab">
+                    <thead><tr><th>Машина</th><th>Сейчас</th><th>Доставка</th><th>Установка</th></tr></thead>
+                    <tbody>
+                        {targets.map(m => {
+                            const d = m.api.delivery?.release;
+                            return (
+                                <tr key={m.id}>
+                                    <td className="nm"><button className="sm-link" onClick={() => navigate(`/machines/${m.id}`)}>{m.name}</button></td>
+                                    <td className="src">{shortVer(m.ver)}</td>
+                                    <td>{d && d.sha256 === release.sha256 ? <DeliveryCell what="release" d={d} /> : <span className="muted">{m.state === 'on' ? 'ещё не начата' : 'ждёт связи'}</span>}</td>
+                                    <td>{installCell(m, release.sha256, x => ask([x]))}</td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                </table>
+            ) : !loaded ? <div style={{ padding: 14 }}><div className="skel" style={{ width: '60%' }} /></div>
+                : <div className="sm-li muted" style={{ padding: 14 }}>
+                    {!active.length ? 'В парке нет действующих карточек.' : newer ? 'Остальные машины на этом релизе или новее.' : 'Все машины парка на этом релизе.'}
+                </div>}
+            {asking ? <InstallModal machines={asking.machines} what="release" expected={{ sha256: asking.sha256 }} onClose={() => setAsking(null)}
+                title={asking.machines.length > 1 ? `Установить ${asking.tag} на ${asking.machines.length} машины?` : `Установить ${asking.tag} на «${asking.machines[0].name}»?`} /> : null}
+        </section>
+    );
+}
+
+export function Updates() {
+    const { machines, updatedAt, loaded } = useFleet();
+    const toast = useToast();
+    const [bump, setBump] = useState(0);
+    const catalog = useCatalog(`${updatedAt}:${bump}`);
+    const [menu, setMenu] = useState<{ el: HTMLElement; release?: ApiRelease; profile?: ApiProfile } | null>(null);
+    const [removing, setRemoving] = useState<{ release?: ApiRelease; profile?: ApiProfile } | null>(null);
+    const refresh = () => setBump(n => n + 1);
+    const remove = async () => {
+        const item = removing;
+        setRemoving(null);
+        if (!item) return;
+        try {
+            if (item.release) await api(`/releases/${item.release.id}`, { method: 'DELETE' });
+            else if (item.profile) await api(`/profiles/${item.profile.revisions[0].id}`, { method: 'DELETE' });
+        } catch (err) {
+            toast('Не удалено', errorText(err), 'err');
+        }
+        refresh();
+    };
+    const data = catalog.data;
+    if (!data) {
+        return (
+            <section className="screen"><div className="sm-scroll">
+                {catalog.error
+                    ? <div className="empty"><Icon name="warn" size={34} /><b>Список релизов не загрузился</b><p>Сервер не ответил.</p><button className="btn" onClick={refresh}>Повторить</button></div>
+                    : <div className="sm-panel"><div style={{ padding: 16 }}><div className="skel" style={{ width: '50%' }} /></div></div>}
+            </div></section>
+        );
+    }
+    if (!data.releases.length && !data.profiles.length) {
+        return (
+            <section className="screen"><div className="sm-scroll">
+                <div className="empty"><Icon name="up" size={34} /><b>Релизов пока нет</b>
+                    <p>Загрузите файл varan-update-*.tar, собранный scripts/build-update.sh. Сервер проверит манифест и контрольные суммы частей.</p>
+                    <div style={{ display: 'flex', gap: 8 }}><UploadButton kind="releases" accent onDone={refresh} /><UploadButton kind="profiles" onDone={refresh} /></div></div>
+            </div></section>
+        );
+    }
+    const current = data.releases.find(r => r.current);
+    return (
+        <section className="screen">
+            <div className={`sm-scroll${catalog.error ? ' sm-stale' : ''}`}>
+                {catalog.error ? <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />Список не обновился, показан прежний.
+                    <button className="btn btn--sm" onClick={refresh}>Повторить</button></div> : null}
+                <div className="sm-split">
+                    <div className="sm-col">
+                        <section className="sm-panel">
+                            <div className="sm-panel-h"><h3>Релизы</h3><span className="sm-count">{data.releases.length}</span><span className="spacer" /><UploadButton kind="releases" onDone={refresh} /></div>
+                            {data.releases.length ? (
+                                <table className="tab sm-rel">
+                                    <thead><tr><th>Тег</th><th className="r">Доставлен</th><th className="r">Установлен</th><th /></tr></thead>
+                                    <tbody>
+                                        {data.releases.map(r => (
+                                            <tr key={r.id} className={r.current ? 'is-sel' : ''}>
+                                                <td className="nm" title={`загрузил ${r.uploaded_by} ${date(r.uploaded_at)}${r.base ? `, дельта от ${r.base}` : ', полный файл'}`}>
+                                                    {r.tag}
+                                                    <span className="sm-rel-sub">{r.current ? <span className="tag is-acc sm-cur">текущий</span> : null}{sizeText(r.size)} · {r.base ? 'дельта' : 'полный'} · {date(r.uploaded_at)}</span>
+                                                </td>
+                                                <td className="r num">{r.delivered}</td>
+                                                <td className="r num">{r.installed}</td>
+                                                <td><button className="icon-btn" aria-label="Действия" onClick={e => setMenu({ el: e.currentTarget, release: r })}><Icon name="dots" size={15} /></button></td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            ) : <div className="sm-li muted" style={{ padding: 14 }}>Релизов нет. Машины не получают обновлений.</div>}
+                        </section>
+                        <section className="sm-panel">
+                            <div className="sm-panel-h"><h3>Профили</h3><span className="sm-count">{data.profiles.length}</span><span className="spacer" /><UploadButton kind="profiles" onDone={refresh} /></div>
+                            {data.profiles.length ? (
+                                <table className="tab">
+                                    <thead><tr><th>Профиль</th><th>Серия</th><th className="r">Ревизия</th><th className="r">Применён на</th><th /></tr></thead>
+                                    <tbody>
+                                        {data.profiles.map(p => (
+                                            <tr key={p.key}>
+                                                <td className="nm" title={p.key}>{p.name}{p.assigned ? <span className="muted"> · назначен: {p.assigned}</span> : null}</td>
+                                                <td>{p.series || <span className="muted">—</span>}</td>
+                                                <td className="r num">r{p.revision}</td>
+                                                <td className="r num">{p.applied}</td>
+                                                <td><button className="icon-btn" aria-label="Действия" onClick={e => setMenu({ el: e.currentTarget, profile: p })}><Icon name="dots" size={15} /></button></td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            ) : <div className="sm-li muted" style={{ padding: 14 }}>Профилей нет. Новые ревизии профиля машины скачивают сами, другой профиль назначается на карточке.</div>}
+                        </section>
+                    </div>
+                    {current ? <CurrentRelease release={current} machines={machines} loaded={loaded} />
+                        : <section className="sm-panel"><div className="sm-panel-h"><h3>Текущий релиз</h3></div><div className="sm-li muted" style={{ padding: 14 }}>Загрузите релиз — он станет текущим.</div></section>}
+                </div>
+            </div>
+            {menu ? (
+                <Pop anchor={menu.el} onClose={() => setMenu(null)}>
+                    <button className="is-err" onClick={() => { setRemoving({ release: menu.release, profile: menu.profile }); setMenu(null); }}>
+                        <Icon name="trash" size={14} />{menu.release ? 'Удалить релиз' : `Удалить ревизию r${menu.profile!.revision}`}
+                    </button>
+                </Pop>
+            ) : null}
+            {removing ? (
+                <Modal title={removing.release ? `Удалить релиз ${removing.release.tag}?` : `Удалить ревизию r${removing.profile!.revision} профиля «${removing.profile!.name}»?`}
+                    onClose={() => setRemoving(null)} className="sm-confirm"
+                    footer={<><button className="btn btn--ghost spacer" onClick={() => setRemoving(null)}>Отмена</button><button className="btn btn--err" onClick={() => void remove()}>Удалить</button></>}>
+                    <div className="modal-b"><p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                        {removing.release
+                            ? (removing.release.current ? 'Текущим станет предыдущий загруженный релиз. ' : '') + 'Доставленные на машины файлы останутся там до установки или замены.'
+                            : removing.profile!.revisions.length > 1
+                                ? `Машины получат предыдущую ревизию r${removing.profile!.revisions[1].revision}. Уже загруженные на машины версии останутся.`
+                                : 'Это последняя ревизия: назначение профиля снимется с карточек. Уже загруженные на машины версии останутся.'}
+                    </p></div>
+                </Modal>
+            ) : null}
+        </section>
+    );
+}

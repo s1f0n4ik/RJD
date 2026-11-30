@@ -1,0 +1,96 @@
+// Обновления и профили (B6): каталог сервера, ход доставки на машину, подтверждение установки и применения
+import { useState } from 'react';
+import { Modal } from '@rjd/app/Modal';
+import { useToast } from '@rjd/app/Toast';
+import { api, ApiError } from '../api';
+import { useFleet } from '../fleet';
+import { deliveryText, isProgress, percent, shortVer, type Catalog, type Machine, type ProfileDelivery, type ReleaseDelivery } from '../model';
+import { useAlive, useSerialLoad } from './parts';
+
+// Каталог перечитывается с каждым обновлением парка (события сервера) и по своему поводу (загрузка, удаление)
+export function useCatalog(trigger: unknown) {
+    return useSerialLoad('catalog', () => api<Catalog>('/releases'), trigger);
+}
+
+// Ответы сервера на загрузку и команды — по-русски
+const ERRORS: Record<string, string> = {
+    'This file is already uploaded': 'Этот файл уже загружен',
+    'Machine is offline': 'Машина не на связи',
+    'Installation from the server is not allowed on the machine': 'На машине установка с сервера запрещена',
+    'The current release is not delivered to the machine': 'Текущий релиз ещё не доставлен на машину',
+    'The profile is not delivered to the machine': 'Профиль ещё не доставлен на машину',
+    'Profile not found': 'Профиля уже нет на сервере',
+    'The release changed: confirm again': 'Текущий релиз сменился — подтвердите установку заново',
+    'The profile changed: confirm again': 'Профиль машины сменился — подтвердите применение заново',
+    'Machine connection is closed': 'Связь с машиной оборвалась, команда не ушла',
+    'Machine not found': 'Карточку удалили',
+    'Profile file format 2 expected': 'Нужен файл профиля формата 2 — выгрузка с экрана «Конфигурации» машины',
+    'Content-Length is required': 'Браузер не сообщил размер файла',
+};
+
+export function errorText(err: unknown): string {
+    if (!(err instanceof ApiError)) return 'Сервер не ответил';
+    if (ERRORS[err.detail]) return ERRORS[err.detail];
+    if (/^Release .* is already uploaded$/.test(err.detail)) return 'Релиз с таким тегом уже загружен';
+    if (err.status === 507) return 'На сервере мало места для файла';
+    if (err.status === 413) return 'Файл больше допустимого';
+    if (err.status === 400) return `Файл не принят: ${err.detail}`;
+    return err.detail;
+}
+
+export function DeliveryCell({ what, d }: { what: 'release' | 'profile'; d: ReleaseDelivery | ProfileDelivery | null | undefined }) {
+    if (!d) return <span className="muted">—</span>;
+    const { text, tone } = deliveryText(what, d);
+    if (isProgress(d) && d.size) {
+        return (
+            <span className="sm-prog" title={text}>
+                <span className="bar sm"><i style={{ width: `${percent(d)}%` }} /></span><span className="num">{percent(d)} %</span>
+            </span>
+        );
+    }
+    return <span className={tone}>{text}</span>;
+}
+
+// Что подтвердил администратор: сервер выполнит команду, только если предложение машине — ровно это
+export interface Expected { sha256: string; key?: string; revision?: number | null }
+
+// Установка текущего релиза или применение доставленного профиля: штатный update-master или переход профиля на машине
+export function InstallModal({ machines, what, expected, title, onClose }: {
+    machines: Machine[]; what: 'release' | 'profile'; expected: Expected; title: string; onClose: () => void;
+}) {
+    const { reload } = useFleet();
+    const toast = useToast();
+    const alive = useAlive();
+    const [busy, setBusy] = useState(false);
+    const run = async () => {
+        setBusy(true);
+        const failed: string[] = [];
+        for (const m of machines) {
+            try {
+                await api(`/machines/${m.id}/install`, { method: 'POST', json: { what, ...expected } });
+            } catch (err) {
+                failed.push(`${m.name}: ${errorText(err)}`);
+            }
+        }
+        void reload();
+        // Команда — запрос: принята ли она машиной и чем кончилась, видно по ходу доставки
+        if (failed.length) toast('Команда не отправлена', failed.join('\n'), 'err');
+        else toast('Команда отправлена', 'Машина проверит разрешение и запустит штатную установку; ход — в строке доставки', 'ok');
+        if (alive.current) onClose();
+    };
+    const many = machines.length > 1;
+    return (
+        <Modal title={title} onClose={onClose} className="sm-confirm"
+            footer={<><button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button>
+                <button className="btn btn--acc" disabled={busy} onClick={() => void run()}>{what === 'release' ? 'Установить' : 'Применить'}</button></>}>
+            <div className="modal-b">
+                <p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                    {what === 'release'
+                        ? 'Машина поставит обновление штатной службой обновлений: со всеми её проверками и общим откатом при сбое. Во время установки службы машины перезапускаются.'
+                        : 'Машина сменит конфигурацию штатным переходом профиля, как с экрана «Конфигурации». Несохранённые изменения профиля на машине сохранятся отдельной версией.'}
+                </p>
+                {many ? <p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)' }}>Машины: {machines.map(m => `${m.name} (${shortVer(m.ver)})`).join(', ')}</p> : null}
+            </div>
+        </Modal>
+    );
+}

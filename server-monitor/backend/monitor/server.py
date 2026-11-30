@@ -18,6 +18,7 @@ from monitor.config import Settings
 from monitor.db import Database, now_ms
 from monitor.fleet import Fleet
 from monitor.front import Front, MachineUnavailable
+from monitor.releases import Catalog
 
 logger = logging.getLogger(__name__)
 CERT_CHECK_S = 3600
@@ -155,7 +156,8 @@ class Monitor:
         turn.render(settings)
         self.load_certs()
         fleet = Fleet(self.db, settings.advertise, settings.machine_url)
-        app = create_app(settings, self.db, fleet, own_ca=lambda: self.portal_own_ca)
+        catalog = Catalog(settings, self.db, fleet)
+        app = create_app(settings, self.db, fleet, own_ca=lambda: self.portal_own_ca, catalog=catalog)
         server = uvicorn.Server(uvicorn.Config(
             app, host="127.0.0.1", port=settings.internal_port, http="h11", lifespan="off", access_log=False,
             proxy_headers=False, server_header=False, log_config=None,
@@ -166,7 +168,7 @@ class Monitor:
         front = Front(settings, self.db, lookup=entrances.lookup, opener=entrances.opener, on_open=entrances.on_open,
                       ssh_check=entrances.ssh_check)
         # Отпечаток сертификата, который агент видит в TLS своего соединения: его агент сверяет с hello
-        agents = Agents(settings, fleet, server_fp=connection_fp)
+        agents = Agents(settings, fleet, server_fp=connection_fp, catalog=catalog)
         await front.start(self.contexts["portal"])
         await agents.start(self.contexts["agents"])
         certs = asyncio.create_task(self.cert_loop())

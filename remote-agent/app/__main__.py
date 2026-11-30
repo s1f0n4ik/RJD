@@ -4,6 +4,7 @@ import logging
 
 from app import entrance
 from app.api import serve
+from app.delivery import Delivery
 from app.ice import Relay
 from app.keys import MachineKey
 from app.link import Link
@@ -14,12 +15,21 @@ async def main() -> None:
     key = MachineKey(DATA / "remote-key.pem")
     key.load_or_create()
     link = Link(DATA, key)
-    # Потоки сервера: приложение машины и SSH-туннель
-    link.on_stream = entrance.serve
+    # Релиз и профиль с сервера: предложения, файлы, команды установки
+    delivery = Delivery(link)
+    link.on_ctl = delivery.on_ctl
+
+    async def on_stream(session, stream) -> None:
+        # Потоки сервера: файл доставки, приложение машины и SSH-туннель
+        if stream.meta.get("kind") == "file":
+            await delivery.on_file(session, stream)
+        else:
+            await entrance.serve(session, stream)
+    link.on_stream = on_stream
     server = await serve(link, key, "127.0.0.1", 8006)
     async with server:
         # Ретранслятор мастера (TCP в ЛВС машины → coturn сервера) — пока карточка принята
-        await asyncio.gather(link.run(), Relay(link).run())
+        await asyncio.gather(link.run(), Relay(link).run(), delivery.run())
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

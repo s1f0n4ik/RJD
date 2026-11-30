@@ -78,6 +78,50 @@ export interface RaStatus {
     card?: RaCard | null;
     rtt_ms?: number | null;
     sent?: RaSent | null;
+    // Релиз и профиль с сервера: что предложено и как идёт доставка (B6); у агента прежней версии поля нет
+    delivery?: RaDelivery | null;
+}
+
+export interface RaDeliveryItem {
+    state: 'waiting' | 'downloading' | 'transferring' | 'loading' | 'delivered' | 'installing' | 'installed' | 'applying' | 'applied' | 'error';
+    bytes: number | null;
+    size: number;
+    error: string;
+    tag?: string;
+    key?: string;
+    revision?: number;
+    version?: number | null;
+}
+
+export interface RaDelivery {
+    release: RaDeliveryItem | null;
+    profile: RaDeliveryItem | null;
+    offers: { release: { tag: string; size: number } | null; profile: { key: string; name: string; revision: number } | null };
+}
+
+// «Доставлено» в разделе: что лежит на машине с сервера и что ещё в пути
+const DELIVERY_STATE: Record<RaDeliveryItem['state'], string> = {
+    waiting: 'ждёт', downloading: 'скачивается', transferring: 'передаётся в службу обновлений', loading: 'загружается',
+    delivered: 'доставлен', installing: 'ставится', installed: 'установлен', applying: 'применяется', applied: 'применён', error: 'ошибка',
+};
+
+const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 2 ** 20))} МБ`;
+
+export function deliveryLines(d: RaDelivery | null | undefined): string[] {
+    if (!d) return [];
+    const lines: string[] = [];
+    const describe = (item: RaDeliveryItem) => {
+        const share = (item.state === 'downloading' || item.state === 'transferring') && item.size ? ` ${Math.floor((100 * (item.bytes ?? 0)) / item.size)} %` : '';
+        // Причина ожидания, ошибки или отказа последней команды (установка запрещена, проверки службы обновлений)
+        const why = item.error ? `: ${item.error}` : '';
+        return `${DELIVERY_STATE[item.state] ?? item.state}${share}${why}`;
+    };
+    if (d.release) lines.push(`релиз ${d.release.tag}, ${megabytes(d.release.size)} — ${describe(d.release)}`);
+    if (d.profile) {
+        const name = d.offers.profile && d.offers.profile.key === d.profile.key ? `«${d.offers.profile.name}»` : d.profile.key;
+        lines.push(`профиль ${name} r${d.profile.revision}${d.profile.version ? ` (v${d.profile.version})` : ''} — ${describe(d.profile)}`);
+    }
+    return lines;
 }
 
 export interface RaCard {

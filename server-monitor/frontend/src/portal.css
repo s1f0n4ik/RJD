@@ -201,6 +201,14 @@
 .sm-prog{display:flex;align-items:center;gap:8px;min-width:150px}
 .sm-prog .bar{flex:1}
 .sm-prog .num{font-size:11px;color:var(--fg-3);width:42px;text-align:right}
+.sm-upd-bar{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.empty .btn svg{width:14px;height:14px}
+.sm-rel-sub{display:block;margin-top:2px;font-size:11px;font-weight:400;color:var(--fg-3)}
+.sm-rel-sub .sm-cur{margin:0 6px 0 0}
+.sm-rel td.nm{white-space:normal;overflow-wrap:anywhere}
+.sm-upd-bar .tag{display:inline-flex;align-items:center;gap:5px}
+.sm-link{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left}
+.sm-link:hover{color:var(--acc);text-decoration:underline}
 
 /* ── Админы и журнал ── */
 .sm-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px;align-items:start}

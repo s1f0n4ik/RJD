@@ -169,7 +169,8 @@ def active_profile(profiles) -> Optional[dict]:
         if isinstance(profile, dict) and profile.get("id") == active:
             number = next((v.get("number") for v in _list(profile.get("versions")) if isinstance(v, dict) and v.get("id") == profile.get("version_id")), None)
             changes = profile.get("changes", profile.get("overrides", 0))
-            return {"name": _text(profile.get("name")), "version": number if isinstance(number, int) and not isinstance(number, bool) else None,
+            return {"id": _text(profile.get("id"), 64), "name": _text(profile.get("name")),
+                    "version": number if isinstance(number, int) and not isinstance(number, bool) else None,
                     "changed": isinstance(changes, int) and changes > 0}
     return None
 

@@ -7,7 +7,7 @@ import { EASE_OUT, reducedMotion } from '../../app/motion';
 import { reloadIceConfig } from '../../components/webrtc/WebRTCManager';
 import { sameJson } from '../../utils/same-json';
 import {
-    RA_REASON, RA_STATE, RemoteError, remoteApi,
+    RA_REASON, RA_STATE, RemoteError, deliveryLines, remoteApi,
     type IcePath, type RaAttempt, type RaSent, type RaSettings, type RaSource, type RaStatus, type RaTone, type RaView, type ServerRow, type SshState,
 } from './remote-api';
 import './remote.css';
@@ -739,7 +739,11 @@ export default function RemoteSection() {
                                 </div>
                                 <div className="ra-line">
                                     <span className="k">Доставлено</span>
-                                    <span className="v">нет</span>
+                                    <span className="v seps">
+                                        {deliveryLines(status?.delivery).length
+                                            ? deliveryLines(status?.delivery).map(line => <span key={line}>{line}</span>)
+                                            : <span>нет</span>}
+                                    </span>
                                 </div>
                             </div>
 

@@ -72,6 +72,8 @@ class Link:
         # Сеанс с сервером, пока он идёт: через него ретранслятор мастера открывает потоки. Список ICE от сервера для мастера
         self.session: Optional[Session] = None
         self.ice = ice.IceFile(data)
+        # Доставка релиза и профиля с сервера (B6): ставит себя сама
+        self.delivery = None
 
     def wake(self) -> None:
         self._wake.set()
@@ -79,7 +81,8 @@ class Link:
     def snapshot(self) -> dict:
         own_ca = bool(self._settings and self._settings.ca_pem)
         return {**self.status, "now": now_ms(), "ca": own_ca, "attempts": self.attempts,
-                "key": {"fingerprint": self.key.fingerprint, "created_at": int(self.key.created_at * 1000)}}
+                "key": {"fingerprint": self.key.fingerprint, "created_at": int(self.key.created_at * 1000)},
+                "delivery": self.delivery.view() if self.delivery else None}
 
     async def run(self) -> None:
         failures = 0

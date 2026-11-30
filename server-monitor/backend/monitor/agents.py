@@ -38,13 +38,15 @@ def fingerprint(public_raw: bytes) -> str:
 
 class Agents:
     def __init__(self, settings: Settings, fleet: Optional[Fleet] = None, server_fp: Callable[[object], str] = lambda ws: "",
-                 on_ctl: Optional[Callable[[Conn, dict], None]] = None):
+                 on_ctl: Optional[Callable[[Conn, dict], None]] = None, catalog=None):
         self.settings = settings
         self.fleet = fleet
         # Отпечаток сертификата, отданного в TLS этого соединения
         self.server_fp = server_fp
-        # Сообщения следующих этапов (ice, release, …): обработчик снаружи
-        self.on_ctl = on_ctl
+        # Релизы и профили (B6): предложения машинам, файлы, ход доставки
+        self.catalog = catalog
+        # Сообщения агента сверх сигнала, сведений и снимка (fetch, delivery): обработчик снаружи
+        self.on_ctl = on_ctl or (catalog.on_ctl if catalog else None)
         self.server = None
         self._expire: Optional[asyncio.Task] = None
 
@@ -148,6 +150,12 @@ class Agents:
                 except Exception:
                     # Повтор — на плановой проверке: ice_machine не выставлен
                     logger.exception("ICE servers for machine %s are not sent", conn.machine_id)
+                if self.catalog:
+                    try:
+                        self.catalog.offer(conn)
+                    except Exception:
+                        # Повтор — на плановой проверке: предложения отправляются, пока не совпадут с отправленными
+                        logger.exception("Offer for machine %s is not sent", conn.machine_id)
             await reader
         except (websockets.ConnectionClosed, tunnel.ProtocolError) as error:
             logger.info("Agent %s closed: %s", conn.fp if conn else ip, error)
@@ -211,7 +219,8 @@ class Agents:
             await asyncio.sleep(EXPIRE_CHECK_S)
             if not self.fleet:
                 continue
-            for step in (self.fleet.expire, self.renew_ice):
+            steps = (self.fleet.expire, self.renew_ice) + ((self.catalog.offer_all,) if self.catalog else ())
+            for step in steps:
                 try:
                     step()
                 except Exception:

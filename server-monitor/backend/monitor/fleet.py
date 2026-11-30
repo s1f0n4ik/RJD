@@ -31,6 +31,10 @@ POSITION_STALE_MS = 3600_000
 # Предельные размеры списков снимка
 LIMITS = {"boards": 32, "cameras": 64, "services": 32, "disks": 32, "last": 10}
 TIME_MAX = 10 ** 13
+# Идентификатор профиля машины (shit/backend/app/routers/machine_config.py, PROFILE_ID_RE)
+PROFILE_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+# Предложение релиза или профиля этому соединению ещё не отправлялось (None — отправлено «предложения нет»)
+UNSENT = object()
 TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
                     ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "i", "k", "l", "m", "n", "o", "p", "r", "s", "t",
                      "u", "f", "h", "c", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
@@ -61,12 +65,17 @@ class Conn:
     ice_machine: Optional[int] = None
     ice_renew_at: float = 0.0
     turn_streams: int = 0
+    # Обновления (B6): последние отправленные предложения релиза и профиля, открытые потоки файлов по виду
+    offered_release: object = UNSENT
+    offered_profile: object = UNSENT
+    files: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.last_beat_ms = self.saved_ms = self.connected_at
 
-    def send(self, message: dict, key: Optional[str] = None) -> None:
-        self.mux.send_ctl(message, key)
+    def send(self, message: dict, key: Optional[str] = None) -> bool:
+        # False — туннель закрыт или переполнен: сообщение не ушло
+        return self.mux.send_ctl(message, key) is not False
 
 
 class Listener:
@@ -127,7 +136,9 @@ def clean_position(value) -> Optional[dict]:
 def clean_profile(value) -> Optional[dict]:
     if not isinstance(value, dict):
         return None
-    return {"name": _text(value.get("name"), 120), "version": _int(value.get("version"), 1, 10 ** 9), "changed": value.get("changed") is True}
+    key = value.get("id")
+    return {"id": key if isinstance(key, str) and PROFILE_ID_RE.fullmatch(key) else None, "name": _text(value.get("name"), 120),
+            "version": _int(value.get("version"), 1, 10 ** 9), "changed": value.get("changed") is True}
 
 
 def clean_identity(message) -> dict:
@@ -436,7 +447,20 @@ class Fleet:
         return {"name": display_name(identity, row["host_name"]), "host": row["host_name"], "org": row["org"],
                 "url": self.machine_url.format(host=row["host_name"]) if self.machine_url else None}
 
-    def machine_view(self, row, snapshot_row=None) -> dict:
+    @staticmethod
+    def _delivery(rows) -> dict:
+        # Последний ход доставки релиза и профиля от агента (B6); испорченная запись — как отсутствующая
+        found = {"release": None, "profile": None, "applied": None}
+        for row in rows:
+            try:
+                body = json.loads(row["body_json"])
+            except ValueError:
+                continue
+            if row["what"] in found and isinstance(body, dict):
+                found[row["what"]] = {**body, "updated_at": row["updated_at"]}
+        return found
+
+    def machine_view(self, row, snapshot_row=None, delivery_rows=()) -> dict:
         conn = self.online(row["id"]) if row["state"] == "active" else None
         state = "disabled" if row["state"] != "active" else "on" if conn else "off"
         identity = load_identity(row["identity_json"])
@@ -462,18 +486,25 @@ class Fleet:
             "agent": conn.agent if conn else None,
             "snapshot": snapshot, "snapshot_at": snapshot_row["at"] if snapshot_row and not broken else None,
             "problems": found,
+            # Профиль, назначенный на карточке (None — действующий на машине), и ход доставки с машины
+            "profile_key": row["profile_key"], "delivery": self._delivery(delivery_rows),
         }
 
     def machines(self) -> list[dict]:
         snapshots = {row["machine_id"]: row for row in self.db.query("SELECT * FROM snapshots")}
-        views = [self.machine_view(row, snapshots.get(row["id"])) for row in self.db.query("SELECT * FROM machines")]
+        deliveries: dict[int, list] = {}
+        for row in self.db.query("SELECT machine_id, what, body_json, updated_at FROM deliveries"):
+            deliveries.setdefault(row["machine_id"], []).append(row)
+        views = [self.machine_view(row, snapshots.get(row["id"]), deliveries.get(row["id"], ()))
+                 for row in self.db.query("SELECT * FROM machines")]
         return sorted(views, key=lambda v: (view_rank(v), v["name"].casefold(), v["id"]))
 
     def machine(self, machine_id: int) -> dict:
         row = self.db.one("SELECT * FROM machines WHERE id=?", (machine_id,))
         if not row:
             raise FleetError("Machine not found", 404)
-        return self.machine_view(row, self.db.one("SELECT * FROM snapshots WHERE machine_id=?", (machine_id,)))
+        return self.machine_view(row, self.db.one("SELECT * FROM snapshots WHERE machine_id=?", (machine_id,)),
+                                 self.db.query("SELECT what, body_json, updated_at FROM deliveries WHERE machine_id=?", (machine_id,)))
 
     def find(self, host_name: Optional[str], machine_id: Optional[str]) -> Optional[dict]:
         # Машина для входного прокси: активная карточка на связи
@@ -645,6 +676,8 @@ class Fleet:
             tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=?, key_by=?, key_at=? WHERE id=?",
                        (row["key_fp"], row["identity_json"], row["ip"], seen, admin["login"], now_ms(), machine_id))
             tx.execute("DELETE FROM snapshots WHERE machine_id=?", (machine_id,))
+            # Ход доставки присылала прежняя машина
+            tx.execute("DELETE FROM deliveries WHERE machine_id=?", (machine_id,))
             # Пропуска SSH выданы для прежнего ключа машины
             tx.execute("DELETE FROM ssh_passes WHERE machine_id=?", (machine_id,))
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))

@@ -138,12 +138,15 @@ def call(method: str, url: str, body: dict | None = None, timeout: float = 5, he
     return value if isinstance(value, dict) else {}
 
 
-def put_file(url: str, path: Path, progress: Callable[[int], None], stop: threading.Event, timeout: float = 60) -> dict:
+def put_file(url: str, path: Path, progress: Callable[[int], None], stop: threading.Event, timeout: float = 60,
+             headers: dict | None = None) -> dict:
     parts = urllib.parse.urlsplit(url)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
     try:
         conn.putrequest("PUT", parts.path + (f"?{parts.query}" if parts.query else ""))
         conn.putheader("Content-Type", "application/octet-stream")
+        for name, value in (headers or {}).items():
+            conn.putheader(name, value)
         conn.putheader("Content-Length", str(path.stat().st_size))
         conn.endheaders()
         with path.open("rb") as f:

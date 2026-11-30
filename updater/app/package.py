@@ -32,6 +32,12 @@ def check_manifest(manifest: object) -> dict:
     tag, base = manifest.get("tag"), manifest.get("base", "")
     if not isinstance(tag, str) or not _SEGMENT.match(tag) or not isinstance(base, str) or (base and not _SEGMENT.match(base)):
         raise PackageError("Manifest tag or base is invalid")
+    # Состояние службы читает base и components напрямую: без них файл не показался бы на экране
+    manifest["base"] = base
+    components = manifest.get("components", [])
+    if not isinstance(components, list) or not all(isinstance(c, dict) for c in components):
+        raise PackageError("Manifest components are invalid")
+    manifest["components"] = components
     parts = manifest.get("parts")
     if not isinstance(parts, list) or not parts:
         raise PackageError("Manifest has no parts")

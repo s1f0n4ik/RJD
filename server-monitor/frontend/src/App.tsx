@@ -9,9 +9,9 @@ import { plural } from './model';
 import { PortalProvider } from './portal-state';
 import { Admins } from './screens/Admins';
 import { Card } from './screens/Card';
-import { Empty } from './screens/Empty';
 import { Machines } from './screens/Machines';
 import { Requests } from './screens/Requests';
+import { Updates } from './screens/Updates';
 
 // Карта (MapLibre) грузится при первом открытии экрана карты
 const MapScreen = lazy(() => import('./screens/MapScreen').then(module => ({ default: module.MapScreen })));
@@ -87,7 +87,7 @@ export function App() {
                         <Route path="/machines/:id" element={<Card />} />
                         <Route path="/map" element={<Suspense fallback={<section className="screen" />}><MapScreen /></Suspense>} />
                         <Route path="/requests" element={<Requests />} />
-                        <Route path="/updates" element={<Empty icon="up" title="Релизов пока нет" text="Загрузите файл обновления, собранный scripts/build-update.sh." />} />
+                        <Route path="/updates" element={<Updates />} />
                         <Route path="/admins" element={<Admins me={me.admin} />} />
                         <Route path="/login" element={<Navigate to="/machines" replace />} />
                         <Route path="*" element={<Navigate to="/machines" replace />} />

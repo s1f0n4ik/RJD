@@ -1,7 +1,7 @@
 // Данные портала: ответы API и вид машины для экранов (как в макете), форматирование
 
 export interface Position { lat: number; lon: number; valid: boolean; age_ms: number | null }
-export interface Profile { name: string; version: number | null; changed: boolean }
+export interface Profile { id?: string | null; name: string; version: number | null; changed: boolean }
 export interface Identity {
     machine: { series: string; serial: string; imei: string };
     position: Position | null;
@@ -83,7 +83,64 @@ export interface ApiMachine {
     snapshot: Snapshot | null;
     snapshot_at: number | null;
     problems: Problem[];
+    // Профиль сервера, назначенный на карточке (null — действующий на машине), и ход доставки с машины (B6)
+    profile_key?: string | null;
+    // applied — ревизия профиля сервера, которая действует на машине (отдельно от доставки следующей)
+    delivery?: { release: ReleaseDelivery | null; profile: ProfileDelivery | null; applied?: { key: string; revision: number; version: number | null } | null };
 }
+
+// Порядок тегов выпуска, как у службы обновлений и агента: ГГГГ-ММ-ДД-ЧЧММ-sha, у старых ГГГГ-ММ-ДД-sha
+export function releaseKey(tag: string | null | undefined): string[] {
+    const parts = (tag ?? '').split('-');
+    if (parts.length < 4 || !parts.slice(0, 3).every(p => /^\d+$/.test(p))) return ['', '', '', '', tag ?? ''];
+    const clock = parts.length >= 5 && /^\d{4}$/.test(parts[3]) ? parts[3] : '';
+    return [parts[0], parts[1], parts[2], clock, tag ?? ''];
+}
+export function compareReleases(a: string | null | undefined, b: string | null | undefined): number {
+    const x = releaseKey(a), y = releaseKey(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
+
+// Ход доставки, как его присылает агент машины (remote-agent/app/delivery.py)
+interface DeliveryBase { state: string; sha256: string; bytes: number | null; size: number | null; error: string; at: number | null; updated_at: number }
+export interface ReleaseDelivery extends DeliveryBase { tag: string }
+export interface ProfileDelivery extends DeliveryBase { key: string; revision: number | null; version: number | null }
+
+// Релизы и профили сервера (GET /releases)
+export interface ApiRelease {
+    id: number; tag: string; base: string; sha256: string; size: number; uploaded_at: number; uploaded_by: string;
+    current: boolean; delivered: number; installed: number;
+}
+export interface ApiProfileRevision { id: number; revision: number; sha256: string; size: number; file_version: number | null; uploaded_at: number; uploaded_by: string }
+export interface ApiProfile { key: string; name: string; series: string; revision: number; revisions: ApiProfileRevision[]; applied: number; delivered: number; assigned: number }
+export interface Catalog { releases: ApiRelease[]; profiles: ApiProfile[] }
+
+export function sizeText(bytes: number | null | undefined): string {
+    if (bytes == null) return '—';
+    for (const [unit, scale] of [['ГБ', 2 ** 30], ['МБ', 2 ** 20], ['КБ', 2 ** 10]] as const) {
+        if (bytes >= scale) return `${(bytes / scale).toFixed(bytes >= 10 * scale ? 0 : 1).replace('.', ',').replace(/,0$/, '')} ${unit}`;
+    }
+    return `${bytes} Б`;
+}
+export const percent = (d: { bytes: number | null; size: number | null }) => (d.size ? Math.min(100, Math.floor((100 * (d.bytes ?? 0)) / d.size)) : 0);
+
+// Состояние доставки коротко: тон и текст (процент — отдельно у полосы)
+const RELEASE_STATE: Record<string, string> = {
+    waiting: 'ждёт', downloading: 'скачивается', transferring: 'передаётся в службу обновлений', delivered: 'доставлен',
+    installing: 'ставится', installed: 'установлен', error: 'ошибка доставки',
+};
+const PROFILE_STATE: Record<string, string> = {
+    waiting: 'ждёт', downloading: 'скачивается', loading: 'загружается в мастер', delivered: 'доставлен',
+    applying: 'применяется', applied: 'применён', error: 'ошибка доставки',
+};
+export function deliveryText(what: 'release' | 'profile', d: { state: string; error: string }): { text: string; tone: string } {
+    const base = (what === 'release' ? RELEASE_STATE : PROFILE_STATE)[d.state] ?? d.state;
+    const tone = d.state === 'error' ? 'sm-err' : d.state === 'waiting' || d.error ? 'sm-warn' : d.state === 'installed' || d.state === 'applied' || d.state === 'delivered' ? 'sm-ok' : 'sm-acc';
+    return { text: d.error && (d.state === 'waiting' || d.state === 'error') ? `${base}: ${d.error}` : base, tone };
+}
+export const isProgress = (d: { state: string }) => d.state === 'downloading' || d.state === 'transferring';
+
 export interface ApiRequest {
     id: number;
     key_fp: string;

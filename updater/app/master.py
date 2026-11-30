@@ -56,6 +56,14 @@ class Master:
         self.error_file = cfg.state_dir / "last-error.json"
         self.last_error = read_json(self.error_file)
         self.uploading = False
+        # Файл, принятый прежней версией службы: манифест приводится к нынешнему виду, непригодный убирается — иначе /state
+        # падал бы на каждом запросе
+        if self.file:
+            try:
+                self.file["manifest"] = package.check_manifest(self.file.get("manifest"))
+            except (package.PackageError, AttributeError, TypeError) as e:
+                logger.error(f"Stored update file is unusable and removed: {e}")
+                self._drop_file()
         self.upgrade_watch: Optional[threading.Thread] = None
         self.cancel = threading.Event()
         self.abort = threading.Event()
@@ -231,7 +239,22 @@ class Master:
 
     # ── Файл обновления ──
 
+    def _remote_allowed(self) -> bool:
+        settings = read_json(self.cfg.settings_dir() / "remote.json")
+        return isinstance(settings, dict) and settings.get("install_allowed") is True
+
+    def _expect_file(self, expected: Optional[str]) -> None:
+        # Условие загрузки агента (X-If-File): заменить только тот файл, который он видел, или «none» — только если файла нет.
+        # Проверяется под блокировкой перед заменой, после приёма тела: отказ доходит до клиента ответом, а не обрывом.
+        # Без заголовка — как раньше (экран машины)
+        if expected is None:
+            return
+        current = (self.file or {}).get("sha256") or "none"
+        if expected.strip().lower() != current:
+            raise HttpError(409, "The update file changed meanwhile")
+
     def upload(self, request: Request) -> dict:
+        expected = request.headers.get("X-If-File")
         with self.lock:
             if self.busy():
                 raise HttpError(409, "An update is running")
@@ -266,6 +289,7 @@ class Master:
             with self.lock:
                 if self.busy():
                     raise HttpError(409, "An update is running")
+                self._expect_file(expected)
                 shutil.rmtree(self.upload_dir / "current", ignore_errors=True)
                 incoming.rename(self.upload_dir / "current")
                 write_json(self.upload_dir / "file.json", info)
@@ -320,6 +344,10 @@ class Master:
                 raise HttpError(409, "Pre-start checks failed")
             if any(c["title"] == OLDER for c in checks) and not body.get("confirm"):
                 raise HttpError(409, "Confirmation required: the file is not newer than the system")
+            # Команда сервера парка (агент удалённого доступа): «Разрешена» в разделе «Удалённый доступ» — в момент запуска,
+            # после проверок плат; снятое за время проверок разрешение останавливает запуск
+            if request.headers.get("X-Remote-Install") == "1" and not self._remote_allowed():
+                raise HttpError(409, "Installation from the server is not allowed on the machine")
             manifest = self.file["manifest"]
             roles = package.roles_of(manifest)
             self._begin("update", manifest["tag"], boards, lambda b: {role: manifest["tag"] for role in b["roles"] if role in roles})

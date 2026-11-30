@@ -33,6 +33,13 @@ export function auditText(a: AuditItem): string {
         case 'machine_open': return 'открыта машина';
         case 'ssh_pass': return 'выдан пропуск SSH через сервер';
         case 'ssh_open': return 'подключение SSH через сервер';
+        case 'release_upload': return `загружен релиз ${str(d.tag)}`;
+        case 'release_delete': return `удалён релиз ${str(d.tag)}`;
+        case 'release_install': return `запрошена установка релиза ${str(d.tag)}`;
+        case 'profile_upload': return `загружен профиль «${str(d.name)}» r${Number(d.revision) || '?'}`;
+        case 'profile_delete': return `удалена ревизия r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;
+        case 'profile_assign': return d.key ? `назначен профиль «${str(d.profile)}»` : 'снято назначение профиля: действующий на машине';
+        case 'profile_apply': return `запрошено применение профиля «${str(d.profile)}» r${Number(d.revision) || '?'}`;
         default: return a.action;
     }
 }
