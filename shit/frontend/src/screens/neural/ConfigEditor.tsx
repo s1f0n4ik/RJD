@@ -6,7 +6,7 @@ import { Select } from '../../app/Select';
 import type { ClassDef, ModelFile, ModelPackage, NeuralConfig, SuperclassDef, TrackerConfig, TrackerType, ZoneDef } from '../../features/neural/api/types';
 import { ClassModal } from './ClassModal';
 import { ColorSwatch } from './ColorPicker';
-import { modelClasses, modelMb, modelOf, modelOfPackage, modelQuant, modelSize, modelTask } from './model-desc';
+import { modelMb, modelOf, modelOfPackage, modelQuant, modelTask } from './model-desc';
 
 // Поле трекера: ключ конфигурации, подпись, знаков после запятой, пределы
 interface TrackerField { key: string; label: string; digits: number; min?: number; max?: number }
@@ -153,8 +153,8 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
             <div className="nv-blocks">
                 <div className="nvb">
                     <div className="blk-h"><h3>Основное</h3></div>
-                    <div className="blk-b">
-                        <div className="tf-row">
+                    <div className="blk-b nv-basic">
+                        <div className="nv-basic-f">
                             <div className="tf id">
                                 <span className="tf-cap">Идентификатор</span>
                                 {creating
@@ -165,27 +165,26 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
                                 <span className="tf-cap">Название</span>
                                 <input className="tf-in" value={value.name} onChange={e => patch({ name: e.target.value })} placeholder="Название" />
                             </div>
-                        </div>
-                        <div className="tf-row ctl">
-                            <div className="tf">
-                                <span className="tf-cap">Модель</span>
-                                <Select
-                                    value={value.model_path}
-                                    options={modelOptions}
-                                    onChange={pickModel}
-                                    placeholder="Не выбрана"
-                                    emptyText="Файлов .rknn и .rjdm нет"
-                                />
+                            <div className="tf-row ctl">
+                                <div className="tf">
+                                    <span className="tf-cap">Модель</span>
+                                    <Select
+                                        value={value.model_path}
+                                        options={modelOptions}
+                                        onChange={pickModel}
+                                        placeholder="Не выбрана"
+                                        emptyText="Файлов .rknn и .rjdm нет"
+                                    />
+                                </div>
+                                <button className="icon-btn" data-tip="Загрузить файл .rknn или .rjdm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                                    <Icon name="down" size={14} />
+                                </button>
+                                <input ref={fileRef} type="file" accept=".rknn,.rjdm" style={{ display: 'none' }} onChange={e => handleFile(e.target.files?.[0])} />
                             </div>
-                            <button className="icon-btn" data-tip="Загрузить файл .rknn или .rjdm" disabled={uploading} onClick={() => fileRef.current?.click()}>
-                                <Icon name="down" size={14} />
-                            </button>
-                            <input ref={fileRef} type="file" accept=".rknn,.rjdm" style={{ display: 'none' }} onChange={e => handleFile(e.target.files?.[0])} />
+                            {idError && <span className="hint is-err">{idError}</span>}
+                            {uploadErr && <span className="hint is-err">{uploadErr}</span>}
                         </div>
-                        <ModelLine value={value} saved={saved} pkg={pkg} />
-                        {pkg && <PackageLine pkg={pkg} value={value} onFill={() => onChange(fromPackage(value, pkg))} />}
-                        {idError && <span className="hint is-err">{idError}</span>}
-                        {uploadErr && <span className="hint is-err">{uploadErr}</span>}
+                        <ModelSheet value={value} pkg={pkg} size={models.find(m => m.path === value.model_path)?.size} onFill={pkg ? () => onChange(fromPackage(value, pkg)) : undefined} />
                     </div>
                 </div>
 
@@ -264,50 +263,54 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
     );
 }
 
-// ── Описание модели, записанное устройством при сохранении ──
-function ModelLine({ value, saved, pkg }: { value: NeuralConfig; saved: NeuralConfig | null; pkg?: ModelPackage }) {
-    // Устройство модель ещё не читало, а манифест о ней уже всё сказал
-    const m = modelOf(value.model, value.model_path) ?? (pkg ? modelOfPackage(pkg, value.model_path) : null);
-    if (!m) {
-        if (!value.model_path) return null;
-        // Файл сохранён, а описания нет — устройство модель не открыло
-        if (saved?.model_path === value.model_path) {
-            return <div className="nv-model is-bad" data-tip="Слот с этой конфигурацией не ставится"><Icon name="warn" />модель не прочитана</div>;
-        }
-        return <div className="nv-model is-idle">модель прочитается при сохранении</div>;
-    }
-    const described = Object.keys(value.classes).length;
-    const mismatch = m.class_count !== described;
-    return (
-        <div className="nv-model">
-            <span className="seps">
-                <span>{modelSize(m)}</span>
-                <span>{modelQuant(m)}</span>
-                <span>{modelTask(m)}</span>
-                <span className={mismatch ? 'w' : undefined}>{modelClasses(m.class_count)}</span>
-                <span>{modelMb(m)}</span>
-            </span>
-            {mismatch && <span className="tag is-warn">описано {described}</span>}
-        </div>
-    );
-}
-
-// ── Манифест контейнера .rjdm: кто собрал и как заполнить конфигурацию ──
+// ── Паспорт модели: у .rjdm — манифест, у .rknn — то, что прочла плата; не прочитана — размер полотна задаётся вручную ──
 const canon = (o: object) => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
 
-function PackageLine({ pkg, value, onFill }: { pkg: ModelPackage; value: NeuralConfig; onFill: () => void }) {
-    const filled = canon(value.classes) === canon(pkg.classes) && canon(value.superclasses) === canon(pkg.superclasses);
-    const about = [pkg.description, pkg.notes].filter(Boolean).join('\n\n');
+function ModelSheet({ value, pkg, size, onFill }: { value: NeuralConfig; pkg?: ModelPackage; size?: number; onFill?: () => void }) {
+    const file = value.model_path.split('/').pop() ?? '';
+    if (!file) return <div className="nv-sheet is-empty"><span>Модель не выбрана</span></div>;
+    const m = modelOf(value.model, value.model_path) ?? (pkg ? modelOfPackage(pkg, value.model_path) : null);
+    const described = Object.keys(value.classes).length;
+    const cell = (k: string, v: React.ReactNode, warn = false) => (
+        <div><span className="k">{k}</span><span className={`v${m ? '' : ' is-unknown'}${warn ? ' w' : ''}`}>{m ? v : '—'}</span></div>
+    );
+    const filled = !!pkg && canon(value.classes) === canon(pkg.classes) && canon(value.superclasses) === canon(pkg.superclasses);
+    const about = pkg ? [pkg.description, pkg.notes].filter(Boolean).join('\n\n') : '';
     return (
-        <div className="nv-model">
-            <span className="seps" data-tip={about || undefined}>
-                <span>{pkg.name}</span>
-                {pkg.version && <span>{pkg.version}</span>}
-                {pkg.author && <span>{pkg.author}</span>}
-            </span>
-            {filled
-                ? <span className="tag is-ok">классы из модели</span>
-                : <button className="tag is-acc" data-tip="Заменить классы и суперклассы описанием из модели" onClick={onFill}>Заполнить из модели</button>}
+        <div className={`nv-sheet${m ? '' : ' is-unknown'}`}>
+            <div className="nv-sheet-h">
+                <span className="nv-file">{file}</span>
+                <span>{file.endsWith('.rjdm') ? 'пакет .rjdm' : 'файл .rknn'}</span>
+                <span className="nv-mb">{m ? modelMb(m) : size ? fmtSize(size) : ''}</span>
+            </div>
+            <div className="nv-cells">
+                {cell('Вход', m && <>{m.input_width}<small>×</small>{m.input_height}</>)}
+                {cell('Квантование', m && modelQuant(m))}
+                {cell('Задача', m && modelTask(m))}
+                {cell('Классов в модели', m && m.class_count, !!m && m.class_count !== described)}
+            </div>
+            {pkg ? (
+                <div className="nv-sheet-f">
+                    <span className="seps" data-tip={about || undefined}>
+                        <span>{pkg.name}</span>
+                        {pkg.version && <span>{pkg.version}</span>}
+                        {pkg.author && <span>{pkg.author}</span>}
+                    </span>
+                    {filled
+                        ? <span className="tag is-ok">классы из модели</span>
+                        : <button className="tag is-acc" data-tip="Заменить классы и суперклассы описанием из модели" onClick={onFill}>Заполнить из модели</button>}
+                </div>
+            ) : m ? (
+                <div className="nv-sheet-f">
+                    <span>{value.model?.board ? `Прочитано платой «${value.model.board}» при работе в слоте` : 'Прочитано платой при работе в слоте'}</span>
+                    {m.class_count !== described && <span className="tag is-warn">описано {described}</span>}
+                </div>
+            ) : (
+                <div className="nv-sheet-f is-warn">
+                    <Icon name="warn" size={14} />
+                    <span>Файл .rknn не описывает себя. Параметры прочитает плата, когда нейросеть впервые встанет в слот; до этого размер полотна для неё задаётся вручную.</span>
+                </div>
+            )}
         </div>
     );
 }

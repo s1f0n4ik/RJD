@@ -11,7 +11,8 @@ export const plural = (n: number, one: string, few: string, many: string) => {
 
 export const modelSize = (m: ModelDesc) => `${m.input_width}×${m.input_height}`;
 export const modelQuant = (m: ModelDesc) => (m.quantized ? 'int8' : 'fp16');
-export const modelTask = (m: ModelDesc) => (m.layout.endsWith('_SEG') ? 'сегментация' : 'детекция');
+// Раскладка — имя из манифеста (SINGLE_SEG) или описание платы («… with masks …»)
+export const modelTask = (m: ModelDesc) => (m.layout.endsWith('_SEG') || /mask/i.test(m.layout) ? 'сегментация' : 'детекция');
 export const modelStem = (m: ModelDesc) => m.file.replace(/\.(rknn|rjdm)$/i, '');
 export const modelClasses = (n: number) => `${n} ${plural(n, 'класс', 'класса', 'классов')}`;
 export const modelMb = (m: ModelDesc) => `${(m.weight_bytes / (1 << 20)).toFixed(1).replace('.', ',')} МБ`;

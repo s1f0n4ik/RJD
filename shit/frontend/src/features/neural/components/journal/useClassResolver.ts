@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { listAllConfigurations, neuralApi, type DeviceConfig } from '../../api/client';
+import { listAllConfigurations, neuralApi } from '../../api/client';
+import type { ConfigSummary } from '../../api/types';
 
 // Журнал хранит только id класса (cid) и config_id. Смысл (имя, цвет, суперкласс)
 // живёт в конфигурации — этот хук загружает классы/суперклассы конфигураций всех устройств
@@ -33,7 +34,7 @@ const UNKNOWN: ClassMeaning = {
 export function useClassResolver(configId?: string) {
   // config_id -> (cid -> meaning)
   const [byConfig, setByConfig] = useState<Record<string, Map<number, ClassMeaning>>>({});
-  const [configs, setConfigs] = useState<DeviceConfig[]>([]);
+  const [configs, setConfigs] = useState<ConfigSummary[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,8 +46,8 @@ export function useClassResolver(configId?: string) {
         const entries = await Promise.all(
           configurations.map(async (c) => {
             const [cls, sup] = await Promise.all([
-              neuralApi.getClasses(c.id, c.device).catch(() => ({ classes: [] as any[] })),
-              neuralApi.getSuperclasses(c.id, c.device).catch(() => ({ superclasses: [] as any[] })),
+              neuralApi.getClasses(c.id).catch(() => ({ classes: [] as any[] })),
+              neuralApi.getSuperclasses(c.id).catch(() => ({ superclasses: [] as any[] })),
             ]);
             const supMap = new Map<string, { name: string; color: string }>();
             for (const s of sup.superclasses) supMap.set(s.key, { name: s.name, color: s.color });
@@ -136,7 +137,7 @@ export function useClassResolver(configId?: string) {
 export type ZoneColor = (configId: string | null, zoneId: number) => string;
 
 // Цвет зоны по паре config_id + id зоны из каталога полной конфигурации; не нашёлся — нейтральный
-export function useZoneColors(configs: DeviceConfig[]): ZoneColor {
+export function useZoneColors(configs: ConfigSummary[]): ZoneColor {
   const [byConfig, setByConfig] = useState<Record<string, Map<number, string>>>({});
 
   useEffect(() => {
@@ -144,7 +145,7 @@ export function useZoneColors(configs: DeviceConfig[]): ZoneColor {
     Promise.all(
       configs.map((c) =>
         neuralApi
-          .getConfiguration(c.id, c.device)
+          .getConfiguration(c.id)
           .then((full) => [c.id, new Map((full.zones ?? []).map((z) => [z.id, z.color]))] as const)
           .catch(() => [c.id, new Map<number, string>()] as const),
       ),

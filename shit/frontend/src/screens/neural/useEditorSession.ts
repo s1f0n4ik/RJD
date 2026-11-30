@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { signalingWsUrl } from '../../services/devices';
-import { neuralDeviceId } from '../../features/neural/api/client';
 import type { TilePlacement, VideoStream } from '../../features/neural/api/types';
 import { withCamerasOnly } from './stream-geometry';
 
@@ -44,7 +43,8 @@ interface EditorMessage {
     meta?: Record<string, unknown>;
 }
 
-export function useEditorSession(initial: VideoStream, configId: string): EditorSession {
+// device — устройство потока: редактор собирает полотно из его камер
+export function useEditorSession(device: string, initial: VideoStream, configId: string): EditorSession {
     const [phase, setPhase] = useState<EditorPhase>('connecting');
     const [error, setError] = useState<string | null>(null);
     const [size, setSize] = useState<{ width: number; height: number } | null>(null);
@@ -75,18 +75,9 @@ export function useEditorSession(initial: VideoStream, configId: string): Editor
     }, [sendRaw]);
 
     useEffect(() => {
-        let deviceId: string;
-        try {
-            deviceId = neuralDeviceId();
-        } catch (e) {
-            setPhase('closed');
-            setError(e instanceof Error ? e.message : String(e));
-            return;
-        }
-
         setPhase('connecting');
         setError(null);
-        const ws = new WebSocket(signalingWsUrl(deviceId, `/cal-client/neural-editor?client=${clientId}`));
+        const ws = new WebSocket(signalingWsUrl(device, `/cal-client/neural-editor?client=${clientId}`));
         wsRef.current = ws;
         const current = () => wsRef.current === ws;
 
@@ -149,7 +140,7 @@ export function useEditorSession(initial: VideoStream, configId: string): Editor
             if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'close', client_id: clientId, meta: { description: 'editor left' } }));
             ws.close();
         };
-    }, [clientId, generation, sendOpen, sendRaw]);
+    }, [clientId, device, generation, sendOpen, sendRaw]);
 
     const flush = useCallback(() => {
         pendingRef.current = null;

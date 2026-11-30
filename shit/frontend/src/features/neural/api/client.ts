@@ -1,30 +1,22 @@
 import type {
-    ActiveDesc,
     CameraInfo,
     ClassDef,
     ConfigSummary,
     ImportMode,
     ModelFile,
     NeuralConfig,
-    SlotStatus,
+    NeuralSlot,
+    PlacedStream,
+    SlotPatch,
     SuperclassDef,
     TrackEventType,
     TrackerType,
     VideoStream,
 } from './types';
-import { getDevices, getRouting, mcPath, moduleDeviceId } from '../../../services/devices';
+import { mcPath, moduleDeviceId } from '../../../services/devices';
 
-// Пустая строка — тот же origin, прокси бэкенда ведёт на устройство модуля
+// Пустая строка — тот же origin
 export const API_HOST = '';
-
-// Устройство подразделов техзрения: его ставит полоса «Устройство», без выбора — устройство по умолчанию
-let selectedDevice: string | null = null;
-export const setNeuralDevice = (id: string | null) => { selectedDevice = id; };
-export const neuralDeviceId = (): string => selectedDevice ?? moduleDeviceId('neural');
-
-// Ручки /neural/* идут на выбранное устройство или на явно переданное
-const url = (path: string, device?: string) =>
-    path.startsWith('/neural/') ? `${API_HOST}${mcPath(device ?? neuralDeviceId(), path)}` : `${API_HOST}${path}`;
 
 // Снимает обёртку { data: ... } и кидает осмысленную ошибку на не-2xx
 async function unwrap<T>(res: Response): Promise<T> {
@@ -44,64 +36,69 @@ async function unwrap<T>(res: Response): Promise<T> {
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
-const get = <T,>(path: string, device?: string): Promise<T> => fetch(url(path, device)).then(res => unwrap<T>(res));
-const send = <T,>(path: string, method: string, body?: unknown): Promise<T> =>
-    fetch(url(path), { method, headers: body === undefined ? undefined : jsonHeaders, body: body === undefined ? undefined : JSON.stringify(body) })
+const get = <T,>(url: string): Promise<T> => fetch(url).then(res => unwrap<T>(res));
+const send = <T,>(url: string, method: string, body?: unknown): Promise<T> =>
+    fetch(url, { method, headers: body === undefined ? undefined : jsonHeaders, body: body === undefined ? undefined : JSON.stringify(body) })
         .then(res => unwrap<T>(res));
 
-// Конфигурацию техзрения хранит мастер: запись идёт в него с устройством подраздела
-const master = (path: string, query: Record<string, string> = {}) =>
-    `${API_HOST}/api${path}?${new URLSearchParams({ ...query, device: neuralDeviceId() })}`;
+// Техзрение хранит мастер: конфигурации общие для профиля, видеопотоки и слоты — у мест (устройств)
+const master = (path: string, query: Record<string, string> = {}) => {
+    const q = new URLSearchParams(query).toString();
+    return `${API_HOST}/api${path}${q ? `?${q}` : ''}`;
+};
+
+// Возможности платы одинаковы на всех: спрашиваем устройство техзрения по умолчанию
+const board = (path: string) => `${API_HOST}${mcPath(moduleDeviceId('neural'), path)}`;
+
+const slotUrl = (key: string) => master(`/neural/slots/${encodeURIComponent(key)}`);
 
 export const neuralApi = {
     // ── Конфигурации ──
-    listConfigurations: (device?: string) => get<{ configurations: ConfigSummary[] }>('/neural/configurations', device),
+    listConfigurations: () => get<{ configurations: ConfigSummary[] }>(master('/neural/configurations')),
 
-    getConfiguration: (id: string, device?: string) => get<NeuralConfig>(`/neural/configurations?id=${encodeURIComponent(id)}`, device),
+    getConfiguration: (id: string) => get<NeuralConfig>(master('/neural/configurations', { id })),
 
     /** POST /api/neural/configurations — { mode, data: { <id>: config } } */
     importConfigurations: (data: Record<string, NeuralConfig>, mode: ImportMode) =>
         send<unknown>(master('/neural/configurations'), 'POST', { mode, data }),
 
-    /** DELETE /api/neural/configurations?id= — 409, если конфигурация занята слотом */
+    /** 409, если конфигурация стоит в слоте или в зонах потока */
     deleteConfiguration: (id: string) => send<unknown>(master('/neural/configurations', { id }), 'DELETE'),
 
-    // ── Видеопотоки ──
-    listStreams: () => get<{ streams: VideoStream[] }>('/neural/streams'),
+    // ── Видеопотоки всех устройств; place — устройство потока ──
+    listStreams: () => get<{ streams: PlacedStream[] }>(master('/neural/streams')),
 
-    /** POST /api/neural/streams — создать или заменить; без width/height размер берётся у модели конфигурации */
-    saveStream: (stream: Partial<VideoStream> & { id: string }) => send<VideoStream>(master('/neural/streams'), 'POST', stream),
+    /** Создать или заменить поток устройства; без width/height размер берётся у модели конфигурации */
+    saveStream: (place: string, stream: Partial<VideoStream> & { id: string }) =>
+        send<VideoStream>(master('/neural/streams', { device: place }), 'POST', stream),
 
-    /** DELETE /api/neural/streams?id= — 409, если поток занят слотом */
-    deleteStream: (id: string) => send<unknown>(master('/neural/streams', { id }), 'DELETE'),
+    /** 409, если поток занят слотом */
+    deleteStream: (place: string, id: string) => send<unknown>(master('/neural/streams', { id, device: place }), 'DELETE'),
 
-    // ── Состояние слотов ──
-    getState: () => get<ActiveDesc[]>('/neural/state'),
+    // ── Слоты всех устройств: enabled — работает или остановлен ──
+    listSlots: () => get<{ slots: NeuralSlot[] }>(master('/neural/slots')),
 
-    /** POST /api/neural/state — тело это массив дескрипторов напрямую */
-    setState: (descs: ActiveDesc[]) => send<unknown>(master('/neural/state'), 'POST', descs),
+    createSlot: (slot: Omit<NeuralSlot, 'key'>) => send<NeuralSlot>(master('/neural/slots'), 'POST', slot),
 
-    getStatus: () => get<SlotStatus[]>('/neural/status'),
+    /** Запуск и остановка — { enabled }; поля правятся только у остановленного (иначе 409) */
+    patchSlot: (key: string, patch: SlotPatch) => send<NeuralSlot>(slotUrl(key), 'PATCH', patch),
 
-    // ── Супервизор ──
-    start: () => send<unknown>('/neural/start', 'POST'),
-    restart: () => send<unknown>('/neural/restart', 'POST'),
-    stop: () => send<unknown>('/neural/stop', 'POST'),
+    deleteSlot: (key: string) => send<unknown>(slotUrl(key), 'DELETE'),
 
     // ── Классы и суперклассы конфигурации ──
-    getClasses: (configId: string, device?: string) =>
-        get<{ config_id: string; classes: (ClassDef & { id: string })[] }>(`/neural/classes?config_id=${encodeURIComponent(configId)}`, device),
-    getSuperclasses: (configId: string, device?: string) =>
-        get<{ config_id: string; superclasses: (SuperclassDef & { key: string })[] }>(`/neural/superclasses?config_id=${encodeURIComponent(configId)}`, device),
+    getClasses: (configId: string) =>
+        get<{ config_id: string; classes: (ClassDef & { id: string })[] }>(master('/neural/classes', { config_id: configId })),
+    getSuperclasses: (configId: string) =>
+        get<{ config_id: string; superclasses: (SuperclassDef & { key: string })[] }>(master('/neural/superclasses', { config_id: configId })),
 
     getTrackerTypes: () => get<{ types: TrackerType[] }>(master('/neural/tracker-types')),
 
-    getEventTypes: () => get<{ events: TrackEventType[] }>('/neural/event-types'),
+    getEventTypes: () => get<{ events: TrackEventType[] }>(board('/neural/event-types')),
 
-    // ── Модели ──
+    // ── Модели библиотеки мастера ──
     listModels: () => get<ModelFile[]>(master('/neural/models')),
 
-    /** POST /api/neural/models?filename=*.rknn|*.rjdm — тело это бинарь файла */
+    /** Тело — бинарь файла *.rknn или *.rjdm */
     uploadModel: (file: File) =>
         fetch(master('/neural/models', { filename: file.name }), {
             method: 'POST',
@@ -110,41 +107,8 @@ export const neuralApi = {
         }).then(res => unwrap<ModelFile>(res)),
 
     // ── Камеры всех устройств (GET /api/cameras) ──
-    listCameras: () => get<{ cameras: Record<string, CameraInfo> | null }>('/api/cameras'),
+    listCameras: () => get<{ cameras: Record<string, CameraInfo> | null }>(`${API_HOST}/api/cameras`),
 };
 
-// Устройства с neural в сети, устройство по умолчанию первым
-export function neuralDeviceIds(): string[] {
-    const fallback = getRouting().neural;
-    return getDevices()
-        .filter(d => d.status === 'online' && d.modules.includes('neural'))
-        .sort((a, b) => Number(b.id === fallback) - Number(a.id === fallback))
-        .map(d => d.id);
-}
-
-export type DeviceConfig = ConfigSummary & { device: string };
-
-// Конфигурации всех устройств; совпавший id берётся с первого ответившего по порядку neuralDeviceIds
-export async function listAllConfigurations(): Promise<DeviceConfig[]> {
-    const lists = await Promise.all(neuralDeviceIds().map(device =>
-        neuralApi.listConfigurations(device)
-            .then(r => r.configurations.map(c => ({ ...c, device })))
-            .catch(() => [] as DeviceConfig[])));
-    const byId = new Map<string, DeviceConfig>();
-    for (const c of lists.flat()) if (!byId.has(c.id)) byId.set(c.id, c);
-    return [...byId.values()];
-}
-
-// Классы и суперклассы конфигурации с устройства, где она есть
-export async function configMeta(configId: string) {
-    const found = (await listAllConfigurations()).find(c => c.id === configId);
-    if (!found) throw new Error(`Configuration ${configId} not found on any device`);
-    return Promise.all([neuralApi.getClasses(configId, found.device), neuralApi.getSuperclasses(configId, found.device)]);
-}
-
-// Полная конфигурация с устройства, где она есть: каталог зон и описание модели
-export async function configFull(configId: string) {
-    const found = (await listAllConfigurations()).find(c => c.id === configId);
-    if (!found) throw new Error(`Configuration ${configId} not found on any device`);
-    return neuralApi.getConfiguration(configId, found.device);
-}
+// Конфигурации профиля с классами — для журнала обнаружений
+export const listAllConfigurations = (): Promise<ConfigSummary[]> => neuralApi.listConfigurations().then(r => r.configurations);

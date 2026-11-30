@@ -1,6 +1,6 @@
-import { neuralApi, neuralDeviceId } from '../../features/neural/api/client';
+import { neuralApi } from '../../features/neural/api/client';
 
-// Камеры выбранного устройства для редактора видеопотока: поток нейронки и потоки просмотра
+// Камеры устройств для редактора видеопотока: поток нейронки и потоки просмотра; поток собирается из камер своего устройства
 
 export interface EditorStream {
     key: string;
@@ -11,6 +11,8 @@ export interface EditorStream {
 export interface EditorCamera {
     id: string;
     name: string;
+    /** Устройство камеры */
+    device: string;
     /** Поток с назначением neural — его кадр идёт в сборщик полотна */
     neural: EditorStream & { viewable: boolean };
     views: EditorStream[];
@@ -25,10 +27,9 @@ export interface ViewChoice {
 
 export async function loadEditorCameras(): Promise<EditorCamera[]> {
     const res = await neuralApi.listCameras();
-    const device = neuralDeviceId();
     const out: EditorCamera[] = [];
     for (const [id, cam] of Object.entries(res.cameras ?? {})) {
-        if (cam.device_id !== device) continue;
+        if (!cam.device_id) continue;
         const entries = Object.entries(cam.streams ?? {});
         const neural = entries.find(([, s]) => s.purposes?.includes('neural'));
         if (!neural) continue;
@@ -36,6 +37,7 @@ export async function loadEditorCameras(): Promise<EditorCamera[]> {
         out.push({
             id,
             name: cam.display_name || id,
+            device: cam.device_id,
             neural: { key: nKey, width: n.width ?? 0, height: n.height ?? 0, viewable: !!n.purposes?.includes('view') },
             views: entries
                 .filter(([, s]) => s.purposes?.includes('view'))

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
 import { isModalOpen, Seg } from '../../app/Modal';
 import { Select } from '../../app/Select';
 import { useToast } from '../../app/Toast';
-import { neuralApi, neuralDeviceId } from '../../features/neural/api/client';
+import { neuralApi } from '../../features/neural/api/client';
 import type { ConfigSummary, StreamTile, TileFit, VideoStream, ZoneDef, ZonePolygon } from '../../features/neural/api/types';
 import { signalingWsUrl } from '../../services/devices';
 import { CanvasGridModal, type GridCell } from './CanvasGridModal';
@@ -42,6 +42,8 @@ const fullWeights = (n: number, fr: number[]) => (fr.length === n ? [...fr] : Ar
 const fmtCrop = (v: number) => v.toFixed(2).replace('.', ',');
 
 interface StreamEditorProps {
+    /** Устройство потока: его камеры, сессия редактора и место в профиле */
+    device: string;
     initial: VideoStream;
     isNew: boolean;
     configs: ConfigSummary[];
@@ -54,7 +56,7 @@ interface StreamEditorProps {
     onSaved: (stream: VideoStream) => void;
 }
 
-export function StreamEditor({ initial, isNew, configs, zonesBy, cameras, slotConfigs, onBack, onSaved }: StreamEditorProps) {
+export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras, slotConfigs, onBack, onSaved }: StreamEditorProps) {
     const toast = useToast();
     const navigate = useNavigate();
 
@@ -63,7 +65,7 @@ export function StreamEditor({ initial, isNew, configs, zonesBy, cameras, slotCo
         slotConfigs[0]
         ?? configs.find(c => c.model && c.model.input_width === initial.width && c.model.input_height === initial.height)?.id
         ?? configs[0]?.id ?? '');
-    const session = useEditorSession(initial, configId);
+    const session = useEditorSession(device, initial, configId);
 
     const [S, setS] = useState<VideoStream>(initial);
     const [saved, setSaved] = useState(() => JSON.stringify(initial));
@@ -84,7 +86,7 @@ export function StreamEditor({ initial, isNew, configs, zonesBy, cameras, slotCo
     const dragRef = useRef<Drag | null>(null);
     const [dragging, setDragging] = useState<Drag | null>(null);
 
-    const deviceId = useMemo(() => neuralDeviceId(), []);
+    const deviceId = device;
 
     // Размер полотна задаёт модель конфигурации: его сообщает редактор при открытии
     useEffect(() => {
@@ -244,7 +246,7 @@ export function StreamEditor({ initial, isNew, configs, zonesBy, cameras, slotCo
         }
         setSaving(true);
         try {
-            const res = await neuralApi.saveStream(withCamerasOnly({ ...s, name: s.name.trim() || s.id }));
+            const res = await neuralApi.saveStream(device, withCamerasOnly({ ...s, name: s.name.trim() || s.id }));
             const next = { ...s, name: res.name };
             setS(next);
             setSaved(JSON.stringify(next));

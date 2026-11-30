@@ -10,6 +10,10 @@ export interface ModelDesc {
     layout: string;
     quantized: boolean;
     weight_bytes: number;
+    /** Откуда мастер знает модель: package — манифест .rjdm, board — плата прочла .rknn */
+    source?: 'package' | 'board';
+    /** Имя платы, прочитавшей .rknn */
+    board?: string;
 }
 
 /** Краткая запись из GET /neural/configurations */
@@ -152,6 +156,19 @@ export interface ActiveDesc {
     // События, на которые берётся снимок кадра камеры
     image_mask?: string[];
 }
+
+/** Слот из GET /api/neural/slots: место (устройство) и желаемое состояние; ключ — «поток|конфигурация» */
+export interface NeuralSlot extends ActiveDesc {
+    key: string;
+    place: string;
+    /** Работает или остановлен — по профилю; подтверждение приходит со статусом платы */
+    enabled: boolean;
+}
+
+export type SlotPatch = Partial<Omit<NeuralSlot, 'key' | 'place'>>;
+
+/** Видеопоток с местом — устройством, на котором он собирается */
+export type PlacedStream = VideoStream & { place: string };
 
 export interface TensorInfo {
     name: string;
