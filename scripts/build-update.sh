@@ -120,7 +120,7 @@ fi
 
 # Последний собранный выпуск: каталоги выпусков с манифестом, по тегу (дата и время в начале тега). Он же — предыдущий
 # в цепочке выпусков (prev в манифесте): сервер парка не примет этот выпуск, пока не загружен предыдущий
-LAST="$(find "$RELEASES_DIR" -mindepth 2 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | xargs -r -n1 basename | sort | tail -n 1)"
+LAST="$({ find "$RELEASES_DIR" -mindepth 2 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null || true; } | xargs -r -n1 basename | sort | tail -n 1)"
 if [[ "$ALSO_LAST" == "true" ]]; then
 	[[ -n "$LAST" ]] || die "--also-from-last: в $RELEASES_DIR нет собранных выпусков"
 	ALSO+=("$LAST")
@@ -158,8 +158,9 @@ NUMBER="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
 if [[ "$TAG" == *-dirty ]]; then
 	NUMBER="$NUMBER-dirty"
 else
-	BUILT="$(find "$RELEASES_DIR" -mindepth 2 -maxdepth 2 -name manifest.json -print0 2>/dev/null \
-		| xargs -0 -r grep -ho '"version": "[0-9.]*"' | sed 's/.*: "\(.*\)"/\1/' | sort -V | tail -n 1)"
+	# Манифесты до нумерации номера не содержат: grep без совпадений не должен обрывать сборку (pipefail)
+	BUILT="$({ find "$RELEASES_DIR" -mindepth 2 -maxdepth 2 -name manifest.json -print0 2>/dev/null \
+		| xargs -0 -r grep -ho '"version": "[0-9.]*"' || true; } | sed 's/.*: "\(.*\)"/\1/' | sort -V | tail -n 1)"
 	if [[ -n "$BUILT" ]]; then
 		[[ "$NUMBER" != "$BUILT" && "$(printf '%s\n%s\n' "$BUILT" "$NUMBER" | sort -V | tail -n 1)" == "$NUMBER" ]] \
 			|| die "номер $NUMBER из VERSION не выше уже собранного $BUILT: поднимите номер в VERSION и закоммитьте"
