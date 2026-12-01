@@ -24,22 +24,29 @@ export class WebSocketService {
       return;
     }
 
-      this.ws = new WebSocket(wsUrl('/ws'));;
+    const ws = new WebSocket(wsUrl('/ws'));
+    this.ws = ws;
 
-    this.ws.onopen = () => {
+    // Тишина считается с создания: зависшее подключение тоже сбрасывается
+    this.lastMessageAt = Date.now();
+    this.stopWatchdog();
+    this.watchdog = window.setInterval(() => {
+      if (Date.now() - this.lastMessageAt > this.silenceLimitMs) this.drop(ws, onStateUpdate, onConnectionChange);
+    }, 2000);
+
+    // События старого сокета после сброса или disconnect() не трогают текущий
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
       console.log('✅ WebSocket Connected');
       this.lastMessageAt = Date.now();
-      this.stopWatchdog();
-      this.watchdog = window.setInterval(() => {
-        if (Date.now() - this.lastMessageAt > this.silenceLimitMs) this.ws?.close();
-      }, 2000);
       onConnectionChange(true);
 
       // Отправляем подписку на обновления
       this.send({ type: 'subscribe' });
     };
 
-    this.ws.onmessage = (event) => {
+    ws.onmessage = (event) => {
+      if (ws !== this.ws) return;
       this.lastMessageAt = Date.now();
       try {
         const message: WebSocketMessage = JSON.parse(event.data);
@@ -86,19 +93,33 @@ export class WebSocketService {
       }
     };
 
-    this.ws.onclose = () => {
+    ws.onclose = () => {
+      if (ws !== this.ws) return;
       console.log('🔌 WebSocket Disconnected');
-      this.stopWatchdog();
-      onConnectionChange(false);
-      this.ws = null;
-
-      // Автоматическое переподключение
-      this.scheduleReconnect(onStateUpdate, onConnectionChange);
+      this.drop(ws, onStateUpdate, onConnectionChange);
     };
 
-    this.ws.onerror = (error) => {
+    ws.onerror = (error) => {
+      if (ws !== this.ws) return;
       console.error('❌ WebSocket Error:', error);
     };
+  }
+
+  // Сокет бросается сразу: close() на мёртвом канале ждёт ответа сервера минутами,
+  // и всё это время шапка показывала бы связь и старые данные
+  private drop(
+    ws: WebSocket,
+    onStateUpdate: (state: SystemState) => void,
+    onConnectionChange: (connected: boolean) => void
+  ) {
+    if (ws !== this.ws) return;
+    this.stopWatchdog();
+    this.ws = null;
+    ws.close();
+    onConnectionChange(false);
+
+    // Автоматическое переподключение
+    this.scheduleReconnect(onStateUpdate, onConnectionChange);
   }
 
   private scheduleReconnect(
