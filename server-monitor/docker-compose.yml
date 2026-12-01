@@ -18,6 +18,8 @@ services:
       MONITOR_TURN_PORT: ${MONITOR_TURN_PORT:-3478}
       MONITOR_TURN_RELAY_IP: ${MONITOR_TURN_RELAY_IP:-}
       MONITOR_TURN_UPSTREAM: ${MONITOR_TURN_UPSTREAM:-}
+      # Журнал парка: сколько дней хранятся обнаружения машин
+      MONITOR_JOURNAL_DAYS: ${MONITOR_JOURNAL_DAYS:-365}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-m", "monitor", "health"]

@@ -9,7 +9,8 @@ import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
-import { CARD_LABELS, crd, date, dotTone, dur, profileText, sshCaName, sshCommand, when, type AuditItem, type CardFields, type Machine, type SshPass } from '../model';
+import { CARD_LABELS, crd, date, dotTone, dur, profileText, sshCaName, sshCommand, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
+import { ClassTag, ZoneTag } from './Detections';
 import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
 
 // Мини-карта тянет MapLibre: отдельный кусок сборки, грузится с первой карточкой с координатами
@@ -385,6 +386,30 @@ function ProfilePanel({ m }: { m: Machine }) {
     );
 }
 
+// Последние обнаружения машины — из журнала парка (C3): цвет класса и зона, полный список — на экране «Обнаружения»
+function DetectionsPanel({ m, day }: { m: Machine; day: number | null }) {
+    const navigate = useNavigate();
+    const { updatedAt } = useFleet();
+    const loaded = useSerialLoad(`det:${m.id}`, () => api<{ items: FleetDetection[] }>(`/detections?machine=${m.id}&limit=8`).then(body => body.items), updatedAt);
+    const items = loaded.data;
+    return (
+        <Panel title="Обнаружения" end={`за сутки: ${day ?? 'нет данных'}`}>
+            <div className="sm-list">
+                {items === null ? <div className="sm-li muted">{loaded.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>
+                    : !items.length ? <div className="sm-li muted">Машина ещё не прислала обнаружений</div>
+                        : items.map(d => (
+                            <div key={`${d.id}:${d.started_at}`} className="sm-li">
+                                <span className="tm">{when(d.started_at)}</span>
+                                <span className="w"><span><ClassTag d={d} /> {d.zone ? <ZoneTag d={d} /> : null}</span>
+                                    <small>{d.camera}{d.lat != null && d.lon != null ? ` · ${crd(d.lat)}, ${crd(d.lon)}` : ''}</small></span>
+                            </div>
+                        ))}
+            </div>
+            <div style={{ paddingTop: 8 }}><button className="btn btn--sm btn--ghost" onClick={() => navigate('/detections')}>Все обнаружения парка</button></div>
+        </Panel>
+    );
+}
+
 // Журнал машины: результат привязан к машине; при частых событиях идёт одно чтение и одно повторное
 type Log = { id: number; items: AuditItem[] | null; error: boolean };
 
@@ -460,13 +485,7 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
     const day = m.det.day;
     const c3 = (
         <>
-            <Panel title="Обнаружения" end={`за сутки: ${day ?? 'нет данных'}`}>
-                <div className="sm-list">
-                    {m.det.last.length
-                        ? m.det.last.map((d, i) => <div key={i} className="sm-li"><span className="tm">{d.t}</span><span className="w"><b>{d.cls}</b><small>{d.cam}</small></span></div>)
-                        : <div className="sm-li muted">{day == null ? 'Нет данных' : day > 0 ? 'Последние обнаружения не получены' : 'За сутки не было'}</div>}
-                </div>
-            </Panel>
+            <DetectionsPanel m={m} day={day} />
             <UpdatesPanel m={m} />
             <Panel title="Журнал действий">
                 <div className="sm-list">

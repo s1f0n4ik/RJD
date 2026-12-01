@@ -94,6 +94,8 @@ class Agents:
                 self.fleet.snapshot(conn, message)
             elif kind == "card_applied":
                 self.fleet.card_applied(conn, message)
+            elif kind == "detections":
+                self.fleet.detections(conn, message)
             elif self.on_ctl:
                 self.on_ctl(conn, message)
             else:
@@ -148,8 +150,10 @@ class Agents:
             mux.send_ctl({"t": "servers", "addresses": list(self.fleet.advertised)})
             if conn.machine_id:
                 try:
-                    # Правка карточки, которую машина ещё не получила (C1); повтор — на плановой проверке
+                    # Правка карточки, которую машина ещё не получила (C1); повтор — на плановой проверке.
+                    # Курсор журнала парка (C3): агент досылает закрытые обнаружения после него
                     self.fleet.push_card(conn)
+                    self.fleet.journal_start(conn)
                 except Exception:
                     logger.exception("Machine card for machine %s is not sent", conn.machine_id)
                 try:
@@ -224,13 +228,17 @@ class Agents:
         # Правки карточек, которые машины на связи ещё не подтвердили (C1)
         self.fleet.push_cards()
 
+    def clean_journal(self) -> None:
+        # Журнал парка (C3): обнаружения старше срока хранения, не чаще раза в час
+        self.fleet.clean_journal()
+
     async def _expire_loop(self) -> None:
         # Шаги независимы: сбой одного (база, файл секрета) не останавливает ни другой, ни следующие проверки
         while True:
             await asyncio.sleep(EXPIRE_CHECK_S)
             if not self.fleet:
                 continue
-            steps = (self.fleet.expire, self.renew_ice, self.push_cards) + ((self.catalog.offer_all,) if self.catalog else ())
+            steps = (self.fleet.expire, self.renew_ice, self.push_cards, self.clean_journal) + ((self.catalog.offer_all,) if self.catalog else ())
             for step in steps:
                 try:
                     step()

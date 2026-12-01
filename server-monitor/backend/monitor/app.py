@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
@@ -90,6 +90,8 @@ class AcceptBody(BaseModel):
     org: str = Field(default="", max_length=200)
     note: str = Field(default="", max_length=2000)
     host_name: str = Field(max_length=63)
+    # Журнал парка (C3): сколько дней прошлого журнала машины прислать
+    journal_days: int = Field(default=7, ge=0, le=365)
 
 
 class RequestBody(BaseModel):
@@ -299,6 +301,15 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     async def put_card(machine_id: int, body: CardBody, admin: dict = Depends(current_admin)) -> dict:
         return {"machine": fleet_call(fleet.edit_card, machine_id, admin, body.card, body.expected)}
 
+    @router.get("/detections")
+    async def detections(machine: Optional[int] = None, start: Optional[int] = None, end: Optional[int] = None,
+                         cls: Optional[str] = Query(default=None, max_length=80), zone: Optional[str] = Query(default=None, max_length=80),
+                         before_at: Optional[int] = None, before_machine: Optional[int] = None, before_id: Optional[int] = None,
+                         limit: int = Query(default=100, ge=1, le=500), admin: dict = Depends(current_admin)) -> dict:
+        # Журнал парка (C3): новые сверху; before_* — последняя показанная запись, следующая страница после неё
+        before = (before_at, before_machine, before_id) if None not in (before_at, before_machine, before_id) else None
+        return fleet.journal(machine, start, end, cls or None, zone or None, before, limit)
+
     @router.put("/machines/{machine_id}/auto-update")
     async def put_auto_update(machine_id: int, body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:
         return {"machine": fleet_call(fleet.set_auto_update, machine_id, admin, body.on)}
@@ -368,7 +379,7 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
 
     @router.post("/requests/{request_id}/accept")
     async def accept_request(request_id: int, body: AcceptBody, admin: dict = Depends(current_admin)) -> dict:
-        return {"machine": fleet_call(fleet.accept, request_id, admin, body.key_fp, body.org, body.note, body.host_name)}
+        return {"machine": fleet_call(fleet.accept, request_id, admin, body.key_fp, body.org, body.note, body.host_name, body.journal_days)}
 
     @router.post("/requests/{request_id}/bind")
     async def bind_request(request_id: int, body: BindBody, admin: dict = Depends(current_admin)) -> dict:

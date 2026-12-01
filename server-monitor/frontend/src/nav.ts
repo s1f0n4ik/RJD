@@ -10,6 +10,7 @@ export interface PortalNavItem {
 export const PORTAL_NAV: PortalNavItem[] = [
     { to: '/machines', label: 'Машины', icon: 'grid' },
     { to: '/map', label: 'Карта', icon: 'map' },
+    { to: '/detections', label: 'Обнаружения', icon: 'eye' },
     { to: '/requests', label: 'Заявки', icon: 'link' },
     { to: '/updates', label: 'Обновления', icon: 'up', group: 'Сервер' },
     { to: '/admins', label: 'Администраторы', icon: 'lock', group: 'Сервер' },

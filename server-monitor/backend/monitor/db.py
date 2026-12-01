@@ -242,6 +242,36 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE machines ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;
     """,
+    # C3: журнал парка (ADR 0010) — закрытые обнаружения машин; курсор досылки (номер изменения журнала машины) и с какого
+    # начала обнаружения брать прошлый журнал. Существующим карточкам — 7 дней до их заведения
+    """
+    CREATE TABLE fleet_detections (
+        machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+        det_id INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        class TEXT NOT NULL DEFAULT '',
+        superclass TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '',
+        camera TEXT NOT NULL DEFAULT '',
+        zone_id INTEGER,
+        zone_name TEXT NOT NULL DEFAULT '',
+        zone_priority INTEGER,
+        zone_color TEXT NOT NULL DEFAULT '',
+        lat REAL,
+        lon REAL,
+        verdict TEXT NOT NULL DEFAULT '',
+        verdict_note TEXT NOT NULL DEFAULT '',
+        verdict_at INTEGER,
+        received_at INTEGER NOT NULL,
+        PRIMARY KEY (machine_id, det_id, started_at)
+    );
+    CREATE INDEX fleet_detections_started ON fleet_detections(started_at);
+    CREATE INDEX fleet_detections_machine ON fleet_detections(machine_id, started_at);
+    ALTER TABLE machines ADD COLUMN journal_seq INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE machines ADD COLUMN journal_since INTEGER NOT NULL DEFAULT 0;
+    UPDATE machines SET journal_since = MAX(0, created_at - 7 * 86400000);
+    """,
 ]
 
 

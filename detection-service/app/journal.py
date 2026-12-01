@@ -101,13 +101,38 @@ EVENT_GPS = ("lat", "lon", "alt", "speed", "course")
 
 # Столбцы, появившиеся после первой схемы: старая база получает их при открытии
 ADDED_COLUMNS = {
-    "detections": [("zone_id", "INTEGER"), ("zone_name", "TEXT"), ("zone_priority", "INTEGER"), ("image_zone_priority", "INTEGER")],
+    "detections": [("zone_id", "INTEGER"), ("zone_name", "TEXT"), ("zone_priority", "INTEGER"), ("image_zone_priority", "INTEGER"),
+                   ("sync_seq", "INTEGER")],
     "events": [("zone_id", "INTEGER"), ("zone_name", "TEXT"), ("zone_priority", "INTEGER")],
 }
+# Номер изменения закрытого обнаружения для журнала парка (C3): растёт при закрытии и оценке оператора, агент удалённого
+# доступа досылает серверу всё после последнего подтверждённого номера. Все записи идут из одного потока — номер уникален
+NEXT_SEQ = "(SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM detections)"
 
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def sync_page(conn: sqlite3.Connection, after: int, since: int, limit: int) -> dict:
+    # Журнал парка (C3): закрытые обнаружения с номером изменения после after и началом не раньше since, по номеру.
+    # next — с какого номера продолжать; max — наибольший номер журнала (меньше after — журнал машины начат заново)
+    top = conn.execute("SELECT COALESCE(MAX(sync_seq), 0) FROM detections").fetchone()[0]
+    rows = conn.execute(
+        "SELECT * FROM detections WHERE ended_at IS NOT NULL AND sync_seq > ? AND started_at >= ? ORDER BY sync_seq LIMIT ?",
+        [after, since, limit],
+    ).fetchall()
+    items = [{
+        "id": r["id"], "seq": r["sync_seq"], "device_id": r["device_id"], "camera_id": r["camera_id"], "config_id": r["config_id"],
+        "class_id": r["class_id"], "class_name": r["class_name"], "superclass": r["superclass"],
+        "zone": {"id": r["zone_id"], "name": r["zone_name"], "priority": r["zone_priority"]} if r["zone_id"] else None,
+        "started_at": r["started_at"], "ended_at": r["ended_at"],
+        "gps": {"lat": r["lat"], "lon": r["lon"]} if r["gps_valid"] and r["lat"] is not None and r["lon"] is not None else None,
+        "verdict": r["verdict"], "verdict_note": r["verdict_note"], "verdict_at": r["verdict_at"],
+    } for r in rows]
+    # Пачка неполная — всё после неё либо раньше since, либо ещё открыто: продолжать можно с наибольшего номера
+    nxt = items[-1]["seq"] if len(items) == limit else max(top, after)
+    return {"items": items, "next": nxt, "max": top}
 
 
 # Зона трека для строки журнала; вне зон — пусто
@@ -138,6 +163,12 @@ class Journal:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
         self._add_columns()
+        # Закрытые до появления номера изменения получают номера по порядку id — после уже выданных
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_det_sync ON detections(sync_seq)")
+        self.conn.execute(
+            "UPDATE detections SET sync_seq = id + (SELECT COALESCE(MAX(sync_seq), 0) FROM detections) "
+            "WHERE sync_seq IS NULL AND ended_at IS NOT NULL"
+        )
         self.conn.executemany(
             "INSERT OR IGNORE INTO journal_settings(key, value) VALUES (?, ?)", list(DEFAULT_LIMITS.items())
         )
@@ -267,7 +298,7 @@ class Journal:
 
     def close_detection(self, detection_id: int, ended_at: int, reason: str) -> None:
         self.conn.execute(
-            "UPDATE detections SET ended_at = ?, closed_reason = ? WHERE id = ? AND ended_at IS NULL",
+            f"UPDATE detections SET ended_at = ?, closed_reason = ?, sync_seq = {NEXT_SEQ} WHERE id = ? AND ended_at IS NULL",
             [ended_at, reason, detection_id],
         )
 
@@ -275,7 +306,8 @@ class Journal:
     def close_all_open(self, reason: str) -> int:
         cur = self.conn.execute(
             "UPDATE detections SET closed_reason = ?, ended_at = COALESCE("
-            "(SELECT MAX(last_ts) FROM tracks WHERE tracks.detection_id = detections.id), started_at) "
+            "(SELECT MAX(last_ts) FROM tracks WHERE tracks.detection_id = detections.id), started_at), "
+            "sync_seq = id + (SELECT COALESCE(MAX(sync_seq), 0) FROM detections) "
             "WHERE ended_at IS NULL",
             [reason],
         )
@@ -482,7 +514,7 @@ class Journal:
 
     def set_verdict(self, detection_id: int, verdict: str, note: Optional[str], at_ms: int) -> bool:
         cur = self.conn.execute(
-            "UPDATE detections SET verdict = ?, verdict_note = ?, verdict_at = ? WHERE id = ?",
+            f"UPDATE detections SET verdict = ?, verdict_note = ?, verdict_at = ?, sync_seq = {NEXT_SEQ} WHERE id = ?",
             [verdict, note, at_ms, detection_id],
         )
         self.conn.commit()

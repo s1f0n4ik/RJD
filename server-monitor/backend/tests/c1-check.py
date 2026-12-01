@@ -51,14 +51,14 @@ def expect(status: int, fn, *args) -> None:
 def migration(root: Path) -> None:
     # База B6 с карточкой: после миграции карточка сервера — то, что прислала машина, правка подтверждена
     db = Database(root / "old.db")
-    db.migrate()
-    # Схема до C1 (миграция 8): колонки C1 и последующих миграций убираются
-    before_c1 = 7
+    # Схема до C1 (миграция 8): только первые семь миграций
+    full = db_module.MIGRATIONS[:]
+    db_module.MIGRATIONS[:] = full[:7]
+    try:
+        db.migrate()
+    finally:
+        db_module.MIGRATIONS[:] = full
     with db.tx() as tx:
-        tx.execute("DELETE FROM meta")
-        tx.execute("INSERT INTO meta(key, value) VALUES('schema', ?)", (str(before_c1),))
-        for column in ("card_json", "card_rev", "card_applied_rev", "card_request_json", "card_resolved_json", "auto_update"):
-            tx.execute(f"ALTER TABLE machines DROP COLUMN {column}")
         tx.execute("INSERT INTO keys(fingerprint, public_key, first_seen_at) VALUES('SHA256:old', 'a2V5', 1)")
         tx.execute("INSERT INTO machines(key_fp, identity_json, host_name, created_by, created_at) VALUES(?, ?, 'old', 'a', 1)",
                    ("SHA256:old", json.dumps(identity("0153"))))

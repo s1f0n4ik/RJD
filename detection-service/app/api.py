@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.config import settings
 from app.export import run_export
 from app.jobs import jobs
+from app.journal import sync_page
 from app.master import journal, run
 
 router = APIRouter(prefix="/api/journal", tags=["Journal"])
@@ -197,6 +198,14 @@ def list_detections(
         ).fetchall()
         items = [_item(conn, r) for r in rows]
     return {"detections": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/sync")
+def sync(after: int = Query(0, ge=0), since: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000)):
+    """Журнал парка (C3): закрытые обнаружения с номером изменения после after и началом не раньше since, по номеру.
+    next — с какого номера продолжать; max — наибольший номер журнала (меньше after — журнал машины начат заново)."""
+    with closing(_db()) as conn:
+        return sync_page(conn, after, since, limit)
 
 
 @router.get("/detections/{detection_id}")

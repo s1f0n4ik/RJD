@@ -319,3 +319,10 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 .sm-ssh-modal code{font-family:var(--mono);font-size:12px}
 .sm-ssh-modal .sm-f textarea.inp{height:128px;resize:vertical;word-break:break-all}
 .sm-ssh-modal .modal-text a{color:var(--acc);text-decoration:underline;text-underline-offset:2px}
+
+/* Журнал парка (C3): фильтры в заголовке переносятся, строка ведёт на карточку машины */
+.sm-journal-h{flex-wrap:wrap;row-gap:8px}
+.sm-journal-h .sm-audit-sel{width:180px}
+.tab tr.sm-click{cursor:pointer}
+.tab tr.sm-click:hover td{background:var(--panel-2)}
+.tab td .tag{white-space:nowrap}

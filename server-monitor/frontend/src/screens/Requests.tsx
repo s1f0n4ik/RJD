@@ -68,12 +68,17 @@ function CreateDrawer({ r, onClose, onDone }: { r: ApiRequest; onClose: () => vo
     const [org, setOrg] = useState('');
     const [note, setNote] = useState('');
     const [host, setHost] = useState(r.suggested_host);
+    // Журнал парка (C3): сколько дней прошлого журнала машины прислать, 0 — только новые
+    const [days, setDays] = useState('7');
+    const daysValue = /^\d{1,3}$/.test(days.trim()) && Number(days) <= 365 ? Number(days) : null;
     const [busy, setBusy] = useState(false);
     const port = window.location.port ? `:${window.location.port}` : '';
     const save = async () => {
         setBusy(true);
         try {
-            const { machine } = await api<{ machine: { id: number } }>(`/requests/${r.id}/accept`, { method: 'POST', json: { key_fp: r.key_fp, org, note, host_name: host.trim().toLowerCase() } });
+            const { machine } = await api<{ machine: { id: number } }>(`/requests/${r.id}/accept`, {
+                method: 'POST', json: { key_fp: r.key_fp, org, note, host_name: host.trim().toLowerCase(), journal_days: daysValue ?? 7 },
+            });
             // Карточка уже в списке до перехода: иначе на миг была бы «Карточки нет»
             await reload();
             onDone(machine.id);
@@ -97,8 +102,18 @@ function CreateDrawer({ r, onClose, onDone }: { r: ApiRequest; onClose: () => vo
                         {domain ? <span className="addr">https://<b>{host}</b>.{domain}{port}/</span> : <span className="addr">Домен не задан: машина открывается с портала</span>}
                     </div>
                 </div>
+                <div className="sm-dg-h">Обнаружения</div>
+                <div className="sm-dg sm-form">
+                    <div className="sm-f">
+                        <label htmlFor="req-days">Прислать журнал машины за прошлые дни</label>
+                        <input id="req-days" className="inp mono" inputMode="numeric" value={days} maxLength={3} onChange={e => setDays(e.target.value)} />
+                        {daysValue == null
+                            ? <span className="hint sm-err">Число дней от 0 до 365</span>
+                            : <span className="hint">{daysValue ? `Закрытые обнаружения за ${daysValue} сут. до заведения карточки и все новые` : 'Только новые обнаружения'}. Снимки кадров остаются на машине.</span>}
+                    </div>
+                </div>
             </div>
-            <div className="sm-dr-f"><button className="btn btn--ghost" onClick={onClose}>Отмена</button><span className="spacer" /><button className="btn btn--acc" disabled={busy || !host.trim()} onClick={() => void save()}>Завести карточку</button></div>
+            <div className="sm-dr-f"><button className="btn btn--ghost" onClick={onClose}>Отмена</button><span className="spacer" /><button className="btn btn--acc" disabled={busy || !host.trim() || daysValue == null} onClick={() => void save()}>Завести карточку</button></div>
         </Drawer>
     );
 }

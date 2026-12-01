@@ -163,6 +163,29 @@ def clean_request(value) -> Optional[dict]:
     return {**clean_card(value), "at": at} if at else None
 
 
+JOURNAL_BATCH_MAX = 500
+COLOR_RE = re.compile(r"#[0-9a-fA-F]{3,8}")
+
+
+def clean_detection(item) -> Optional[tuple]:
+    # Запись журнала парка от агента (remote-agent/app/journal.py); без номера или начала — не запись
+    item = _dict(item)
+    det_id, started = _int(item.get("id"), 0, 2 ** 62), _int(item.get("started_at"), 0, TIME_MAX)
+    if det_id is None or started is None:
+        return None
+    zone = _dict(item.get("zone"))
+    zone_id = _int(zone.get("id"), 1, 2 ** 31)
+    place = clean_position({"lat": item.get("lat"), "lon": item.get("lon")})
+
+    def color(value) -> str:
+        return value if isinstance(value, str) and COLOR_RE.fullmatch(value) else ""
+    return (det_id, started, _int(item.get("ended_at"), 0, TIME_MAX), _text(item.get("class"), 80), _text(item.get("superclass"), 64),
+            color(item.get("color")), _text(item.get("camera"), 80), zone_id, _text(zone.get("name"), 80) if zone_id else "",
+            _int(zone.get("priority"), 0, 2 ** 31) if zone_id else None, color(zone.get("color")) if zone_id else "",
+            place["lat"] if place else None, place["lon"] if place else None, _text(item.get("verdict"), 20),
+            _text(item.get("verdict_note"), 500), _int(item.get("verdict_at"), 0, TIME_MAX))
+
+
 def load_object(text) -> Optional[dict]:
     try:
         value = json.loads(text) if text else None
@@ -317,8 +340,11 @@ def view_rank(view: dict) -> int:
 
 
 class Fleet:
-    def __init__(self, db: Database, advertised: list[str], machine_url: str = ""):
+    def __init__(self, db: Database, advertised: list[str], machine_url: str = "", journal_days: int = 365):
         self.db = db
+        # Журнал парка (C3): срок хранения обнаружений и время последней чистки
+        self.journal_days = journal_days
+        self._journal_cleaned = 0
         # Адрес машины на портале с подстановкой {host}; пусто — без домена
         self.machine_url = machine_url
         # Адреса сервера для пула агентов: «host:port» по домену и IP
@@ -584,6 +610,94 @@ class Fleet:
         self._card_changed(machine_id)
         return self.machine(machine_id)
 
+    # ── Журнал парка (C3, ADR 0010) ──
+
+    def journal_start(self, conn: Conn) -> None:
+        # Курсор досылки агенту: после подключения принятой машины и после заведения карточки
+        if not conn.machine_id or not self.current(conn):
+            return
+        row = self.db.one("SELECT journal_seq, journal_since FROM machines WHERE id=? AND key_fp=?", (conn.machine_id, conn.fp))
+        if row:
+            conn.send({"t": "journal", "after": row["journal_seq"], "since": row["journal_since"]}, key="journal")
+
+    def detections(self, conn: Conn, message: dict) -> None:
+        # Пачка закрытых обнаружений: запись поверх прежней (поздняя оценка оператора), курсор — номер пачки, ответ агенту.
+        # Испорченная запись пропускается, пачка принимается
+        seq = _int(message.get("seq"), 0, 2 ** 62)
+        if not conn.machine_id or seq is None or not self.current(conn):
+            return
+        items = message.get("items") if isinstance(message.get("items"), list) else []
+        now = now_ms()
+        rows = []
+        for item in items[:JOURNAL_BATCH_MAX]:
+            row = clean_detection(item)
+            if row:
+                rows.append((conn.machine_id, *row, now))
+        with self.db.tx() as tx:
+            if not tx.execute("SELECT 1 FROM machines WHERE id=? AND key_fp=? AND state='active'", (conn.machine_id, conn.fp)).fetchone():
+                return
+            tx.executemany(
+                "INSERT INTO fleet_detections(machine_id, det_id, started_at, ended_at, class, superclass, color, camera, zone_id, "
+                "zone_name, zone_priority, zone_color, lat, lon, verdict, verdict_note, verdict_at, received_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(machine_id, det_id, started_at) DO UPDATE SET "
+                "ended_at=excluded.ended_at, class=excluded.class, superclass=excluded.superclass, color=excluded.color, "
+                "camera=excluded.camera, zone_id=excluded.zone_id, zone_name=excluded.zone_name, zone_priority=excluded.zone_priority, "
+                "zone_color=excluded.zone_color, lat=excluded.lat, lon=excluded.lon, verdict=excluded.verdict, "
+                "verdict_note=excluded.verdict_note, verdict_at=excluded.verdict_at, received_at=excluded.received_at", rows)
+            tx.execute("UPDATE machines SET journal_seq=? WHERE id=?", (seq, conn.machine_id))
+        conn.send({"t": "detections_ack", "seq": seq})
+        if rows:
+            self.publish("detections")
+
+    def clean_journal(self) -> None:
+        # Раз в час: обнаружения старше срока хранения удаляются
+        if time.monotonic() - self._journal_cleaned < 3600 and self._journal_cleaned:
+            return
+        self._journal_cleaned = time.monotonic()
+        with self.db.tx() as tx:
+            gone = tx.execute("DELETE FROM fleet_detections WHERE started_at < ?", (now_ms() - self.journal_days * 86_400_000,)).rowcount
+        if gone:
+            logger.info("Fleet journal: %s detections older than %s days removed", gone, self.journal_days)
+
+    def journal(self, machine_id: Optional[int] = None, start: Optional[int] = None, end: Optional[int] = None,
+                cls: Optional[str] = None, zone: Optional[str] = None, before: Optional[tuple[int, int, int]] = None,
+                limit: int = 100) -> dict:
+        # Обнаружения парка, новые сверху; before — (начало, машина, номер) последней показанной записи для следующей страницы
+        where, args = [], []
+        for clause, value in (("d.machine_id=?", machine_id), ("d.started_at>=?", start), ("d.started_at<?", end),
+                              ("d.class=?", cls), ("d.zone_name=?", zone)):
+            if value is not None:
+                where.append(clause)
+                args.append(value)
+        filters = list(where)
+        if before:
+            where.append("(d.started_at, d.machine_id, d.det_id) < (?, ?, ?)")
+            args.extend(before)
+        text = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = self.db.query(
+            f"SELECT d.*, m.identity_json, m.card_json, m.host_name FROM fleet_detections d JOIN machines m ON m.id = d.machine_id "
+            f"{text} ORDER BY d.started_at DESC, d.machine_id DESC, d.det_id DESC LIMIT ?", (*args, max(1, min(limit, 500))))
+        names = {}
+        items = []
+        for row in rows:
+            if row["machine_id"] not in names:
+                names[row["machine_id"]] = display_name(machine_identity(row), row["host_name"])
+            items.append({
+                "machine_id": row["machine_id"], "machine": names[row["machine_id"]], "id": row["det_id"],
+                "started_at": row["started_at"], "ended_at": row["ended_at"], "class": row["class"], "superclass": row["superclass"],
+                "color": row["color"], "camera": row["camera"],
+                "zone": {"id": row["zone_id"], "name": row["zone_name"], "priority": row["zone_priority"], "color": row["zone_color"] or None}
+                if row["zone_id"] else None,
+                "lat": row["lat"], "lon": row["lon"], "verdict": row["verdict"], "verdict_note": row["verdict_note"],
+                "verdict_at": row["verdict_at"],
+            })
+        base = f"WHERE {' AND '.join(filters)}" if filters else ""
+        filter_args = args[:len(filters)]
+        total = self.db.one(f"SELECT COUNT(*) AS n FROM fleet_detections d {base}", tuple(filter_args))["n"]
+        classes = [r["class"] for r in self.db.query("SELECT DISTINCT class FROM fleet_detections WHERE class != '' ORDER BY class")]
+        zones = [r["zone_name"] for r in self.db.query("SELECT DISTINCT zone_name FROM fleet_detections WHERE zone_name != '' ORDER BY zone_name")]
+        return {"items": items, "total": total, "classes": classes, "zones": zones, "days": self.journal_days}
+
     # ── Карточки ──
 
     def card_of(self, machine_id: int) -> dict:
@@ -694,6 +808,7 @@ class Fleet:
         if state == "on" and machine_id:
             conn.machine_id, conn.request_id = machine_id, None
             conn.send({"t": "state", "state": "on", "card": self.card_of(machine_id)})
+            self.journal_start(conn)
         else:
             conn.send({"t": "state", "state": state})
             self._drop(fp)
@@ -805,7 +920,7 @@ class Fleet:
             raise FleetError("Request is waiting" if row["state"] == "wait" else "Request is rejected", 409)
         return row
 
-    def accept(self, request_id: int, admin: dict, key_fp: str, org: str, note: str, host_name: str) -> dict:
+    def accept(self, request_id: int, admin: dict, key_fp: str, org: str, note: str, host_name: str, journal_days: int = 7) -> dict:
         with self.db.tx() as tx:
             row = self._request(tx, request_id, key_fp, "wait")
             if tx.execute("SELECT 1 FROM machines WHERE key_fp=?", (row["key_fp"],)).fetchone():
@@ -813,11 +928,13 @@ class Fleet:
             host_name = self._check_host(tx, host_name)
             machine_id = tx.execute(
                 "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip, key_by, key_at, "
-                "card_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "card_json, journal_since) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["key_fp"], row["identity_json"], _text(org, 200), _text(note, 2000), host_name, admin["login"], now_ms(),
                  row["last_seen_at"], row["ip"], admin["login"], now_ms(),
                  # Карточка начинается с того, что машина прислала: это уже в её паспорте, отправлять нечего
-                 dumps(clean_card(load_identity(row["identity_json"])["machine"])))).lastrowid
+                 dumps(clean_card(load_identity(row["identity_json"])["machine"])),
+                 # Журнал парка: прошлый журнал машины — на заданное число дней до заведения карточки
+                 max(0, now_ms() - max(0, min(journal_days, 365)) * 86_400_000))).lastrowid
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "machine_create", admin, machine_id, name=display_name(load_identity(row["identity_json"]), host_name),
                          key=row["key_fp"], host_name=host_name)
@@ -842,9 +959,10 @@ class Fleet:
             seen = max(row["last_seen_at"], fresh.last_beat_ms) if fresh else row["last_seen_at"]
             # Карточка остаётся серверной (ADR 0009): машина с новым ключом получит её в паспорт; запросы прежней машины
             # снимаются
+            # Журнал парка: у машины с новым ключом свой журнал — курсор с начала, обнаружения с момента привязки
             tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=?, key_by=?, key_at=?, card_applied_rev=0, "
-                       "card_request_json=NULL, card_resolved_json=NULL WHERE id=?",
-                       (row["key_fp"], row["identity_json"], row["ip"], seen, admin["login"], now_ms(), machine_id))
+                       "card_request_json=NULL, card_resolved_json=NULL, journal_seq=0, journal_since=? WHERE id=?",
+                       (row["key_fp"], row["identity_json"], row["ip"], seen, admin["login"], now_ms(), now_ms(), machine_id))
             tx.execute("DELETE FROM snapshots WHERE machine_id=?", (machine_id,))
             # Ход доставки присылала прежняя машина
             tx.execute("DELETE FROM deliveries WHERE machine_id=?", (machine_id,))

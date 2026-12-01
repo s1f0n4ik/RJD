@@ -155,7 +155,7 @@ class Monitor:
         ca.renew_if_needed(settings.data_dir, settings.domain, settings.ips)
         turn.render(settings)
         self.load_certs()
-        fleet = Fleet(self.db, settings.advertise, settings.machine_url)
+        fleet = Fleet(self.db, settings.advertise, settings.machine_url, settings.journal_days)
         catalog = Catalog(settings, self.db, fleet)
         app = create_app(settings, self.db, fleet, own_ca=lambda: self.portal_own_ca, catalog=catalog)
         server = uvicorn.Server(uvicorn.Config(

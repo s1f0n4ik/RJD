@@ -94,6 +94,13 @@ export interface ApiMachine {
     auto_update?: boolean;
 }
 export interface CardFields { series: string; serial: string; imei: string }
+// Запись журнала парка (C3): закрытое обнаружение машины с цветами на момент обнаружения
+export interface FleetDetection {
+    machine_id: number; machine: string; id: number; started_at: number; ended_at: number | null;
+    class: string; superclass: string; color: string; camera: string;
+    zone: { id: number; name: string; priority: number | null; color: string | null } | null;
+    lat: number | null; lon: number | null; verdict: string; verdict_note: string; verdict_at: number | null;
+}
 export const CARD_LABELS: [keyof CardFields, string][] = [['series', 'Вид'], ['serial', 'Заводской номер'], ['imei', 'IMEI']];
 
 // Порядок тегов выпуска, как у службы обновлений и агента: ГГГГ-ММ-ДД-ЧЧММ-sha, у старых ГГГГ-ММ-ДД-sha
