@@ -9,7 +9,7 @@ import type { ConfigSummary, StreamTile, TileFit, VideoStream, ZoneDef, ZonePoly
 import { signalingWsUrl } from '../../services/devices';
 import { CanvasGridModal, type GridCell } from './CanvasGridModal';
 import { ratio, viewFor, type EditorCamera } from './editor-cameras';
-import { modelQuant, modelSize, modelTask, plural, zoneCount } from './model-desc';
+import { isClassZone, modelQuant, modelSize, modelTask, plural, zoneCount, type CatalogZone } from './model-desc';
 import {
     borderRuns, cellRect, clamp, cropForCell, edges, moveCrop, resizeCrop, svgPoint, tileAt, tileCell, tileDst,
     withCamerasOnly, zoomCrop, type Cell, type Crop, type Handle, type Rect,
@@ -49,7 +49,7 @@ interface StreamEditorProps {
     isNew: boolean;
     configs: ConfigSummary[];
     /** Каталоги зон по конфигурациям */
-    zonesBy: Record<string, ZoneDef[]>;
+    zonesBy: Record<string, CatalogZone[]>;
     cameras: EditorCamera[];
     /** Конфигурации слотов на этом потоке */
     slotConfigs: string[];
@@ -108,7 +108,9 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
 
     const config = configs.find(c => c.id === configId) ?? null;
     const catalog = zonesBy[configId] ?? [];
-    const curZone = catalog.some(z => z.id === zs.zone) ? zs.zone : catalog[0]?.id ?? 0;
+    // Зону из класса задаёт модель: рисовать можно только остальные
+    const drawable = catalog.filter(z => !isClassZone(z));
+    const curZone = drawable.some(z => z.id === zs.zone) ? zs.zone : drawable[0]?.id ?? 0;
 
     const dirty = JSON.stringify(S) !== saved || !created;
     const selIdx = tileAt(S, sel.r, sel.c);
@@ -168,7 +170,7 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
         setConfigId(id);
         session.reopen(sRef.current, id);
         setZs(NO_ZONE_EDIT);
-        if (!zonesBy[id]?.length) setMode('win');
+        if (!zonesBy[id]?.some(z => !isClassZone(z))) setMode('win');
     };
 
     // ── Зоны ──
@@ -198,6 +200,7 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
 
     // Выбран контур — меняется его зона, иначе зона нового контура
     const pickZone = (id: number) => {
+        if (!drawable.some(z => z.id === id)) return;
         if (zs.poly != null && polys[zs.poly]) {
             setPolys(polys.map((p, i) => (i === zs.poly ? { ...p, zone: id } : p)), true);
             setZs({ zone: id });
@@ -209,7 +212,9 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
         setZs({ poly: null, draw: null });
     };
 
-    const zonesBlocked = !catalog.length ? `В конфигурации «${config?.name || configId}» зон нет` : !streamCams.length ? 'Поставьте камеру в полотно' : null;
+    const zonesBlocked = !catalog.length ? `В конфигурации «${config?.name || configId}» зон нет`
+        : !drawable.length ? `Все зоны конфигурации «${config?.name || configId}» заданы классами`
+        : !streamCams.length ? 'Поставьте камеру в полотно' : null;
     const toggleZones = () => {
         if (mode === 'zones') { setMode('win'); setZs(NO_ZONE_EDIT); return; }
         if (zonesBlocked) return;
@@ -474,7 +479,12 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
 
                     {zonesOn ? (
                         <div className="ve-zrow">
-                            {catalog.map((z, i) => (
+                            {catalog.map((z, i) => isClassZone(z) ? (
+                                // Фишка на своём месте, чтобы номера совпадали с конфигурацией
+                                <span key={z.id} className="ve-zc is-cls" data-tip={`Задаётся классом «${z.className ?? z.class}» в конфигурации`}>
+                                    <b>{i + 1}</b><Icon name="link" size={12} /><span>{z.name}</span>
+                                </span>
+                            ) : (
                                 <button key={z.id} className={`ve-zc${zoneOn(z) ? ' is-on' : ''}`} style={{ '--z': z.color } as React.CSSProperties} onClick={() => pickZone(z.id)}>
                                     <b>{i + 1}</b><i className="zone-g" /><span>{z.name}</span>
                                 </button>
@@ -596,7 +606,9 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                         {/* Легенда зон поверх полотна: подвал не растёт, полотно не прыгает */}
                         {zonesOn && catalog.length > 0 && (
                             <div className="ve-leg">
-                                {catalog.map((z, i) => (
+                                {catalog.map((z, i) => isClassZone(z) ? (
+                                    <span key={z.id} className="is-cls"><b>{i + 1}</b><Icon name="link" size={11} />{z.name}<em>по классу</em></span>
+                                ) : (
                                     <span key={z.id}><i className="zone-g" style={{ '--z': z.color } as React.CSSProperties} /><b>{i + 1}</b>{z.name}</span>
                                 ))}
                             </div>

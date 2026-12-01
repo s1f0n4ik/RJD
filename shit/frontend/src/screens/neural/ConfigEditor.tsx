@@ -6,7 +6,7 @@ import { Select } from '../../app/Select';
 import type { ClassDef, ModelFile, ModelPackage, NeuralConfig, SuperclassDef, TrackerConfig, TrackerType, ZoneDef } from '../../features/neural/api/types';
 import { ClassModal } from './ClassModal';
 import { ColorSwatch } from './ColorPicker';
-import { modelMb, modelOf, modelOfPackage, modelQuant, modelTask } from './model-desc';
+import { isSegModel, modelMb, modelOf, modelOfPackage, modelQuant, modelTask } from './model-desc';
 
 // Поле трекера: ключ конфигурации, подпись, знаков после запятой, пределы
 interface TrackerField { key: string; label: string; digits: number; min?: number; max?: number }
@@ -59,7 +59,17 @@ export type OwnClasses = Pick<NeuralConfig, 'classes' | 'superclasses'>;
 
 const fmtSize = (bytes: number) => bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(1)} МБ` : `${Math.round(bytes / 1024)} КБ`;
 
-export function ConfigEditor({ value, onChange, creating, id, onIdChange, idError, models, onUploadModel, trackerTypes, saved, own, onOwn }: ConfigEditorProps) {
+// Зона без класса: ключа нет совсем, мастер принимает только существующий класс
+const withoutClass = ({ class: _, ...zone }: ZoneDef): ZoneDef => zone;
+
+// Класс удалили или его унесла новая модель — зона снова рисуется в потоках
+const dropLostZoneClasses = (cfg: NeuralConfig): NeuralConfig =>
+    cfg.zones?.some(z => z.class != null && !(z.class in cfg.classes))
+        ? { ...cfg, zones: cfg.zones.map(z => (z.class != null && !(z.class in cfg.classes) ? withoutClass(z) : z)) }
+        : cfg;
+
+export function ConfigEditor({ value, onChange: emit, creating, id, onIdChange, idError, models, onUploadModel, trackerTypes, saved, own, onOwn }: ConfigEditorProps) {
+    const onChange = (next: NeuralConfig) => emit(dropLostZoneClasses(next));
     const fileRef = useRef<HTMLInputElement>(null);
     const [uploading, setUploading] = useState(false);
     const [uploadErr, setUploadErr] = useState<string | null>(null);
@@ -74,6 +84,9 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
 
     // Описание из манифеста .rjdm выбранной модели
     const pkg = models.find(m => m.path === value.model_path)?.package;
+    // Задача модели для зон из классов: null — модель не прочитана
+    const desc = modelOf(value.model, value.model_path) ?? (pkg ? modelOfPackage(pkg, value.model_path) : null);
+    const task: ModelTask = !desc ? null : isSegModel(desc) ? 'seg' : 'det';
 
     // Классы и суперклассы из манифеста, свои откладываются; название конфигурации — только если его ещё нет
     const fromPackage = (cfg: NeuralConfig, p: ModelPackage): NeuralConfig => {
@@ -209,7 +222,7 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
                                 </div>
                             </div>
                         </div>
-                        <Zones value={value} onChange={onChange} saved={saved} />
+                        <Zones value={value} onChange={onChange} saved={saved} task={task} />
                     </div>
                     <div className="nvb">
                         <div className="blk-h">
@@ -315,11 +328,57 @@ function ModelSheet({ value, pkg, size, onFill }: { value: NeuralConfig; pkg?: M
     );
 }
 
+// Задача модели: сегментация, детекция, null — модель не прочитана
+type ModelTask = 'seg' | 'det' | null;
+
+const ZONE_THR_TIP = 'Доля рамки или маски внутри зоны; 0 % — хватает пикселя';
+const CLASS_THR_TIP = 'Доля полосы у низа рамки объекта в зоне; 0 % — хватает пикселя';
+const CLASS_LOCK_TIP: Record<'det' | 'unknown', string> = {
+    det: 'Модель без масок: зона из класса работает только с сегментацией',
+    unknown: 'Задача модели неизвестна: класс можно назначить, когда плата прочтёт модель в слоте',
+};
+const CLASS_LOST_TIP: Record<'det' | 'unknown', string> = {
+    det: 'Модель без масок: класс зоны не сработает. Снимите его или верните модель сегментации',
+    unknown: 'Задача модели неизвестна: класс зоны сработает, только если это сегментация',
+};
+
+// ── Класс зоны: зона — маска класса на каждом кадре; выбрать можно только у модели сегментации ──
+function ZoneClass({ zones, i, classes, task, onPick }: { zones: ZoneDef[]; i: number; classes: NeuralConfig['classes']; task: ModelTask; onPick: (cls: string) => void }) {
+    const zone = zones[i];
+    const own = zone.class ?? '';
+    const cls = own ? classes[own] : undefined;
+    const why = task === 'seg' ? null : task === 'det' ? 'det' : 'unknown';
+    const ids = Object.keys(classes).sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+    const options = [
+        { value: '', label: 'Рисуется в потоках', hint: 'многоугольники в видеопотоках' },
+        ...ids.map(id => {
+            const other = zones.findIndex((z, j) => j !== i && z.class === id);
+            return {
+                value: id,
+                label: classes[id].name || 'без названия',
+                color: classes[id].color,
+                hint: why ? (why === 'det' ? 'модель без масок' : 'задача модели неизвестна') : other >= 0 ? `уже у зоны ${other + 1} «${zones[other].name}»` : `класс ${id}`,
+                disabled: !!why || other >= 0,
+            };
+        }),
+    ];
+    // Цветную метку выбранного класса ставит сам выбор
+    const display = cls ? cls.name || 'без названия' : <span className="muted">рисуется в потоках</span>;
+    // Без сегментации класс не выбрать; уже стоящий подсвечен и снимается
+    const tip = why ? (own ? CLASS_LOST_TIP[why] : CLASS_LOCK_TIP[why]) : undefined;
+    return (
+        <span className={`nv-zcls${why && own ? ' is-warn' : ''}`} data-tip={tip}>
+            <Select value={own} options={options} display={display} disabled={!!why && !own} onChange={onPick} />
+        </span>
+    );
+}
+
 // ── Зоны: приоритет — место в списке, id с 1 не меняется ──
-function Zones({ value, onChange, saved }: { value: NeuralConfig; onChange: (next: NeuralConfig) => void; saved: NeuralConfig | null }) {
+function Zones({ value, onChange, saved, task }: { value: NeuralConfig; onChange: (next: NeuralConfig) => void; saved: NeuralConfig | null; task: ModelTask }) {
     const zones = value.zones ?? [];
     const set = (next: ZoneDef[]) => onChange({ ...value, zones: next });
     const patchZone = (i: number, p: Partial<ZoneDef>) => set(zones.map((z, j) => (j === i ? { ...z, ...p } : z)));
+    const pickClass = (i: number, cls: string) => set(zones.map((z, j) => (j !== i ? z : cls ? { ...z, class: cls } : withoutClass(z))));
     const move = (i: number, d: number) => {
         const next = [...zones];
         [next[i], next[i + d]] = [next[i + d], next[i]];
@@ -338,16 +397,18 @@ function Zones({ value, onChange, saved }: { value: NeuralConfig; onChange: (nex
                 {zones.length === 0 ? <div className="nv-zempty">Зон нет</div> : (
                     <div className="nv-zl">
                         <div className="nv-zh">
-                            <span>№</span><span /><span>Название</span><span />
-                            <span data-tip="Доля рамки или маски внутри зоны; 0 % — хватает пикселя">Порог</span><span /><span />
+                            <span>№</span><span /><span>Название</span>
+                            <span data-tip="Класс модели, маска которого и есть зона. Такую зону не рисуют в видеопотоках">Класс</span><span />
+                            <span data-tip={ZONE_THR_TIP}>Порог</span><span /><span />
                         </div>
                         {zones.map((z, i) => (
                             <div key={z.id} className="nv-zr" style={{ '--z': z.color } as React.CSSProperties}>
                                 <span className="no">{i + 1}</span>
                                 <ColorSwatch color={z.color} onChange={color => patchZone(i, { color })} />
                                 <input className="nm" value={z.name} placeholder="Название" aria-label="Название зоны" onChange={e => patchZone(i, { name: e.target.value })} />
+                                <ZoneClass zones={zones} i={i} classes={value.classes} task={task} onPick={cls => pickClass(i, cls)} />
                                 <span className="zid">id {z.id}</span>
-                                <span className="thr">
+                                <span className="thr" data-tip={z.class != null ? CLASS_THR_TIP : undefined}>
                                     <NumField bare label="Порог, %" value={Math.round(z.threshold * 100)} step={1} min={0} max={100} digits={0}
                                         onCommit={v => patchZone(i, { threshold: v / 100 })} />
                                     <em>%</em>
@@ -623,6 +684,7 @@ function Classes({ value, onChange }: { value: NeuralConfig; onChange: (next: Ne
                                                 key={id}
                                                 id={id}
                                                 cls={c}
+                                                zone={(value.zones ?? []).find(z => z.class === id)}
                                                 selected={editing?.id === id}
                                                 dragging={dragId === id}
                                                 onOpen={origin => setEditing({ id, origin })}
@@ -655,6 +717,8 @@ function Classes({ value, onChange }: { value: NeuralConfig; onChange: (next: Ne
 interface ClassChipProps {
     id: string;
     cls: ClassDef;
+    /** Зона, которую задаёт класс */
+    zone?: ZoneDef;
     selected: boolean;
     dragging: boolean;
     onOpen: (origin: HTMLElement) => void;
@@ -662,7 +726,7 @@ interface ClassChipProps {
     onDragEnd: () => void;
 }
 
-function ClassChip({ id, cls, selected, dragging, onOpen, onDragStart, onDragEnd }: ClassChipProps) {
+function ClassChip({ id, cls, zone, selected, dragging, onOpen, onDragStart, onDragEnd }: ClassChipProps) {
     return (
         <button
             type="button"
@@ -675,6 +739,11 @@ function ClassChip({ id, cls, selected, dragging, onOpen, onDragStart, onDragEnd
         >
             <i className="sw-col" style={{ background: cls.color }} />
             <span className={`t${cls.name ? '' : ' is-empty'}`}>{cls.name || 'без названия'}</span>
+            {zone && (
+                <span className="zone-tag" style={{ '--z': zone.color } as React.CSSProperties} data-tip={`Класс задаёт зону «${zone.name}»: в трекер, журнал и протоколы не уходит`}>
+                    <i className="zone-g" />зона · {zone.name}
+                </span>
+            )}
             <span className="num">{id.padStart(2, '0')}</span>
         </button>
     );

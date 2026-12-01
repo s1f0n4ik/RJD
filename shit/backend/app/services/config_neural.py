@@ -22,6 +22,9 @@ def zones_error(cfg: dict) -> Optional[str]:
     if not isinstance(cfg["zones"], list):
         return "zones must be array"
     ids = set()
+    # Зона из класса: ключ класса конфигурации, один класс — не больше чем у одной зоны
+    classes = cfg.get("classes") if isinstance(cfg.get("classes"), dict) else {}
+    taken = set()
     for zone in cfg["zones"]:
         if not isinstance(zone, dict):
             return "zone must be object"
@@ -34,6 +37,13 @@ def zones_error(cfg: dict) -> Optional[str]:
         threshold = zone.get("threshold")
         if "threshold" in zone and (isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1):
             return "zone threshold must be in 0..1"
+        if "class" in zone:
+            cls = zone["class"]
+            if not isinstance(cls, str) or cls not in classes:
+                return f"zone {zone_id} class {cls!r} is not in classes"
+            if cls in taken:
+                return f"class {cls!r} is used by more than one zone"
+            taken.add(cls)
     return None
 
 

@@ -7,10 +7,10 @@ import { useSystem } from '../../app/SystemContext';
 import { ConfirmModal } from '../../features/birdview/components/common/ConfirmModal';
 import { useToast } from '../../app/Toast';
 import { neuralApi } from '../../features/neural/api/client';
-import type { ConfigSummary, PlacedStream, VideoStream, ZoneDef } from '../../features/neural/api/types';
+import type { ConfigSummary, PlacedStream, VideoStream } from '../../features/neural/api/types';
 import type { Device } from '../../services/devices';
 import { loadEditorCameras, type EditorCamera } from './editor-cameras';
-import { modelQuant, modelSize, plural } from './model-desc';
+import { catalogOf, modelQuant, modelSize, plural, type CatalogZone } from './model-desc';
 import { DeviceLine } from './parts';
 import { cellRect, freeCells, tileCell } from './stream-geometry';
 import { freeId } from './stream-id';
@@ -37,7 +37,7 @@ export function VideoStreamsScreen() {
     const [cameras, setCameras] = useState<EditorCamera[]>([]);
     // Конфигурации слотов по потокам
     const [usage, setUsage] = useState<Record<string, string[]>>({});
-    const [zonesBy, setZonesBy] = useState<Record<string, ZoneDef[]>>({});
+    const [zonesBy, setZonesBy] = useState<Record<string, CatalogZone[]>>({});
     const [toDelete, setToDelete] = useState<PlacedStream | null>(null);
     const [creating, setCreating] = useState(false);
 
@@ -52,7 +52,7 @@ export function VideoStreamsScreen() {
         const map: Record<string, string[]> = {};
         for (const s of slots) map[s.stream_id] = [...(map[s.stream_id] ?? []), s.config_id];
         setUsage(map);
-        const zones = await Promise.all(cfgs.map(c => neuralApi.getConfiguration(c.id).then(full => [c.id, full.zones ?? []] as const).catch(() => [c.id, []] as const)));
+        const zones = await Promise.all(cfgs.map(c => neuralApi.getConfiguration(c.id).then(full => [c.id, catalogOf(full)] as const).catch(() => [c.id, []] as const)));
         setZonesBy(Object.fromEntries(zones));
     }, []);
 

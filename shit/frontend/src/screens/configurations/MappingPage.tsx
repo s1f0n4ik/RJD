@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon, type IconName } from '../../app/Icons';
 import { Modal } from '../../app/Modal';
 import { EASE_OUT, reducedMotion } from '../../app/motion';
@@ -59,6 +59,8 @@ interface ClassRow {
     cargo: boolean;
     fromGroup: boolean;
     changed: boolean;
+    // Класс задаёт зону: его обнаружения до мастера не доходят, сопоставлять нечего
+    zone?: NeuralModel['zones'][number];
 }
 
 function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefined, model: NeuralModel, dicts: Dictionaries): ClassRow[] {
@@ -71,6 +73,8 @@ function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefi
         const group = place >= 0 ? model.superclasses[place] : undefined;
         const id = String(cls.id);
         const changed = t.classes[id] !== b.classes[id];
+        const zone = model.zones.find((z) => z.class === id);
+        if (zone) return { cls, group, place, own: t.classes[id], cargo: false, fromGroup: false, changed, sent: false, zone };
         if (kzt && group) {
             const cargo = group.key === kzt.cargo_superclass;
             const code = autoNo(t.superclasses, place);
@@ -214,6 +218,9 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                                     <span className="mp-grp">
                                         {zone.id > 0 && <i style={{ background: zone.color || NEUTRAL }} />}
                                         {zone.name}
+                                        {'class' in zone && zone.class != null && (
+                                            <span className="tag">по классу «{model.classes.find((c) => String(c.id) === zone.class)?.name ?? zone.class}»</span>
+                                        )}
                                     </span>
                                     <span className="num mp-muted">{zone.id}</span>
                                     <NumberSelect
@@ -276,6 +283,16 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
         );
 
     const outcome = (row: ClassRow): ReactNode => {
+        if (row.zone)
+            return (
+                <span className="mp-zone-out">
+                    <span className="zone-tag" style={{ '--z': row.zone.color || NEUTRAL } as CSSProperties}>
+                        <i className="zone-g" />
+                        {row.zone.name}
+                    </span>
+                    зона — не отправляется
+                </span>
+            );
         if (row.cargo) {
             const slot = kzt!.cargo.indexOf(row.cls.name);
             return (

@@ -22,7 +22,8 @@ export interface NeuralModel {
     sources?: { name: string; cameras: string[]; slot: string }[];
     classes: { id: number; name: string; superclass: string }[];
     superclasses: { key: string; name: string; color: string }[];
-    zones: { id: number; name: string; color: string }[];
+    /** class — ключ класса зоны из класса: его обнаружения мастеру не приходят */
+    zones: { id: number; name: string; color: string; class?: string }[];
 }
 
 export const NEUTRAL = '#878c97';

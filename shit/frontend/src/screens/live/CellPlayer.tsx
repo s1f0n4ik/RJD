@@ -15,7 +15,7 @@ import {
     type PlayerStats,
     type PlayerStatus,
 } from '../../components/webrtc/useWebRTCPlayer';
-import { drawDetections, markForSource, type Detection, type Track } from '../../components/webrtc/detections';
+import { drawDetections, markForSource, type Detection, type FrameZone, type Track } from '../../components/webrtc/detections';
 import type { ViewStream } from './sources';
 import { formatDeviceDate, formatDeviceTime } from '../../app/useDeviceClock';
 import { Icon } from '../../app/Icons';
@@ -47,6 +47,8 @@ interface FSourceFrame {
     name: string;
     detections: Detection[];
     tracks: Track[];
+    /** Зоны из классов на этом кадре */
+    zones: FrameZone[];
     at: number;
     /** Отставание рамок от кадра на плате; null — прошивка его не шлёт */
     lagMs: number | null;
@@ -156,6 +158,7 @@ export function CellPlayer({
             const meta = msg.meta as {
                 detections?: Detection[];
                 tracks?: Track[];
+                zones?: FrameZone[];
                 source?: string;
                 source_name?: string;
                 lag_ms?: number;
@@ -171,6 +174,8 @@ export function CellPlayer({
                 name: meta?.source_name || id,
                 detections,
                 tracks,
+                // Прошивка без зон из классов поля не шлёт
+                zones: Array.isArray(meta?.zones) ? meta.zones : [],
                 at: performance.now(),
                 lagMs: typeof meta?.lag_ms === 'number' ? meta.lag_ms : null,
                 fps: typeof meta?.fps === 'number' ? meta.fps : 0,
@@ -287,7 +292,7 @@ export function CellPlayer({
                 ? frame.tracks.map(t => ({ ...t, mark: markForSource(id) }))
                 : frame.tracks));
 
-            drawDetections(canvas, videoRef.current, detections, tracks);
+            drawDetections(canvas, videoRef.current, detections, tracks, live.flatMap(([, frame]) => frame.zones));
 
             const legendKey = marked ? JSON.stringify(live.map(([id, frame]) => [id, frame.name])) : '';
             if (legendKey !== legendKeyRef.current) {
