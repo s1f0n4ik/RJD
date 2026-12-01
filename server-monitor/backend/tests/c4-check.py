@@ -303,6 +303,18 @@ async def scenario(root: Path, ports: dict, master: Master) -> None:
     await mode("off")
     await b2.until(lambda: next(iter(catalog.fleet.live.values())).offered_profile is None, timeout=STEP_S, what="offer withdrawn")
 
+    # Веса прямо на машину из карточки: следующая ревизия от базы машины (r1) только для неё — в каталоге её нет; при
+    # «Выключено» доставляется один файл весов и применяется без кнопки; применённая больше не предлагается
+    direct_model = rjdm(b"RKNN-direct" * 4000)
+    weights_before = fetches.count("weights")
+    answer = await upload(direct_model, f"/_monitor/api/machines/{machine_id}/direct/weights?config=n1", "rail-3.rjdm")
+    assert answer.status_code == 200 and answer.json()["item"]["revision"] == 5, answer.text
+    assert len((await portal.get("/_monitor/api/releases")).json()["profiles"][0]["revisions"]) == 4, "direct weights went to the catalog"
+    await b2.until(lambda: applied(5), timeout=STEP_S, what="direct weights applied without a button")
+    assert fetches.count("weights") == weights_before + 1 and master.derived[-1]["weights"]["n1"]["sha256"] == sha(direct_model), master.derived
+    view = (await portal.get(f"/_monitor/api/machines/{machine_id}/direct")).json()
+    assert view["profile"] is None and view["base"]["revision"] == 5 and view["configs"][0]["file"] == "rail-3.rjdm", view
+
     await portal.aclose()
     run.cancel()
     await b2.stop_agent(task)

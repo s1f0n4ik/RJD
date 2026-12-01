@@ -420,7 +420,13 @@ class Delivery:
         if kind == "install":
             what = message.get("what")
             offer = self.offers.get(what) if what in ("release", "profile") else None
-            if what not in ("release", "profile"):
+            if what == "revert":
+                # Откат на предыдущую версию (кнопка на портале или отозванный выпуск): предложения у него нет
+                if "revert" in self._commands and not self._commands["revert"].done():
+                    logger.info("Revert is already running, the command is skipped")
+                else:
+                    self._commands["revert"] = asyncio.create_task(self._revert(message))
+            elif what not in ("release", "profile"):
                 logger.warning(f"Install of unknown kind {what!r} skipped")
             elif self._offer_session[what] is not session:
                 logger.warning(f"Install of the {what} for an offer of another session, skipped")
@@ -779,6 +785,32 @@ class Delivery:
             detail = "установка с сервера запрещена на машине"
         self._set("release", offer, "delivered")
         return f"установка не запущена: {detail}"
+
+    async def _revert(self, message: dict) -> None:
+        # Штатный общий откат службы обновлений на предыдущую версию: только при «Разрешена» на машине и только с той
+        # версии, с которой его просил сервер (за это время машину могли обновить или уже откатить). Ход и ошибка — в
+        # снимке (раскатка и последняя ошибка службы обновлений)
+        source = message.get("from")
+        if not self.install_allowed():
+            logger.warning("Revert from the server: installation from the server is not allowed on the machine")
+            return
+        try:
+            status, update = await asyncio.to_thread(call, "GET", f"{report.UPDATER}/state", None, None, UPDATER_S)
+            system = (update.get("system") or {}) if status == 200 and isinstance(update, dict) else {}
+            if not system.get("prev") or system.get("version") != source:
+                logger.warning(f"Revert from the server for {source!r} skipped: the system is on {system.get('version')!r}, previous {system.get('prev')!r}")
+                return
+            if update.get("busy") or not self.install_allowed():
+                logger.warning("Revert from the server skipped: an update is running or installation is not allowed")
+                return
+            status, body = await asyncio.to_thread(call, "POST", f"{report.UPDATER}/revert", {}, None, UPDATER_S, {"X-Remote-Install": "1"})
+        except Unreachable as error:
+            logger.warning(f"Revert from the server: the update service did not answer: {error}")
+            return
+        if status == 200:
+            logger.info(f"Revert from {source} to {system['prev']} started from the server")
+        else:
+            logger.warning(f"Revert from the server is not started: {body}")
 
     # ── Профиль ──
 

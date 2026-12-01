@@ -11,6 +11,7 @@ from typing import Optional
 
 from monitor import audit
 from monitor.db import Database, now_ms
+from monitor.release_files import current_files, offer_view, release_key, versions
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,8 @@ class Conn:
     auto_sent: Optional[str] = None
     # «Доставлять и применять» (C4): ревизия профиля, применение которой уже запрошено в этом соединении
     auto_profile: Optional[str] = None
+    # Отозванный выпуск: версия, откат с которой уже запрошен в этом соединении
+    auto_revert: Optional[str] = None
 
     def __post_init__(self):
         self.last_beat_ms = self.saved_ms = self.connected_at
@@ -265,6 +268,8 @@ def clean_snapshot(message) -> dict:
         "disks": disks,
         "profile": clean_profile(message.get("profile")),
         "version": _text(message.get("version"), 64),
+        # Предыдущая версия машины — куда откатит служба обновлений; пусто — отката нет или агент прежней версии
+        "prev_version": _text(message.get("prev_version"), 64),
         "update": {"phase": _text(update.get("phase"), 40) or None, "target": _text(update.get("target"), 64) or None,
                    "last_error": {"phase": _text(error.get("phase"), 40), "board": _text(_dict(error.get("board")).get("id") or error.get("board"), 80),
                                   "text": _text(error.get("text"))} if isinstance(error, dict) else None},
@@ -721,7 +726,7 @@ class Fleet:
                 found[row["what"]] = {**body, "updated_at": row["updated_at"]}
         return found
 
-    def machine_view(self, row, snapshot_row=None, delivery_rows=()) -> dict:
+    def machine_view(self, row, snapshot_row=None, delivery_rows=(), files: Optional[list] = None, known: Optional[dict] = None) -> dict:
         conn = self.online(row["id"]) if row["state"] == "active" else None
         state = "disabled" if row["state"] != "active" else "on" if conn else "off"
         # Сведения с видом, номером и IMEI из карточки сервера; что лежит в паспорте машины — passport
@@ -739,6 +744,19 @@ class Fleet:
                 logger.warning("Snapshot of machine %s is unreadable: %s", row["id"], error)
             snapshot, broken = None, True
             found = [{"t": "снимок состояния не читается", "tone": "warn"}] if conn else []
+        delivery = self._delivery(delivery_rows)
+        version = snapshot.get("version") if snapshot and isinstance(snapshot.get("version"), str) else None
+        release = offer_view(current_files(self.db) if files is None else files, version, delivery["release"])
+        # Залитое прямо на машину из карточки идёт раньше каталога, пока не установлено
+        direct = self.db.one("SELECT * FROM direct_releases WHERE machine_id=?", (row["id"],))
+        if direct and not (version and release_key(version) >= release_key(direct["tag"])):
+            release = {"tag": direct["tag"], "version": direct["version"], "base": direct["base"], "sha256": direct["sha256"],
+                       "size": direct["size"], "missing": False, "direct": True}
+        # Номера выпусков (VERSION) по тегам, известным серверу; отозванный выпуск, на котором стоит машина
+        known = versions(self.db) if known is None else known
+        prev = snapshot.get("prev_version") if snapshot else ""
+        numbers = {"number": known["numbers"].get(version or ""), "prev": prev or None, "prev_number": known["numbers"].get(prev or ""),
+                   "recalled": known["recalled"].get(version or "") if version in known["recalled"] else None}
         return {
             "id": row["id"], "name": display_name(identity, row["host_name"]), "identity": identity,
             "org": row["org"], "note": row["note"], "host_name": row["host_name"], "state": state,
@@ -750,7 +768,11 @@ class Fleet:
             "snapshot": snapshot, "snapshot_at": snapshot_row["at"] if snapshot_row and not broken else None,
             "problems": found,
             # Профиль, назначенный на карточке (None — действующий на машине), и ход доставки с машины
-            "profile_key": row["profile_key"], "delivery": self._delivery(delivery_rows),
+            "profile_key": row["profile_key"], "delivery": delivery,
+            # Файл текущего выпуска, который достаётся машине по её версии; missing — подходящего файла нет
+            "release": release,
+            # Номер версии машины и предыдущей (куда откатит служба обновлений); recalled — причина отзыва её выпуска
+            "version": numbers,
             # Карточка (C1): правка ждёт машину, пока та не подтвердит номер правки; запрос на смену с машины
             "card": {"rev": row["card_rev"], "pending": row["card_rev"] > row["card_applied_rev"], "passport": passport,
                      "request": clean_request(load_object(row["card_request_json"]))},
@@ -764,7 +786,8 @@ class Fleet:
         deliveries: dict[int, list] = {}
         for row in self.db.query("SELECT machine_id, what, body_json, updated_at FROM deliveries"):
             deliveries.setdefault(row["machine_id"], []).append(row)
-        views = [self.machine_view(row, snapshots.get(row["id"]), deliveries.get(row["id"], ()))
+        files, known = current_files(self.db), versions(self.db)
+        views = [self.machine_view(row, snapshots.get(row["id"]), deliveries.get(row["id"], ()), files, known)
                  for row in self.db.query("SELECT * FROM machines")]
         return sorted(views, key=lambda v: (view_rank(v), v["name"].casefold(), v["id"]))
 

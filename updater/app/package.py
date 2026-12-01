@@ -62,6 +62,29 @@ def roles_of(manifest: dict) -> list[str]:
     return [role for role in ("minion", "master") if any(part["role"] == role for part in manifest["parts"])]
 
 
+LAYER_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def needed_layers(manifest: dict) -> dict[str, list[str]] | None:
+    # Слои образов, которых нет в файле: дельта берёт их с платы. None — манифест без описания образов (файлы до
+    # update-pack.py или чужой сборки): проверить можно только по версии
+    images = manifest.get("images")
+    if not isinstance(images, dict):
+        return None
+    needed: dict[str, list[str]] = {}
+    for role, entries in images.items():
+        if role not in ("minion", "master") or not isinstance(entries, list):
+            return None
+        own: set[str] = set()
+        for image in entries:
+            layers, shipped = (image.get("layers"), image.get("shipped")) if isinstance(image, dict) else (None, None)
+            if not isinstance(layers, list) or not isinstance(shipped, list) or not all(isinstance(x, str) and LAYER_RE.match(x) for x in layers):
+                return None
+            own |= set(layers) - set(shipped)
+        needed[role] = sorted(own)
+    return needed
+
+
 def receive(read: Callable[[int], bytes], length: int, dest: Path, part: dict) -> None:
     if length != part["size"]:
         raise PackageError(f"Part {part['path']}: size {length}, manifest says {part['size']}")

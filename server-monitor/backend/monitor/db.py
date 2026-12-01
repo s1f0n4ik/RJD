@@ -283,6 +283,48 @@ MIGRATIONS: list[str] = [
     ALTER TABLE profiles ADD COLUMN note TEXT NOT NULL DEFAULT '';
     ALTER TABLE profiles ADD COLUMN summary_json TEXT;
     """,
+    # Несколько файлов одного выпуска: полный, от постоянной базы, от предыдущего выпуска. Выпуск — тег, файл — тег и
+    # база (пусто у полного). Машине достаётся файл по её версии. prev — выпуск, собранный перед этим (цепочка сборок:
+    # выпуск не принимается, пока не загружен предыдущий; пусто — сборка без цепочки). version — номер выпуска из файла
+    # VERSION репозитория (пусто у сборок до нумерации). recalls — отозванные выпуски: не доставляются, машины на них
+    # откатываются на предыдущую версию. Залитое из карточки прямо на одну машину, мимо каталога: direct_releases — файл
+    # обновления до его установки; профили и веса — ревизии с machine_id (видны только ей), direct_done — применена или снята
+    """
+    CREATE TABLE releases_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tag TEXT NOT NULL,
+        base TEXT NOT NULL DEFAULT '',
+        prev TEXT NOT NULL DEFAULT '',
+        version TEXT NOT NULL DEFAULT '',
+        sha256 TEXT NOT NULL UNIQUE,
+        size INTEGER NOT NULL,
+        uploaded_at INTEGER NOT NULL,
+        uploaded_by TEXT NOT NULL,
+        UNIQUE (tag, base)
+    );
+    INSERT INTO releases_files(id, tag, base, sha256, size, uploaded_at, uploaded_by)
+        SELECT id, tag, base, sha256, size, uploaded_at, uploaded_by FROM releases;
+    DROP TABLE releases;
+    ALTER TABLE releases_files RENAME TO releases;
+    CREATE TABLE recalls (
+        tag TEXT PRIMARY KEY,
+        reason TEXT NOT NULL DEFAULT '',
+        at INTEGER NOT NULL,
+        by TEXT NOT NULL
+    );
+    CREATE TABLE direct_releases (
+        machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+        tag TEXT NOT NULL,
+        base TEXT NOT NULL DEFAULT '',
+        version TEXT NOT NULL DEFAULT '',
+        sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        uploaded_at INTEGER NOT NULL,
+        uploaded_by TEXT NOT NULL
+    );
+    ALTER TABLE profiles ADD COLUMN machine_id INTEGER;
+    ALTER TABLE profiles ADD COLUMN direct_done INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

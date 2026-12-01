@@ -4,12 +4,12 @@ import { Icon } from '@rjd/app/Icons';
 import { Modal, Switch } from '@rjd/app/Modal';
 import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
-import { API, api, ApiError } from '../api';
+import { API, api, ApiError, uploadFile } from '../api';
 import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
-import { CARD_LABELS, crd, date, dotTone, dur, profileText, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
+import { CARD_LABELS, compareReleases, crd, date, dotTone, dur, fileText, profileText, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, versionText, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
 import { ClassTag, ZoneTag } from './Detections';
 import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
 
@@ -290,6 +290,150 @@ function SshModal({ m, onClose }: { m: Machine; onClose: () => void }) {
     );
 }
 
+// Версия машины в шапке: номер выпуска (у выпусков без номера — дата и коммит), предыдущая (куда откатит служба
+// обновлений), отзыв выпуска или новый релиз для неё
+function HeadVersion({ m }: { m: Machine }) {
+    if (!m.ver) return null;
+    const v = m.api.version;
+    const offer = m.api.release;
+    const newer = offer && !offer.missing && compareReleases(m.ver, offer.tag) < 0 ? offer : null;
+    return (
+        <div className="ver" title={m.ver}>
+            <small>Версия</small>
+            <span className="row">
+                <b className="num">{versionText(m.ver, v?.number)}</b>
+                {v?.recalled != null ? <span className="tag is-err" title={v.recalled || undefined}>отозвана</span>
+                    : newer ? <span className="tag is-acc">есть {versionText(newer.tag, newer.version)}</span> : null}
+            </span>
+            {v?.prev ? <small>предыдущая {versionText(v.prev, v.prev_number)}</small> : null}
+        </div>
+    );
+}
+
+// Откат на предыдущую версию с сервера: штатный общий откат службы обновлений машины, без скачивания
+function RevertModal({ m, version, prev, onClose }: { m: Machine; version: string; prev: string; onClose: () => void }) {
+    const { reload } = useFleet();
+    const toast = useToast();
+    const alive = useAlive();
+    const [busy, setBusy] = useState(false);
+    const run = async () => {
+        setBusy(true);
+        try {
+            await api(`/machines/${m.id}/revert`, { method: 'POST', json: { version } });
+            toast('Команда отката отправлена', 'Машина проверит разрешение и запустит штатный откат; ход — в строке «Обновление»', 'ok');
+        } catch (err) {
+            toast('Откат не запущен', errorText(err), 'err');
+        }
+        void reload();
+        if (alive.current) onClose();
+    };
+    return (
+        <Modal title={`Откатить «${m.name}» на ${versionText(prev, m.api.version?.prev_number)}?`} onClose={onClose} className="sm-confirm"
+            footer={<><button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button>
+                <button className="btn btn--err" disabled={busy} onClick={() => void run()}>Откатить</button></>}>
+            <div className="modal-b"><p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                Служба обновлений машины вернёт все платы на предыдущую версию — образы ещё на машине, скачивать ничего не нужно.
+                Во время отката службы перезапускаются, видео и обнаружения прервутся. Чтобы машина не получила {versionText(version, m.api.version?.number)} снова,
+                отзовите этот выпуск на экране «Обновления».
+            </p></div>
+        </Modal>
+    );
+}
+
+// Файл прямо на эту машину (решение 01.12.2026): мимо каталога, другим машинам не предлагается. После доставки обновление
+// ставится, профиль и веса применяются сразу, если на машине разрешена установка с сервера
+interface DirectView {
+    release: { tag: string; version: string; base: string; size: number; uploaded_at: number; uploaded_by: string } | null;
+    profile: { key: string; name: string; revision: number; note: string; uploaded_at: number; uploaded_by: string } | null;
+    base: { key: string; name: string; revision: number } | null;
+    configs: { key: string; file: string; described: boolean }[];
+}
+type DirectKind = 'release' | 'profile' | 'weights';
+const DIRECT_LABEL: Record<DirectKind, string> = { release: 'Обновление', profile: 'Профиль', weights: 'Веса' };
+const DIRECT_ACCEPT: Record<DirectKind, string> = { release: '.tar', profile: '.varan,.zip', weights: '.rjdm' };
+
+function DirectPanel({ m }: { m: Machine }) {
+    const { reload, updatedAt } = useFleet();
+    const toast = useToast();
+    const alive = useAlive();
+    const [bump, setBump] = useState(0);
+    const loaded = useSerialLoad(`direct:${m.id}`, () => api<DirectView>(`/machines/${m.id}/direct`), `${updatedAt}:${bump}`);
+    const view = loaded.data;
+    const input = useRef<HTMLInputElement>(null);
+    const [kind, setKind] = useState<DirectKind>('release');
+    const [share, setShare] = useState<{ kind: DirectKind; value: number } | null>(null);
+    const described = (view?.configs ?? []).filter(c => c.described);
+    const [config, setConfig] = useState('');
+    const chosen = described.some(c => c.key === config) ? config : described[0]?.key ?? '';
+    const pick = (next: DirectKind) => {
+        setKind(next);
+        // Окно выбора открывается до перерисовки: фильтр файлов — сразу на элементе
+        if (input.current) {
+            input.current.accept = DIRECT_ACCEPT[next];
+            input.current.click();
+        }
+    };
+    const send = async (file: File | undefined) => {
+        if (!file) return;
+        setShare({ kind, value: 0 });
+        try {
+            const query = kind === 'weights' ? `?config=${encodeURIComponent(chosen)}` : '';
+            await uploadFile(`/machines/${m.id}/direct/${kind}${query}`, file, s => { if (alive.current) setShare({ kind, value: s }); });
+            toast(`${DIRECT_LABEL[kind]} залит${kind === 'weights' ? 'ы' : ''} на «${m.name}»`,
+                m.install ? 'Машина скачает файл сама и сразу его установит' : 'Машина скачает файл, но установит только когда на ней разрешат установку с сервера', 'ok');
+        } catch (err) {
+            toast(`${DIRECT_LABEL[kind]} не залит${kind === 'weights' ? 'ы' : ''}`, errorText(err), 'err');
+        } finally {
+            if (alive.current) setShare(null);
+            if (input.current) input.current.value = '';
+            setBump(n => n + 1);
+            void reload();
+        }
+    };
+    const cancel = async (what: 'release' | 'profile') => {
+        try {
+            await api(`/machines/${m.id}/direct/${what}`, { method: 'DELETE' });
+        } catch (err) {
+            toast('Не снято', errorText(err), 'err');
+        }
+        setBump(n => n + 1);
+        void reload();
+    };
+    const d = m.api.delivery;
+    const button = (what: DirectKind, disabled = false) => (
+        <button className="btn btn--sm" disabled={share !== null || disabled} onClick={() => pick(what)}>
+            <Icon name="up" size={14} />{share?.kind === what ? (share.value < 1 ? `${Math.floor(share.value * 100)} %` : 'Проверка…') : DIRECT_LABEL[what]}
+        </button>
+    );
+    return (
+        <Panel title="Залить на машину">
+            {m.install === false ? <div className="banner is-err" style={{ marginBottom: 8 }}><Icon name="warn" size={15} />
+                На машине установка с сервера запрещена: файл доставится, но не установится.</div> : null}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingBottom: 8 }}>
+                {button('release')}
+                {button('profile')}
+                {button('weights', !view?.base || !described.length)}
+                <input ref={input} type="file" hidden accept={DIRECT_ACCEPT[kind]} onChange={e => void send(e.target.files?.[0])} />
+            </div>
+            {view?.base && described.length > 1 ? (
+                <div className="sm-f"><label>Конфигурация для весов</label>
+                    <Select value={chosen} options={described.map(c => ({ value: c.key, label: c.key, hint: c.file }))} onChange={setConfig} className="sm-prof-sel" /></div>
+            ) : null}
+            <span className="hint">{!view ? '' : !view.base
+                ? 'Веса — только когда профиль машины с сервера: сначала залейте профиль.'
+                : described.length ? `Веса уйдут в «${view.base.name}» r${view.base.revision}${described.length === 1 ? `, конфигурация ${described[0].key}` : ''}; доставится только .rjdm.`
+                    : 'В профиле машины нет весов с описанием .rjdm.'}</span>
+            {view?.release ? <Kv k="Обновление" v={<>{versionText(view.release.tag, view.release.version)}{' '}
+                {d?.release && d.release.tag === view.release.tag ? <DeliveryCell what="release" d={d.release} /> : <span className="muted">ждёт машину</span>}{' '}
+                <button className="btn btn--sm btn--ghost" onClick={() => void cancel('release')}>Снять</button></>} /> : null}
+            {view?.profile ? <Kv k={view.profile.note.startsWith('веса') ? 'Веса' : 'Профиль'} v={<>«{view.profile.name}» r{view.profile.revision}{' '}
+                {d?.profile && d.profile.key === view.profile.key && d.profile.revision === view.profile.revision ? <DeliveryCell what="profile" d={d.profile} />
+                    : <span className="muted">ждёт машину</span>}{' '}
+                <button className="btn btn--sm btn--ghost" onClick={() => void cancel('profile')}>Снять</button></>} /> : null}
+        </Panel>
+    );
+}
+
 // Обновления (B6): версия, доставка текущего релиза, установка с сервера, ход и последняя ошибка службы обновлений
 function UpdatesPanel({ m }: { m: Machine }) {
     const { reload } = useFleet();
@@ -300,6 +444,9 @@ function UpdatesPanel({ m }: { m: Machine }) {
     const [busy, setBusy] = useState(false);
     const s = m.api.snapshot;
     const d = m.api.delivery?.release;
+    const offer = m.api.release;
+    const prev = m.api.version?.prev ?? null;
+    const [reverting, setReverting] = useState(false);
     const auto = !!m.api.auto_update;
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
     // Автообновление (C2): по умолчанию выключено; ставит доставленный релиз без кнопки, если машина разрешает установку
@@ -322,7 +469,17 @@ function UpdatesPanel({ m }: { m: Machine }) {
                         : 'Доставленный релиз ставится сразу, без кнопки. Видео и обнаружения на машине прервутся на время установки.'}
                 </div>
             ) : null}
-            <Kv k="Версия" v={m.ver || '—'} />
+            <Kv k="Версия" v={m.ver ? <>{versionText(m.ver, m.api.version?.number)} <span className="muted">{m.ver}</span></> : '—'} />
+            {prev ? <Kv k="Предыдущая" v={<>{versionText(prev, m.api.version?.prev_number)}{' '}
+                <button className="btn btn--sm btn--ghost" disabled={m.state !== 'on' || !m.install || !!s?.update.phase}
+                    title={m.state !== 'on' ? 'Машина не на связи' : !m.install ? 'На машине установка с сервера запрещена' : s?.update.phase ? 'Идёт обновление' : undefined}
+                    onClick={() => setReverting(true)}>Откатить</button></>} /> : null}
+            {m.api.version?.recalled != null ? <Kv k="Выпуск" cls="sm-err" v={`отозван${m.api.version.recalled ? `: ${m.api.version.recalled}` : ''}${prev
+                ? m.install ? ' — машина откатится на предыдущую версию сама' : ' — откат не начнётся, пока на машине запрещена установка с сервера' : ''}`} /> : null}
+            {reverting && prev ? <RevertModal m={m} version={m.ver} prev={prev} onClose={() => setReverting(false)} /> : null}
+            {offer && compareReleases(m.ver, offer.tag) < 0 ? (offer.missing
+                ? <Kv k="Релиз" cls="sm-err" v={`${offer.tag}: нет файла для версии этой машины — загрузите полный файл или дельту от ${m.ver || 'её версии'}`} />
+                : <Kv k="Релиз" v={<>{offer.tag} <span className="muted">{fileText(offer)}</span></>} />) : null}
             <Kv k="Доставка" v={d ? <><DeliveryCell what="release" d={d} /> <span className="muted">{d.tag}</span></> : <span className="muted">нет новых</span>} />
             {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Kv k="Установка" cls="sm-warn" v={d.error} /> : null}
             <Kv k="Установка с сервера" cls={m.install ? '' : 'muted'} v={m.install == null ? 'нет данных' : m.install ? 'разрешена на машине' : 'запрещена на машине'} />
@@ -495,7 +652,7 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
                     <Kv k="Источник" v="шлюз" />
                 </> : <Kv k="Координаты" cls="sm-warn" v={`не приходили${note ? `: ${note}` : ''}`} />}
             </Panel>
-            <Panel title="Система" end={m.ver || undefined}>
+            <Panel title="Система" end={m.ver ? versionText(m.ver, m.api.version?.number) : undefined}>
                 {m.boards.length ? (
                     <table className="sm-boards"><tbody>
                         {m.boards.map(b => (
@@ -521,6 +678,7 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
         <>
             <DetectionsPanel m={m} day={day} />
             <UpdatesPanel m={m} />
+            <DirectPanel m={m} />
             <Panel title="Журнал действий">
                 <div className="sm-list">
                     {log.id !== m.id || log.items === null ? <div className="sm-li muted">{log.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>
@@ -574,6 +732,7 @@ export function Card() {
                 <button className="back" onClick={() => navigate('/machines')}><Icon name="chev" size={12} />Машины</button>
                 <i className={`dot ${dotTone(m)}`} />
                 <div className="nm"><b>{m.name}</b><small className="seps">{m.series ? <span>{m.series}</span> : null}{m.serial ? <span>№ {m.serial}</span> : null}{m.org ? <span>{m.org}</span> : null}</small></div>
+                <HeadVersion m={m} />
                 <div className="acts">
                     <button className="btn btn--acc" disabled={m.state !== 'on'} onClick={() => void open(m)}>Открыть машину</button>
                     <button className="btn" disabled={m.state === 'disabled'} onClick={() => setSearch({ ssh: '1' }, { replace: true })}>SSH</button>

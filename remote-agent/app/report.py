@@ -343,6 +343,8 @@ def build(found: dict, settings: dict, failed: Optional[set] = None, ages: Optio
         "cameras": [{"name": c["name"], "stream": c["stream"]} for c in limit_cameras(camera_list)],
         "services": services(found, failed), "disks": disks(found), "profile": profile,
         "version": version,
+        # Предыдущая версия: на неё откатывает служба обновлений (кнопка на портале, отозванный выпуск)
+        "prev_version": _text(_dict(update.get("system")).get("prev"), 64),
         "update": {"phase": _text(rollout.get("phase"), 40) or None if rollout else None, "target": _text(rollout.get("target"), 64) or None if rollout else None,
                    "last_error": {"phase": _text(error.get("phase"), 40), "board": _text(_dict(error.get("board")).get("id"), 80),
                                   "text": _text(error.get("text"), 300)} if error else None},

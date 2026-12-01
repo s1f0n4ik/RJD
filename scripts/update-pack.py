@@ -63,6 +63,9 @@ def main() -> None:
     parser.add_argument("--updater-dir", required=True, help="updater/ source dir")
     parser.add_argument("--updater-version", required=True)
     parser.add_argument("--out", required=True, help="path of the resulting .tar")
+    parser.add_argument("--keep-images", action="store_true", help="keep images.tar: the same stage is packed again from another base")
+    parser.add_argument("--prev", default="", help="tag of the release built before this one: the fleet server accepts releases only in this chain")
+    parser.add_argument("--version", default="", help="release number from the VERSION file (1.2.3, -dirty for an uncommitted tree)")
     args = parser.parse_args()
 
     stage = Path(args.stage)
@@ -71,7 +74,8 @@ def main() -> None:
     for role in ROLES:
         known = {diff_id for image in ((base or {}).get("images") or {}).get(role, []) for diff_id in image["layers"]}
         images[role] = strip_images(stage / role / "images.tar", stage / role / "images.tar.gz", known)
-        (stage / role / "images.tar").unlink()
+        if not args.keep_images:
+            (stage / role / "images.tar").unlink()
 
     mc_dir, updater_dir = Path(args.mc_dir), Path(args.updater_dir)
     contents = {
@@ -87,7 +91,7 @@ def main() -> None:
     parts = [(f"{role}/{name}", role) for role in ROLES for name in ROLE_FILES]
     parts += [("media-center.deb", "minion"), ("updater.deb", "all")]
     manifest = {
-        "format": 1, "tag": args.tag, "base": base["tag"] if base else "", "updater_version": args.updater_version,
+        "format": 1, "tag": args.tag, "base": base["tag"] if base else "", "prev": args.prev, "version": args.version, "updater_version": args.updater_version,
         "created": time.time(), "components": components, "images": images,
         "parts": [{"path": path, "role": role, "size": (stage / path).stat().st_size, "sha256": sha_file(stage / path)} for path, role in parts],
     }

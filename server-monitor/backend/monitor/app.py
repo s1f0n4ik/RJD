@@ -27,6 +27,8 @@ UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
 UPLOADS = {API + "/releases": "release", API + "/profiles": "profile"}
 # «Заменить веса» ревизии профиля (C4): тело — файл .rjdm
 WEIGHTS_UPLOAD = re.compile(re.escape(API) + r"/profiles/\d+/weights")
+# Файл прямо на машину из карточки: обновление, профиль или веса
+DIRECT_UPLOAD = re.compile(re.escape(API) + r"/machines/\d+/direct/(release|profile|weights)")
 NAME_HEADER_MAX = 200
 
 # Портал не встраивается в чужие страницы и не ходит за ресурсами на другие адреса
@@ -114,6 +116,17 @@ class InstallBody(BaseModel):
     revision: Optional[int] = None
 
 
+class RevertBody(BaseModel):
+    # Откат на предыдущую версию: версия машины, которую видел администратор в подтверждении
+    version: str = Field(max_length=64)
+
+
+class RecallBody(BaseModel):
+    # Отзыв выпуска: тег и причина (видна на портале и в журнале)
+    tag: str = Field(max_length=64)
+    reason: str = Field(default="", max_length=200)
+
+
 class ProfileBody(BaseModel):
     # Профиль сервера для карточки; null — действующий на машине. revision — закреплённая ревизия (C4), null — последняя
     key: Optional[str] = Field(max_length=64)
@@ -154,7 +167,8 @@ def foreign_write(request: Request) -> Optional[str]:
     has_body = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
     kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
     # Файл релиза или профиля — двоичным телом, только на своих маршрутах загрузки
-    upload = request.method == "POST" and (request.url.path in UPLOADS or WEIGHTS_UPLOAD.fullmatch(request.url.path)) and kind == "application/octet-stream"
+    upload = request.method == "POST" and (request.url.path in UPLOADS or WEIGHTS_UPLOAD.fullmatch(request.url.path)
+                                           or DIRECT_UPLOAD.fullmatch(request.url.path)) and kind == "application/octet-stream"
     if has_body and kind != "application/json" and not upload:
         return "JSON body required"
     return None
@@ -460,6 +474,42 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     @router.post("/machines/{machine_id}/install")
     async def install(machine_id: int, body: InstallBody, admin: dict = Depends(current_admin)) -> dict:
         fleet_call(catalog.install, machine_id, admin, body.what, {"sha256": body.sha256, "key": body.key, "revision": body.revision})
+        return {"ok": True}
+
+    @router.get("/machines/{machine_id}/direct")
+    async def direct_view(machine_id: int, admin: dict = Depends(current_admin)) -> dict:
+        return catalog.direct_view(machine_id)
+
+    @router.post("/machines/{machine_id}/direct/{what}")
+    async def direct_upload(machine_id: int, what: Literal["release", "profile", "weights"], request: Request,
+                            config: str = Query(default="", max_length=128), admin: dict = Depends(current_admin)) -> dict:
+        # Файл прямо на машину из карточки: тело — файл потоком, имя — в X-File-Name; у весов — конфигурация нейросети
+        length = request.headers.get("content-length", "")
+        size = int(length) if length.isascii() and length.isdigit() else None
+        name = unquote(request.headers.get("x-file-name", ""))[:NAME_HEADER_MAX]
+        try:
+            return {"item": await catalog.direct_upload(machine_id, what, request.stream(), size, name, admin, config)}
+        except CatalogError as error:
+            raise HTTPException(error.status, str(error))
+
+    @router.delete("/machines/{machine_id}/direct/{what}")
+    async def direct_cancel(machine_id: int, what: Literal["release", "profile"], admin: dict = Depends(current_admin)) -> dict:
+        catalog_call(catalog.direct_cancel, machine_id, what, admin)
+        return {"ok": True}
+
+    @router.post("/machines/{machine_id}/revert")
+    async def revert(machine_id: int, body: RevertBody, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(catalog.revert, machine_id, admin, body.version)
+        return {"ok": True}
+
+    @router.post("/releases/recall")
+    async def recall_release(body: RecallBody, admin: dict = Depends(current_admin)) -> dict:
+        catalog_call(catalog.recall, body.tag, admin, body.reason)
+        return {"ok": True}
+
+    @router.delete("/releases/recall/{tag}")
+    async def unrecall_release(tag: str, admin: dict = Depends(current_admin)) -> dict:
+        catalog_call(catalog.unrecall, tag, admin)
         return {"ok": True}
 
     @router.put("/machines/{machine_id}/profile")

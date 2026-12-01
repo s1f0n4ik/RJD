@@ -20,7 +20,7 @@ const ERRORS: Record<string, string> = {
     'The current release is not delivered to the machine': 'Текущий релиз ещё не доставлен на машину',
     'The profile is not delivered to the machine': 'Профиль ещё не доставлен на машину',
     'Profile not found': 'Профиля уже нет на сервере',
-    'The release changed: confirm again': 'Текущий релиз сменился — подтвердите установку заново',
+    'The release changed: confirm again': 'Текущий релиз или файл для машины сменился — подтвердите установку заново',
     'The profile changed: confirm again': 'Профиль машины сменился — подтвердите применение заново',
     'Machine connection is closed': 'Связь с машиной оборвалась, команда не ушла',
     'Machine not found': 'Карточку удалили',
@@ -37,6 +37,11 @@ const ERRORS: Record<string, string> = {
     'These weights are already in the revision': 'Эти веса уже стоят в ревизии',
     'Model file must be *.rjdm without quotes and slashes': 'Нужен файл .rjdm без кавычек и косых черт в имени',
     'Not found': 'Уже удалено на сервере',
+    'The machine profile is not based on a server revision': 'Профиль машины не с сервера: сначала залейте профиль, затем веса',
+    // Откат и отзыв выпуска
+    'The machine version changed: confirm again': 'Версия машины сменилась — подтвердите откат заново',
+    'The machine has no previous version': 'На машине нет предыдущей версии для отката',
+    'Manifest version is invalid': 'Номер версии в файле не по формату 1.2.3',
 };
 const MISMATCH: Record<string, string> = { task: 'задача', output: 'формат выхода', input: 'размер входа', classes: 'классы' };
 
@@ -45,7 +50,14 @@ export function errorText(err: unknown): string {
     if (ERRORS[err.detail]) return ERRORS[err.detail];
     const mismatch = /^Incompatible weights: (.+)$/.exec(err.detail);
     if (mismatch) return `Веса не совместимы с прежними: не совпадает ${mismatch[1].split(', ').map(k => MISMATCH[k] ?? k).join(', ')}. Для них нужна новая выгрузка профиля с машины`;
-    if (/^Release .* is already uploaded$/.test(err.detail)) return 'Релиз с таким тегом уже загружен';
+    if (/^Release .* is already uploaded$/.test(err.detail)) return 'Файл этого релиза от той же версии уже загружен';
+    // Цепочка выпусков: загрузка без пропусков и только вперёд
+    const gap = /^Release (\S+) is missing: upload it before (\S+)$/.exec(err.detail);
+    if (gap) return `Пропущен выпуск ${gap[1]}: загрузите его раньше ${gap[2]}`;
+    const older = /^Release (\S+) is older than (\S+) on the server$/.exec(err.detail);
+    if (older) return `Выпуск ${older[1]} старше ${older[2]}, который уже на сервере: новые выпуски загружаются только по порядку`;
+    const number = /^Version (\S+) is not above (\S+) on the server$/.exec(err.detail);
+    if (number) return `Номер ${number[1]} не выше ${number[2]}, который уже на сервере: поднимите номер в файле VERSION`;
     if (err.status === 507) return 'На сервере мало места для файла';
     if (err.status === 413) return 'Файл больше допустимого';
     if (err.status === 400) return `Файл не принят: ${err.detail}`;
@@ -69,8 +81,9 @@ export function DeliveryCell({ what, d }: { what: 'release' | 'profile'; d: Rele
 export interface Expected { sha256: string; key?: string; revision?: number | null }
 
 // Установка текущего релиза или применение доставленного профиля: штатный update-master или переход профиля на машине
+// У релиза файл свой у каждой машины (по её версии): expected — функция от машины
 export function InstallModal({ machines, what, expected, title, onClose }: {
-    machines: Machine[]; what: 'release' | 'profile'; expected: Expected; title: string; onClose: () => void;
+    machines: Machine[]; what: 'release' | 'profile'; expected: Expected | ((m: Machine) => Expected); title: string; onClose: () => void;
 }) {
     const { reload } = useFleet();
     const toast = useToast();
@@ -81,7 +94,7 @@ export function InstallModal({ machines, what, expected, title, onClose }: {
         const failed: string[] = [];
         for (const m of machines) {
             try {
-                await api(`/machines/${m.id}/install`, { method: 'POST', json: { what, ...expected } });
+                await api(`/machines/${m.id}/install`, { method: 'POST', json: { what, ...(typeof expected === 'function' ? expected(m) : expected) } });
             } catch (err) {
                 failed.push(`${m.name}: ${errorText(err)}`);
             }

@@ -9,7 +9,7 @@ import {
     activeGroups, DET, emptyFilters, facetValues, FACETS, LINKS, optCount, PROB, visible,
     type FacetKey,
 } from '../filters';
-import { crd, dur, plural, type Machine } from '../model';
+import { crd, dur, plural, versionText, type Machine } from '../model';
 
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
 
@@ -109,12 +109,21 @@ function PosText({ m }: { m: Machine }) {
     );
 }
 
+// Версия системы: номер выпуска (у выпусков без номера — дата и коммит); отозванный выпуск — красным
+function VerText({ m }: { m: Machine }) {
+    if (!m.ver) return null;
+    const recalled = m.api.version?.recalled != null;
+    return <span className={`num${recalled ? ' sm-err' : ''}`} title={recalled ? `выпуск отозван${m.api.version?.recalled ? `: ${m.api.version.recalled}` : ''}` : m.ver}>
+        {versionText(m.ver, m.api.version?.number)}{recalled ? ' · отозвана' : ''}</span>;
+}
+
 function SysText({ m }: { m: Machine }) {
-    if (m.state !== 'on' || !m.cams) return <span className="muted">нет данных</span>;
+    if (m.state !== 'on' || !m.cams) return <span className="seps"><VerText m={m} /><span className="muted">нет данных</span></span>;
     const boardsOn = m.boards.filter(b => b.on).length;
     // Красным — только подтверждённо пропавшие потоки; неизвестные (плата не отвечает) не считаются отказом
     return (
         <span className="seps">
+            <VerText m={m} />
             <span>платы <span className={`num${boardsOn < m.boards.length ? ' sm-err' : ''}`}>{boardsOn}/{m.boards.length}</span></span>
             <span>видео <span className={`num${m.cams.lost.length ? ' sm-err' : ''}`}>{m.cams.on}/{m.cams.all}</span></span>
         </span>

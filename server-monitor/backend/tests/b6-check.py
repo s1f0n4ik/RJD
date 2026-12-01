@@ -81,6 +81,8 @@ class Master:
     def __init__(self):
         self.lock = threading.Lock()
         self.version = OLD_TAG
+        self.prev = None
+        self.reverts: list[str] = []
         self.file = None
         self.busy = False
         self.target = None
@@ -102,14 +104,14 @@ class Master:
     def state(self) -> dict:
         with self.lock:
             rollout = {"phase": "install", "target": self.target} if self.busy else None
-            return {"system": {"version": self.version}, "boards": [{"id": "board-1", "master": True}],
+            return {"system": {"version": self.version, "prev": self.prev}, "boards": [{"id": "board-1", "master": True}],
                     "file": dict(self.file) if self.file else None, "rollout": rollout, "busy": self.busy, "uploading": False,
                     "checks": [{"level": "err", "title": "Идёт смена профиля"}] if self.start_refusal else [], "last_error": None}
 
     def finish_install(self) -> None:
         time.sleep(1.5)
         with self.lock:
-            self.version, self.busy, self.file = self.target, False, None
+            self.version, self.prev, self.busy, self.file = self.target, self.version, False, None
 
     def handle(self, method: str, path: str, headers, body: bytes):
         if path == "/state":
@@ -135,6 +137,12 @@ class Master:
                     return 409, {"error": "The uploaded file does not match the expected sha256"}
                 self.busy, self.target = True, self.file["tag"]
             threading.Thread(target=self.finish_install, daemon=True).start()
+            return 200, self.state()
+        if (method, path) == ("POST", "/revert"):
+            # Штатный общий откат: версии меняются местами; команда сервера помечена X-Remote-Install
+            with self.lock:
+                self.reverts.append(headers.get("x-remote-install") or "")
+                self.version, self.prev = self.prev, self.version
             return 200, self.state()
         if path == "/api/devices":
             return 200, {"devices": [{"id": "board-1", "name": "Главное устройство", "status": "online"}]}
@@ -580,6 +588,49 @@ async def scenario(root: Path, ports: dict, master: Master) -> None:
     assert (await portal.put(f"/_monitor/api/machines/{machine_id}/profile", json={"key": "kzt"})).status_code == 200
     assert (await portal.delete(f"/_monitor/api/profiles/{other['id']}")).status_code == 200
     assert (await machine())["profile_key"] is None
+
+    # Откат с сервера: машина знает предыдущую версию; подтверждение другой версии — 409; команда доходит до штатного
+    # отката службы обновлений с пометкой сервера, версия машины становится прежней. Снимок — с состоянием подставной службы
+    answers = b2.board_answers
+    b2.board_answers = lambda *args, **kwargs: {**answers(*args, **kwargs), "update": master.state()}
+
+    async def with_prev():
+        found = await machine()
+        return found if found["snapshot"]["prev_version"] == OLD_TAG else None
+    found = await b2.until(with_prev, timeout=STEP_S, what="previous version in the snapshot")
+    assert found["version"]["prev"] == OLD_TAG, found["version"]
+    stale = await portal.post(f"/_monitor/api/machines/{machine_id}/revert", json={"version": OLD_TAG})
+    assert stale.status_code == 409 and "confirm again" in stale.text, stale.text
+    assert (await portal.post(f"/_monitor/api/machines/{machine_id}/revert", json={"version": release_tag})).status_code == 200
+    await b2.until(lambda: master.reverts, timeout=STEP_S, what="revert reached the update service")
+    assert master.reverts == ["1"], master.reverts
+
+    async def reverted():
+        found = await machine()
+        return found if found["snapshot"]["version"] == OLD_TAG else None
+    await b2.until(reverted, timeout=STEP_S, what="machine back on the previous version")
+
+    # Обновление прямо на машину из карточки: мимо каталога (текущий релиз прежний), агент скачивает его, сервер сразу
+    # запускает установку без автообновления; после установки залитое снимается само
+    direct_tag = "2026-12-01-0900-d1d1d1d"
+    direct = package(direct_tag)
+    answer = await portal.post(f"/_monitor/api/machines/{machine_id}/direct/release", content=direct,
+                               headers={"content-type": "application/octet-stream", "x-file-name": "direct.tar"})
+    assert answer.status_code == 200 and answer.json()["item"]["tag"] == direct_tag, answer.text
+    view = (await portal.get(f"/_monitor/api/machines/{machine_id}/direct")).json()
+    assert view["release"]["tag"] == direct_tag and (await machine())["release"]["direct"], view
+    assert [r["tag"] for r in (await portal.get("/_monitor/api/releases")).json()["releases"]] == [release_tag], "direct file went to the catalog"
+
+    async def direct_installed():
+        found = await machine()
+        return found if found["snapshot"]["version"] == direct_tag else None
+    await b2.until(direct_installed, timeout=STEP_S, what="direct release installed without a button")
+    assert master.starts[-1] == {"sha256": sha(direct)}, master.starts
+
+    async def direct_cleared():
+        return (await portal.get(f"/_monitor/api/machines/{machine_id}/direct")).json()["release"] is None
+    await b2.until(direct_cleared, timeout=STEP_S, what="direct release cleared after the install")
+    assert not (data / "releases" / f"{sha(direct)}.tar").exists(), "direct release file left on the server"
 
     await portal.aclose()
     await stop_agent()

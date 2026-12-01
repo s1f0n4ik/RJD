@@ -176,7 +176,8 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
         assert client.put("/api/config/machine-card", json={"series": "АС-01", "serial": "017", "imei": "123", "tz_offset_min": 420}).status_code == 422
         assert client.put("/api/config/machine-card", json={"series": "АС-01", "tz_offset_min": 900}).status_code == 422
         response = client.put("/api/config/machine-card", json={"series": " РСМ-2000 ", "serial": "18", "imei": "", "tz_offset_min": 480})
-        assert response.status_code == 200 and response.json()["card"] == {"series": "РСМ-2000", "serial": "18", "imei": "", "tz_offset_min": 480} and sync.pushes == 1
+        card = {key: value for key, value in response.json()["card"].items() if key != "remote"}
+        assert response.status_code == 200 and card == {"series": "РСМ-2000", "serial": "18", "imei": "", "tz_offset_min": 480} and sync.pushes == 1
         assert client.put("/api/config/machine-card", json={"series": "РСМ-2000", "serial": "18", "imei": "", "tz_offset_min": 480}).status_code == 200 and sync.pushes == 1
         assert workspace("profile-b")["machine_card"]["tz_offset_min"] == 480
 

@@ -56,6 +56,7 @@ class Master:
         self.error_file = cfg.state_dir / "last-error.json"
         self.last_error = read_json(self.error_file)
         self.uploading = False
+        self.layer_cache: dict = {}
         # Файл, принятый прежней версией службы: манифест приводится к нынешнему виду, непригодный убирается — иначе /state
         # падал бы на каждом запросе
         if self.file:
@@ -188,6 +189,45 @@ class Master:
             return _check("err", "Идёт смена профиля", "Обновление можно запустить, когда смена профиля закончится.")
         return None
 
+    def _missing_layers(self, board: dict, sha: str, layers: list[str]) -> Optional[int]:
+        # Сколько слоёв, от которых собрана дельта, нет на плате; None — плата не умеет сверять (служба до сверки слоёв) или
+        # docker не ответил. Ответ помнится до смены файла, версий платы или её службы: экран опрашивает состояние часто
+        key = (board["id"], sha, tuple(sorted(board["versions"].items())), board["updater_version"])
+        with self.lock:
+            if key in self.layer_cache:
+                return self.layer_cache[key]
+        try:
+            missing: Optional[int] = len(call("POST", self.cfg.board_url(board["ip"], False) + "/layers", {"layers": layers}, timeout=60)["missing"])
+        except (Unreachable, HttpError, KeyError, TypeError):
+            missing = None
+        with self.lock:
+            self.layer_cache = {k: v for k, v in self.layer_cache.items() if k[1] == sha}
+            self.layer_cache[key] = missing
+        return missing
+
+    def _base_check(self, ready: list[dict], info: dict, base: str) -> dict:
+        # Дельта встаёт на плату, где есть все слои образов, которых нет в файле: от постоянной базы, от последней версии
+        # или любой другой. Платы и файлы без сверки слоёв — по версии: не старее базы
+        needed = package.needed_layers(info["manifest"])
+        wrong, checked = [], 0
+        for b in ready:
+            layers = sorted({layer for role in b["roles"] for layer in (needed or {}).get(role, ())})
+            missing = self._missing_layers(b, info.get("sha256") or "", layers) if needed is not None and layers else None
+            if missing is None and needed is not None and not layers:
+                missing = 0
+            if missing is None:
+                if any(release_key(b["versions"].get(role)) < release_key(base) for role in b["roles"]):
+                    wrong.append(f"«{b['name']}» на более старой версии {release_label(b['version'])}")
+            else:
+                checked += 1
+                if missing:
+                    wrong.append(f"на «{b['name']}» ({release_label(b['version'])}) нет {missing} слоёв образов, на которых он собран")
+        if wrong:
+            return _check("err", "Дельта не подходит к этой системе",
+                          f"Файл собран от {release_label(base)}: {'; '.join(wrong)}. Нужен файл от версии платы или полный файл.")
+        detail = "Нужные слои образов есть на всех платах в сети" if checked == len(ready) else f"Все платы в сети на {release_label(base)} или новее"
+        return _check("ok", "Базовая версия подходит", detail)
+
     def checks(self, boards: list[dict], info: Optional[dict] = None) -> list[dict]:
         manifest = (info or self.file)["manifest"]
         base = manifest["base"]
@@ -198,15 +238,7 @@ class Master:
         if system["version"] and release_key(manifest["tag"]) <= release_key(system["version"]):
             out.append(_check("warn", OLDER, "Запуск попросит подтверждения"))
         if base:
-            # Дельта от постоянной базы встаёт на базу и любой более новый выпуск: их неизменные слои совпадают с базой
-            wrong = [b for b in ready if any(release_key(b["versions"].get(role)) < release_key(base) for role in b["roles"])]
-            if wrong:
-                names = ", ".join(f"«{b['name']}»" for b in wrong)
-                versions = ", ".join(sorted({release_label(b["version"]) for b in wrong}))
-                out.append(_check("err", "Дельта не подходит к этой системе",
-                                  f"Файл собран от {release_label(base)}, а {names} на более старой версии {versions}. Нужен полный файл."))
-            else:
-                out.append(_check("ok", "Базовая версия подходит", f"Все платы в сети на {release_label(base)} или новее"))
+            out.append(self._base_check(ready, info or self.file, base))
         else:
             out.append(_check("ok", "Полный файл", "Подходит к любой версии плат"))
         missing = [b for b in online if not b["updater"]]
@@ -373,7 +405,11 @@ class Master:
             missing = [b["name"] for b in ready if any(not b["prevs"].get(role) for role in b["roles"])]
             if missing:
                 raise HttpError(409, f"No previous version on: {', '.join(missing)}")
-            self._begin("revert", self.system(boards)["prev"], boards, lambda b: dict(b["prevs"]))
+            # Откат по команде сервера парка (кнопка или отозванный выпуск) — как установка: только при «Разрешена»
+            remote = request.headers.get("X-Remote-Install") == "1"
+            if remote and not self._remote_allowed():
+                raise HttpError(409, "Installation from the server is not allowed on the machine")
+            self._begin("revert", self.system(boards)["prev"], boards, lambda b: dict(b["prevs"]), remote)
         return self.state()
 
     def _check_pending(self, boards: list[dict]) -> None:
@@ -915,14 +951,15 @@ class Master:
                                 if item.get("failed") and board["steps"] and board["steps"][step] in ("run", "ok"):
                                     board["steps"][step] = "back"
                     left = [other for other in self.pending.values() if other.get("failed") and other.get("rollout") == item.get("rollout")]
+                    word = "возвращена" if item.get("failed") else "снова в сети и возвращена"
+                    # Запись в журнал — вместе со сменой фазы: экран не должен увидеть «откат завершён» без неё
+                    if rollout:
+                        self._event(f"«{item['name']}» {word} на {item['label']}", "back")
                     if rollout and rollout["phase"] == "rollback_failed" and not left:
                         rollout["phase"] = "rolled_back"
                     if self.rollout:
                         self._save()
-                word = "возвращена" if item.get("failed") else "снова в сети и возвращена"
-                if rollout:
-                    self._event(f"«{item['name']}» {word} на {item['label']}", "back")
-                else:
+                if not rollout:
                     # Раскатка уже другая: в её журнал чужой возврат не пишется
                     logger.info(f"Pending restore of {device_id} for rollout {owner} done: {word} на {item['label']}")
             time.sleep(self.cfg.poll_every * 10)

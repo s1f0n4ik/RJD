@@ -1,6 +1,7 @@
 # Релизы и профили (B6, ADR 0007). Файлы лежат на сервере по sha256; релиз проверяется при загрузке как в update-master
-# (manifest.json первым, каждая часть по размеру и sha256), профиль — файл формата 2. Текущий релиз — последний загруженный.
-# Машине сервер предлагает текущий релиз и последнюю ревизию её профиля (назначенного на карточке или действующего на
+# (manifest.json первым, каждая часть по размеру и sha256), профиль — файл формата 2. Текущий релиз — выпуск, загруженный
+# последним; у выпуска несколько файлов (полный и дельты от разных версий), машине достаётся файл по её версии.
+# Машине сервер предлагает файл текущего релиза и последнюю ревизию её профиля (назначенного на карточке или действующего на
 # машине), отдаёт файл потоком туннеля с докачкой, хранит ход доставки от агента и передаёт команды установки и применения
 
 import asyncio
@@ -23,6 +24,7 @@ from monitor import audit
 from monitor.config import Settings
 from monitor.db import Database, now_ms
 from monitor.fleet import PROFILE_ID_RE, Conn, Fleet, FleetError, display_name, load_identity, machine_identity
+from monitor.release_files import VERSION_RE, choose, current_files, release_key, version_key
 
 logger = logging.getLogger(__name__)
 
@@ -64,15 +66,6 @@ class CatalogError(ValueError):
         self.status = status
 
 
-def release_key(tag: Optional[str]) -> tuple:
-    # Тег выпуска: ГГГГ-ММ-ДД-ЧЧММ-sha, у старых выпусков ГГГГ-ММ-ДД-sha (копия updater/app/common.py)
-    parts = (tag or "").split("-")
-    if len(parts) < 4 or not all(p.isdigit() for p in parts[:3]):
-        return ("", "", "", "", tag or "")
-    clock = parts[3] if len(parts) >= 5 and len(parts[3]) == 4 and parts[3].isdigit() else ""
-    return (parts[0], parts[1], parts[2], clock, tag)
-
-
 # ── Проверка файлов ──
 
 def file_sha256(path: Path) -> str:
@@ -90,6 +83,14 @@ def check_manifest(manifest: object) -> dict:
     tag, base = manifest.get("tag"), manifest.get("base")
     if not isinstance(tag, str) or not SEGMENT.match(tag) or len(tag) > NAME_MAX or not isinstance(base, str) or (base and not SEGMENT.match(base)):
         raise CatalogError("Manifest tag or base is invalid")
+    # Предыдущий выпуск цепочки сборок; у файлов, собранных до цепочки, поля нет
+    prev = manifest.setdefault("prev", "")
+    if not isinstance(prev, str) or (prev and (not SEGMENT.match(prev) or len(prev) > NAME_MAX)):
+        raise CatalogError("Manifest prev is invalid")
+    # Номер выпуска (файл VERSION репозитория); у сборок до нумерации поля нет
+    version = manifest.setdefault("version", "")
+    if not isinstance(version, str) or (version and not VERSION_RE.match(version)):
+        raise CatalogError("Manifest version is invalid")
     # Служба обновлений прежней версии читает base и components напрямую: без них она не показала бы своё состояние
     components = manifest.get("components", [])
     if not isinstance(components, list) or not all(isinstance(c, dict) for c in components):
@@ -422,6 +423,24 @@ def system_allowed(row, version: Optional[str]) -> bool:
     return (not low or key >= release_key(low)) and (not high or key <= release_key(high))
 
 
+def check_chain(tag: str, prev: str, known: list[str], version: str = "", numbers: Optional[dict] = None) -> None:
+    # Выпуски загружаются без пропусков: новый выпуск — новее всех на сервере, и выпуск, собранный перед ним (prev из
+    # манифеста), уже загружен; его номер (VERSION) выше номеров всех загруженных. Ещё один файл загруженного выпуска,
+    # первая загрузка на пустой сервер и сборки без prev или номера (до цепочки и нумерации) проверяются только по порядку
+    if tag in known or not known:
+        return
+    newest = max(known, key=release_key)
+    if release_key(tag) <= release_key(newest):
+        raise CatalogError(f"Release {tag} is older than {newest} on the server", 409)
+    if prev and prev not in known:
+        raise CatalogError(f"Release {prev} is missing: upload it before {tag}", 409)
+    numbered = {t: v for t, v in (numbers or {}).items() if v}
+    if version and numbered:
+        top = max(numbered, key=lambda t: version_key(numbered[t], t))
+        if version_key(version, tag) <= version_key(numbered[top], top):
+            raise CatalogError(f"Version {version} is not above {numbered[top]} on the server", 409)
+
+
 def delivery_ref(what: str, body: dict) -> str:
     return body["sha256"] if what == "release" else f"{body['key']}:{body['revision']}"
 
@@ -564,7 +583,7 @@ class Catalog:
                 path.unlink(missing_ok=True)
 
     async def replace_weights(self, item_id: int, config: str, chunks: AsyncIterator[bytes], length: Optional[int], name: str,
-                              admin: dict) -> dict:
+                              admin: dict, machine_id: Optional[int] = None) -> dict:
         # «Заменить веса» (C4): .rjdm в конфигурацию нейросети ревизии — сервер собирает следующую ревизию с допустимыми
         # версиями исходной. Новые веса должны совпасть с прежними по задаче, формату выхода, входу и классам
         row = self.db.one("SELECT * FROM profiles WHERE id=?", (item_id,))
@@ -593,7 +612,7 @@ class Catalog:
             sha = await asyncio.to_thread(file_sha256, built)
             info = {"key": row["profile_key"], "name": row["name"], "series": row["series"], "file_version": None,
                     "min_system": row["min_system"], "max_system": row["max_system"], "note": f"веса {config}: {name}"[:NOTE_MAX],
-                    "summary": profile_summary(doc, sizes, {model_sha: signature}), "from": row["revision"]}
+                    "summary": profile_summary(doc, sizes, {model_sha: signature}), "from": row["revision"], "machine_id": machine_id}
             item = await self._publish_file("profile", built, sha, (await asyncio.to_thread(built.stat)).st_size, info, admin)
         finally:
             self._unlink(incoming)
@@ -603,14 +622,114 @@ class Catalog:
         self.fleet.publish("releases")
         return item
 
-    def _insert_release(self, manifest: dict, sha: str, size: int, admin: dict) -> dict:
+    # ── Прямо на машину: из карточки, мимо каталога ──
+
+    def machine_base(self, machine_id: int):
+        # Ревизия сервера, на которой основан действующий профиль машины (сообщает агент, C4); None — профиль не с сервера
+        applied = self.db.one("SELECT body_json FROM deliveries WHERE machine_id=? AND what='applied'", (machine_id,))
+        try:
+            ref = json.loads(applied["body_json"]) if applied else {}
+        except ValueError:
+            return None
+        return self.db.one("SELECT * FROM profiles WHERE profile_key=? AND revision=?", (ref.get("key"), ref.get("revision"))) if ref else None
+
+    async def direct_upload(self, machine_id: int, what: str, chunks: AsyncIterator[bytes], length: Optional[int], name: str,
+                            admin: dict, config: str = "") -> dict:
+        # Файл только для этой машины (решение 01.12.2026): в каталог не попадает, другим машинам не предлагается. После
+        # доставки обновление ставится, профиль и веса применяются сразу, если на машине разрешена установка с сервера.
+        # Веса — следующей ревизией профиля, на котором основана машина (как «Заменить веса»): доставляется только .rjdm
+        if not self.db.one("SELECT 1 FROM machines WHERE id=?", (machine_id,)):
+            raise CatalogError("Machine not found", 404)
+        if what == "release":
+            item = await self._direct_release(machine_id, chunks, length, admin)
+        elif what == "profile":
+            incoming, sha = await self._receive(self.dirs["profile"], chunks, length)
+            try:
+                info = await asyncio.to_thread(check_profile, incoming, self.settings.upload_max)
+                item = await self._publish_file("profile", incoming, sha, length, {**info, "machine_id": machine_id}, admin)
+            finally:
+                self._unlink(incoming)
+        else:
+            base = self.machine_base(machine_id)
+            if not base:
+                raise CatalogError("The machine profile is not based on a server revision", 409)
+            item = await self.replace_weights(base["id"], config, chunks, length, name, admin, machine_id)
+        logger.info("%s uploaded by %s directly to machine %s (%s bytes, file %r)", what, admin["login"], machine_id, length, name)
+        self.fleet.publish("machines")
+        conn = self.fleet.online(machine_id)
+        if conn:
+            self.offer(conn)
+        return item
+
+    async def _direct_release(self, machine_id: int, chunks: AsyncIterator[bytes], length: Optional[int], admin: dict) -> dict:
+        incoming, sha = await self._receive(self.dirs["release"], chunks, length)
+        try:
+            manifest = await asyncio.to_thread(check_package, incoming)
+            async with self._publish:
+                os.replace(incoming, self.path("release", sha))
+                with self.db.tx() as tx:
+                    old = tx.execute("SELECT sha256 FROM direct_releases WHERE machine_id=?", (machine_id,)).fetchone()
+                    tx.execute("INSERT INTO direct_releases(machine_id, tag, base, version, sha256, size, uploaded_at, uploaded_by) "
+                               "VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(machine_id) DO UPDATE SET tag=excluded.tag, base=excluded.base, "
+                               "version=excluded.version, sha256=excluded.sha256, size=excluded.size, uploaded_at=excluded.uploaded_at, "
+                               "uploaded_by=excluded.uploaded_by",
+                               (machine_id, manifest["tag"], manifest.get("base", ""), manifest.get("version", ""), sha, length, now_ms(), admin["login"]))
+                    audit.insert(tx, "direct_upload", admin, machine_id, what="release", tag=manifest["tag"],
+                                 version=manifest.get("version") or None, base=manifest.get("base") or None)
+        finally:
+            self._unlink(incoming)
+        if old and old["sha256"] != sha:
+            self._drop_direct_release(machine_id, old["sha256"])
+        return {"tag": manifest["tag"], "version": manifest.get("version", ""), "base": manifest.get("base", ""), "sha256": sha, "size": length}
+
+    def direct_cancel(self, machine_id: int, what: str, admin: dict) -> None:
+        # Снять залитое прямо на машину, пока оно не установлено или не применено; доставленное на машину там остаётся
+        if what == "release":
+            row = self.db.one("SELECT sha256, tag FROM direct_releases WHERE machine_id=?", (machine_id,))
+            if not row:
+                raise CatalogError("Not found", 404)
+            self._drop_direct_release(machine_id, row["sha256"])
+            details = {"tag": row["tag"]}
+        else:
+            with self.db.tx() as tx:
+                row = tx.execute("SELECT profile_key, revision FROM profiles WHERE machine_id=? AND direct_done=0", (machine_id,)).fetchone()
+                if not row:
+                    raise CatalogError("Not found", 404)
+                tx.execute("UPDATE profiles SET direct_done=1 WHERE machine_id=? AND direct_done=0", (machine_id,))
+            details = {"key": row["profile_key"], "revision": row["revision"]}
         with self.db.tx() as tx:
-            if tx.execute("SELECT 1 FROM releases WHERE tag=?", (manifest["tag"],)).fetchone():
-                raise CatalogError(f"Release {manifest['tag']} is already uploaded", 409)
-            release_id = tx.execute("INSERT INTO releases(tag, base, sha256, size, uploaded_at, uploaded_by) VALUES(?, ?, ?, ?, ?, ?)",
-                                    (manifest["tag"], manifest.get("base", ""), sha, size, now_ms(), admin["login"])).lastrowid
-            audit.insert(tx, "release_upload", admin, None, tag=manifest["tag"], size=size)
-        return {"id": release_id, "tag": manifest["tag"], "sha256": sha, "size": size}
+            audit.insert(tx, "direct_cancel", admin, machine_id, what=what, **details)
+        self.fleet.publish("machines")
+        conn = self.fleet.online(machine_id)
+        if conn:
+            self.offer(conn)
+
+    def direct_view(self, machine_id: int) -> dict:
+        # Для карточки: залитое прямо на машину и ждущее установки или применения; конфигурации нейросети для весов —
+        # из ревизии, на которой основана машина
+        release = self.db.one("SELECT tag, version, base, size, uploaded_at, uploaded_by FROM direct_releases WHERE machine_id=?", (machine_id,))
+        profile = self.db.one("SELECT profile_key, name, revision, note, uploaded_at, uploaded_by FROM profiles WHERE machine_id=? AND direct_done=0",
+                              (machine_id,))
+        base = self.machine_base(machine_id)
+        configs = [{"key": key, "file": w["file"], "described": bool(w["model"])} for key, w in sorted(self.summary(base)["weights"].items())] if base else []
+        return {"release": dict(release) if release else None,
+                "profile": {"key": profile["profile_key"], "name": profile["name"], "revision": profile["revision"], "note": profile["note"],
+                            "uploaded_at": profile["uploaded_at"], "uploaded_by": profile["uploaded_by"]} if profile else None,
+                "base": {"key": base["profile_key"], "name": base["name"], "revision": base["revision"]} if base else None, "configs": configs}
+
+    def _insert_release(self, manifest: dict, sha: str, size: int, admin: dict) -> dict:
+        # Файлы одного выпуска различаются базой: полный (пусто), от постоянной базы, от предыдущего выпуска
+        base, prev, tag, version = manifest.get("base", ""), manifest.get("prev", ""), manifest["tag"], manifest.get("version", "")
+        with self.db.tx() as tx:
+            if tx.execute("SELECT 1 FROM releases WHERE tag=? AND base=?", (tag, base)).fetchone():
+                which = f"delta from {base}" if base else "full file"
+                raise CatalogError(f"Release {tag} ({which}) is already uploaded", 409)
+            known = {row["tag"]: row["version"] for row in tx.execute("SELECT DISTINCT tag, version FROM releases")}
+            check_chain(tag, prev, list(known), version, known)
+            release_id = tx.execute("INSERT INTO releases(tag, base, prev, version, sha256, size, uploaded_at, uploaded_by) "
+                                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?)", (tag, base, prev, version, sha, size, now_ms(), admin["login"])).lastrowid
+            audit.insert(tx, "release_upload", admin, None, tag=tag, version=version or None, base=base or None, size=size)
+        return {"id": release_id, "tag": tag, "version": version, "base": base, "sha256": sha, "size": size}
 
     def _insert_profile(self, info: dict, sha: str, size: int, admin: dict) -> dict:
         # Ревизии одного профиля не повторяются и после удаления: машина отличает новую от уже доставленной
@@ -619,12 +738,20 @@ class Catalog:
             row = tx.execute("SELECT value FROM meta WHERE key=?", (counter,)).fetchone()
             revision = int(row["value"]) + 1 if row else 1
             tx.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (counter, str(revision)))
+            machine_id = info.get("machine_id")
+            if machine_id:
+                # Новый файл прямо на машину заменяет её прежний, ещё не применённый
+                tx.execute("UPDATE profiles SET direct_done=1 WHERE machine_id=? AND direct_done=0", (machine_id,))
             profile_id = tx.execute(
                 "INSERT INTO profiles(profile_key, name, series, revision, file_version, sha256, size, uploaded_at, uploaded_by, "
-                "min_system, max_system, note, summary_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "min_system, max_system, note, summary_json, machine_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (info["key"], info["name"], info["series"], revision, info["file_version"], sha, size, now_ms(), admin["login"],
-                 info.get("min_system", ""), info.get("max_system", ""), info.get("note", ""), json.dumps(info["summary"], ensure_ascii=False))).lastrowid
-            if "from" in info:
+                 info.get("min_system", ""), info.get("max_system", ""), info.get("note", ""), json.dumps(info["summary"], ensure_ascii=False),
+                 machine_id)).lastrowid
+            if machine_id:
+                audit.insert(tx, "direct_upload", admin, machine_id, what="weights" if "from" in info else "profile", key=info["key"],
+                             profile=info["name"], revision=revision, note=info.get("note") or None)
+            elif "from" in info:
                 audit.insert(tx, "profile_weights", admin, None, key=info["key"], name=info["name"], revision=revision,
                              source=info["from"], note=info["note"])
             else:
@@ -639,16 +766,18 @@ class Catalog:
                 raise CatalogError("Not found", 404)
             tx.execute(f"DELETE FROM {table} WHERE id=?", (item_id,))
             if what == "release":
-                audit.insert(tx, "release_delete", admin, None, tag=row["tag"])
+                audit.insert(tx, "release_delete", admin, None, tag=row["tag"], base=row["base"] or None)
             else:
                 audit.insert(tx, "profile_delete", admin, None, key=row["profile_key"], name=row["name"], revision=row["revision"])
                 # Назначение профиля, у которого не осталось ревизий, снимается: карточка снова следует действующему.
                 # Закрепление удалённой ревизии снимается: машина снова получает последнюю допустимую
-                if not tx.execute("SELECT 1 FROM profiles WHERE profile_key=?", (row["profile_key"],)).fetchone():
+                if not tx.execute("SELECT 1 FROM profiles WHERE profile_key=? AND machine_id IS NULL", (row["profile_key"],)).fetchone():
                     tx.execute("UPDATE machines SET profile_key=NULL, profile_revision=NULL WHERE profile_key=?", (row["profile_key"],))
                 tx.execute("UPDATE machines SET profile_revision=NULL WHERE profile_key=? AND profile_revision=?", (row["profile_key"], row["revision"]))
-        # Файл с тем же содержимым у другой записи невозможен: sha256 уникален в таблице
-        self.path(what, row["sha256"]).unlink(missing_ok=True)
+        # Файл с тем же содержимым у другой записи каталога невозможен: sha256 уникален в таблице; тот же файл может быть
+        # залит прямо на машину — тогда он остаётся
+        if what != "release" or not self.db.one("SELECT 1 FROM direct_releases WHERE sha256=?", (row["sha256"],)):
+            self.path(what, row["sha256"]).unlink(missing_ok=True)
         if what == "profile":
             self._clean_weights()
         # Машинам — новые предложения сразу: открытая передача удалённого файла прекращается, не дожидаясь плановой сверки
@@ -675,17 +804,25 @@ class Catalog:
                 snapshots[row["machine_id"]] = json.loads(row["body_json"])
             except ValueError:
                 continue
-        current = self.current_release()
-        releases = []
-        for row in self.db.query("SELECT * FROM releases ORDER BY id DESC"):
-            installed = {mid for mid, s in snapshots.items() if isinstance(s, dict) and s.get("version") == row["tag"]}
-            delivered = installed | {mid for (mid, what), d in deliveries.items()
-                                     if what == "release" and d.get("sha256") == row["sha256"] and d.get("state") in ("delivered", "installing", "installed")}
-            releases.append({"id": row["id"], "tag": row["tag"], "base": row["base"], "sha256": row["sha256"], "size": row["size"],
-                             "uploaded_at": row["uploaded_at"], "uploaded_by": row["uploaded_by"],
-                             "current": bool(current and current["id"] == row["id"]), "delivered": len(delivered), "installed": len(installed)})
+        current = current_files(self.db)
+        recalls = {r["tag"]: {"reason": r["reason"], "at": r["at"], "by": r["by"]} for r in self.db.query("SELECT * FROM recalls")}
+        # Выпуск — тег с его файлами (полный и дельты от разных версий); выпуски по первой загрузке, новые сверху
+        releases: dict[str, dict] = {}
+        for row in self.db.query("SELECT * FROM releases ORDER BY id"):
+            entry = releases.setdefault(row["tag"], {"tag": row["tag"], "version": row["version"], "prev": row["prev"],
+                                                     "uploaded_at": row["uploaded_at"], "files": [], "recalled": recalls.get(row["tag"]),
+                                                     "current": bool(current and current[0]["tag"] == row["tag"])})
+            got = {mid for (mid, what), d in deliveries.items()
+                   if what == "release" and d.get("sha256") == row["sha256"] and d.get("state") in ("delivered", "installing", "installed")}
+            entry["files"].append({"id": row["id"], "base": row["base"], "sha256": row["sha256"], "size": row["size"],
+                                   "uploaded_at": row["uploaded_at"], "uploaded_by": row["uploaded_by"], "delivered": len(got)})
+            entry.setdefault("_got", set()).update(got)
+        for entry in releases.values():
+            installed = {mid for mid, s in snapshots.items() if isinstance(s, dict) and s.get("version") == entry["tag"]}
+            entry.update(delivered=len(entry.pop("_got") | installed), installed=len(installed))
+        releases = sorted(releases.values(), key=lambda r: min(f["id"] for f in r["files"]), reverse=True)
         profiles: dict[str, dict] = {}
-        rows = self.db.query("SELECT * FROM profiles ORDER BY profile_key, revision DESC")
+        rows = self.db.query("SELECT * FROM profiles WHERE machine_id IS NULL ORDER BY profile_key, revision DESC")
         summaries = {row["id"]: self.summary(row) for row in rows}
         for index, row in enumerate(rows):
             summary = summaries[row["id"]]
@@ -718,15 +855,47 @@ class Catalog:
 
     # ── Что предложить машине ──
 
-    def current_release(self) -> Optional[dict]:
-        row = self.db.one("SELECT * FROM releases ORDER BY id DESC LIMIT 1")
-        return dict(row) if row else None
+    def release_for(self, machine_id: int) -> Optional[dict]:
+        # Файл текущего выпуска для машины: по версии системы из её снимка и уже доставленному файлу (release_files.choose)
+        row = self.db.one("SELECT s.body_json AS snapshot, d.body_json AS delivery FROM machines m "
+                          "LEFT JOIN snapshots s ON s.machine_id = m.id "
+                          "LEFT JOIN deliveries d ON d.machine_id = m.id AND d.what = 'release' WHERE m.id=?", (machine_id,))
+        try:
+            snapshot = json.loads(row["snapshot"]) if row and row["snapshot"] else {}
+            delivered = json.loads(row["delivery"]) if row and row["delivery"] else None
+        except ValueError:
+            snapshot, delivered = {}, None
+        version = snapshot.get("version") if isinstance(snapshot, dict) and isinstance(snapshot.get("version"), str) else None
+        # Залитое прямо на машину из карточки — первым, пока не установлено (или не стоит что-то новее)
+        direct = self.db.one("SELECT * FROM direct_releases WHERE machine_id=?", (machine_id,))
+        if direct and version and release_key(version) >= release_key(direct["tag"]):
+            self._drop_direct_release(machine_id, direct["sha256"])
+        elif direct:
+            return {**dict(direct), "direct": True}
+        return choose(current_files(self.db), version, delivered)
+
+    def _drop_direct_release(self, machine_id: int, sha: str) -> None:
+        # Файл, залитый прямо на машину, больше не нужен: удаляется, если его нет в каталоге и у других машин
+        with self.db.tx() as tx:
+            tx.execute("DELETE FROM direct_releases WHERE machine_id=? AND sha256=?", (machine_id, sha))
+            used = tx.execute("SELECT 1 FROM releases WHERE sha256=? UNION SELECT 1 FROM direct_releases WHERE sha256=?", (sha, sha)).fetchone()
+        if not used:
+            self.path("release", sha).unlink(missing_ok=True)
 
     def profile_for(self, machine_id: int) -> Optional[dict]:
         # Режим «Профили с сервера» (C4): выключен — предлагать нечего. Профиль — назначенный на карточке, без назначения —
         # действующий на машине (из последнего снимка или сведений). Ревизия — закреплённая на карточке или последняя из
         # допустимых для версии системы машины. Если база машины — ревизия того же профиля и новая отличается только
         # весами, предложение несёт их файлы
+        # Залитое прямо на машину из карточки — первым, в любом режиме, пока не применено или не снято
+        direct = self.db.one("SELECT * FROM profiles WHERE machine_id=? AND direct_done=0 ORDER BY revision DESC LIMIT 1", (machine_id,))
+        if direct:
+            item = {"key": direct["profile_key"], "name": direct["name"], "revision": direct["revision"], "sha256": direct["sha256"],
+                    "size": direct["size"], "assigned": True, "direct": True}
+            weights = self._weights_offer(machine_id, direct)
+            if weights:
+                item["weights"] = weights
+            return item
         row = self.db.one("SELECT m.profile_key, m.profile_revision, m.profile_mode, m.identity_json, s.body_json FROM machines m "
                           "LEFT JOIN snapshots s ON s.machine_id = m.id WHERE m.id=?", (machine_id,))
         if not row or row["profile_mode"] not in ("deliver", "apply"):
@@ -744,7 +913,7 @@ class Catalog:
             return None
         version = snapshot.get("version") if isinstance(snapshot.get("version"), str) else None
         pinned = row["profile_revision"] if assigned else None
-        found = next((r for r in self.db.query("SELECT * FROM profiles WHERE profile_key=? ORDER BY revision DESC", (key,))
+        found = next((r for r in self.db.query("SELECT * FROM profiles WHERE profile_key=? AND machine_id IS NULL ORDER BY revision DESC", (key,))
                       if (pinned is None or r["revision"] == pinned) and system_allowed(r, version)), None)
         if not found:
             return None
@@ -775,7 +944,7 @@ class Catalog:
         # Изменившееся с прошлой отправки: текущий релиз и профиль машины (null — предложения нет)
         if not conn.machine_id or not self.fleet.current(conn):
             return
-        release = self.current_release()
+        release = self.release_for(conn.machine_id)
         release_item = {"tag": release["tag"], "sha256": release["sha256"], "size": release["size"]} if release else None
         if release_item != conn.offered_release:
             self._drop_stream(conn, "release", release_item)
@@ -789,6 +958,7 @@ class Catalog:
             conn.offered_profile = profile_item
         self.auto_install(conn)
         self.auto_apply(conn)
+        self.auto_revert(conn)
 
     def auto_apply(self, conn: Conn) -> None:
         # «Доставлять и применять» (C4): доставленная ревизия применяется без кнопки, если на машине разрешена установка
@@ -802,7 +972,8 @@ class Catalog:
                           (conn.machine_id, conn.fp))
         offer = conn.offered_profile
         ref = f"{offer['key']}:{offer['revision']}:{offer['sha256']}"
-        if not row or row["profile_mode"] != "apply" or row["state"] != "active":
+        # Залитое прямо на машину применяется сразу в любом режиме; иначе — только в «Доставлять и применять»
+        if not row or (row["profile_mode"] != "apply" and not offer.get("direct")) or row["state"] != "active":
             return
         try:
             allowed = json.loads(row["snapshot"] or "{}").get("install_allowed") is True
@@ -834,8 +1005,9 @@ class Catalog:
                           "d.body_json AS delivery FROM machines m LEFT JOIN snapshots s ON s.machine_id = m.id "
                           "LEFT JOIN deliveries d ON d.machine_id = m.id AND d.what = 'release' WHERE m.id=? AND m.key_fp=?",
                           (conn.machine_id, conn.fp))
-        release = self.current_release()
-        if not row or not row["auto_update"] or row["state"] != "active" or not release or conn.auto_sent == release["sha256"]:
+        release = self.release_for(conn.machine_id)
+        # Залитое прямо на машину ставится сразу, без включённого автообновления (решение 01.12.2026)
+        if not row or not release or not (row["auto_update"] or release.get("direct")) or row["state"] != "active" or conn.auto_sent == release["sha256"]:
             return
         try:
             allowed = json.loads(row["snapshot"] or "{}").get("install_allowed") is True
@@ -971,7 +1143,13 @@ class Catalog:
         if "profile" in message:
             self.auto_apply(conn)
         if "applied" in message:
-            # База машины сменилась: предложение могло стать ревизией «только веса» или перестать ею быть
+            # База машины сменилась: предложение могло стать ревизией «только веса» или перестать ею быть. Залитое прямо
+            # на машину и применённое больше не предлагается: дальше — обычный режим профилей
+            applied = clean_applied(message.get("applied"))
+            if applied:
+                with self.db.tx() as tx:
+                    tx.execute("UPDATE profiles SET direct_done=1 WHERE machine_id=? AND direct_done=0 AND profile_key=? AND revision=?",
+                               (conn.machine_id, applied["key"], applied["revision"]))
             self.offer(conn)
 
     # ── Команды администратора ──
@@ -1001,7 +1179,7 @@ class Catalog:
         body = json.loads(delivered["body_json"]) if delivered else {}
         name = display_name(machine_identity(row), row["host_name"])
         if what == "release":
-            release = self.current_release()
+            release = self.release_for(machine_id)
             if not release or release["sha256"] != expected.get("sha256"):
                 raise FleetError("The release changed: confirm again", 409)
             if body.get("sha256") != release["sha256"] or body.get("state") != "delivered":
@@ -1024,6 +1202,81 @@ class Catalog:
         with self.db.tx() as tx:
             audit.insert(tx, "release_install" if what == "release" else "profile_apply", admin, machine_id, name=name, **details)
 
+    def _snapshot(self, machine_id: int) -> dict:
+        row = self.db.one("SELECT body_json FROM snapshots WHERE machine_id=?", (machine_id,))
+        try:
+            snapshot = json.loads(row["body_json"]) if row else {}
+        except ValueError:
+            return {}
+        return snapshot if isinstance(snapshot, dict) else {}
+
+    def revert(self, machine_id: int, admin: dict, expected: str) -> None:
+        # Откат машины на предыдущую версию по кнопке: штатный общий откат службы обновлений, без скачивания. Машина на
+        # связи, установка с сервера разрешена, и система всё ещё на той версии, которую видел администратор
+        row = self._machine(machine_id)
+        conn = self.fleet.online(machine_id) if row["state"] == "active" else None
+        if conn is None:
+            raise FleetError("Machine is offline", 409)
+        snapshot = self._snapshot(machine_id)
+        if snapshot.get("install_allowed") is not True:
+            raise FleetError("Installation from the server is not allowed on the machine", 409)
+        version, prev = snapshot.get("version") or "", snapshot.get("prev_version") or ""
+        if not version or version != expected:
+            raise FleetError("The machine version changed: confirm again", 409)
+        if not prev:
+            raise FleetError("The machine has no previous version", 409)
+        if not conn.send({"t": "install", "what": "revert", "from": version}):
+            raise FleetError("Machine connection is closed", 409)
+        with self.db.tx() as tx:
+            audit.insert(tx, "release_revert", admin, machine_id, name=display_name(machine_identity(row), row["host_name"]), tag=version, to=prev)
+
+    def auto_revert(self, conn: Conn) -> None:
+        # Машина на отозванном выпуске откатывается на предыдущую версию без кнопки, если на ней разрешена установка с
+        # сервера; раз на соединение и версию. Предыдущая тоже отозвана — не откатывается: откат поменял бы их местами
+        # по кругу. Агент проверяет разрешение и версию ещё раз
+        if not conn.machine_id or not self.fleet.current(conn):
+            return
+        row = self.db.one("SELECT * FROM machines WHERE id=? AND key_fp=? AND state='active'", (conn.machine_id, conn.fp))
+        snapshot = self._snapshot(conn.machine_id)
+        version, prev = snapshot.get("version") or "", snapshot.get("prev_version") or ""
+        if not row or not version or not prev or snapshot.get("install_allowed") is not True or conn.auto_revert == version:
+            return
+        recalled = {r["tag"] for r in self.db.query("SELECT tag FROM recalls WHERE tag IN (?, ?)", (version, prev))}
+        if version not in recalled or prev in recalled:
+            return
+        if not conn.send({"t": "install", "what": "revert", "from": version}):
+            return
+        conn.auto_revert = version
+        logger.info("Machine %s is on recalled release %s: revert to %s is requested", conn.machine_id, version, prev)
+        with self.db.tx() as tx:
+            audit.insert(tx, "release_revert", None, conn.machine_id, name=display_name(machine_identity(row), row["host_name"]),
+                         tag=version, to=prev, auto=True)
+
+    def recall(self, tag: str, admin: dict, reason: str) -> None:
+        # Отзыв выпуска (кривая версия): не доставляется и перестаёт быть текущим, машины на нём откатываются на
+        # предыдущую версию. Цепочку выпусков отзыв не рвёт: выпуск остаётся на сервере
+        reason = reason.strip()[:NOTE_MAX]
+        with self.db.tx() as tx:
+            if not tx.execute("SELECT 1 FROM releases WHERE tag=?", (tag,)).fetchone():
+                raise CatalogError("Not found", 404)
+            if tx.execute("SELECT 1 FROM recalls WHERE tag=?", (tag,)).fetchone():
+                return
+            tx.execute("INSERT INTO recalls(tag, reason, at, by) VALUES(?, ?, ?, ?)", (tag, reason, now_ms(), admin["login"]))
+            audit.insert(tx, "release_recall", admin, None, tag=tag, reason=reason or None)
+        logger.info("Release %s is recalled by %s: %s", tag, admin["login"], reason)
+        self.offer_all()
+        self.fleet.publish("releases")
+        self.fleet.publish("machines")
+
+    def unrecall(self, tag: str, admin: dict) -> None:
+        with self.db.tx() as tx:
+            if not tx.execute("DELETE FROM recalls WHERE tag=?", (tag,)).rowcount:
+                raise CatalogError("Not found", 404)
+            audit.insert(tx, "release_unrecall", admin, None, tag=tag)
+        self.offer_all()
+        self.fleet.publish("releases")
+        self.fleet.publish("machines")
+
     def assign(self, machine_id: int, admin: dict, key: Optional[str], revision: Optional[int] = None) -> None:
         # Профиль карточки: профиль сервера или None — действующий на машине. revision — закреплённая ревизия назначенного
         # профиля (откат, C4); None — последняя допустимая
@@ -1033,10 +1286,10 @@ class Catalog:
             row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
             if not row:
                 raise FleetError("Machine not found", 404)
-            found = tx.execute("SELECT name FROM profiles WHERE profile_key=? ORDER BY revision DESC LIMIT 1", (key,)).fetchone() if key else None
+            found = tx.execute("SELECT name FROM profiles WHERE profile_key=? AND machine_id IS NULL ORDER BY revision DESC LIMIT 1", (key,)).fetchone() if key else None
             if key and not found:
                 raise FleetError("Profile not found", 404)
-            if revision is not None and not tx.execute("SELECT 1 FROM profiles WHERE profile_key=? AND revision=?", (key, revision)).fetchone():
+            if revision is not None and not tx.execute("SELECT 1 FROM profiles WHERE profile_key=? AND revision=? AND machine_id IS NULL", (key, revision)).fetchone():
                 raise FleetError("Profile revision not found", 404)
             if row["profile_key"] == key and row["profile_revision"] == revision:
                 return

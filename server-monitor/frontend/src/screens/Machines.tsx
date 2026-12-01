@@ -25,7 +25,6 @@ function Tile({ m, onMenu }: { m: Machine; onMenu: (m: Machine, el: HTMLElement)
             <footer className="sm-card-f">
                 <button className="btn btn--sm btn--acc-dim" disabled={m.state !== 'on'} onClick={() => void open(m)}>Открыть машину</button>
                 <button className="btn btn--sm btn--ghost" onClick={() => navigate(`/machines/${m.id}`)}>Карточка</button>
-                <span className="meta">{m.ver.slice(0, 10)}</span>
             </footer>
         </article>
     );

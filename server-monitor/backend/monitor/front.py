@@ -40,8 +40,9 @@ PORTAL_BODY_MAX = 64 * 1024
 # Кроме загрузки файлов релиза и профиля (B6): тело идёт порталу потоком, только с действующей сессией. Портал
 # проверяет файл после конца тела (sha256 частей пакета до 8 ГиБ): ответ ждётся дольше обычного
 UPLOAD_PATHS = (PORTAL_PREFIX + "/api/releases", PORTAL_PREFIX + "/api/profiles")
-# «Заменить веса» ревизии профиля (C4)
-WEIGHTS_UPLOAD = re.compile(re.escape(PORTAL_PREFIX) + r"/api/profiles/\d+/weights")
+# «Заменить веса» ревизии профиля (C4) и файлы прямо на машину из карточки
+WEIGHTS_UPLOAD = re.compile(re.escape(PORTAL_PREFIX) + r"/api/profiles/\d+/weights"
+                            r"|" + re.escape(PORTAL_PREFIX) + r"/api/machines/\d+/direct/(release|profile|weights)")
 UPLOAD_RESPONSE_S = 1800
 # Как часто открытый WebSocket сверяет сессию администратора; проверка в срок пропуска SSH — на столько позже его конца
 SESSION_CHECK_S = 30

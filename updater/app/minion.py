@@ -44,6 +44,7 @@ class Minion:
         return {
             ("GET", "/status"): self.status,
             ("GET", "/log"): lambda request: {"lines": self.log.lines()},
+            ("POST", "/layers"): self.layers,
             ("PUT", "/package"): self.begin,
             ("PUT", "/package/part"): self.put_part,
             ("POST", "/package/prepare"): self.prepare,
@@ -101,6 +102,23 @@ class Minion:
         if request.query.get("health"):
             result["health"] = self.health(roles)
         return result
+
+    def layers(self, request: Request) -> dict:
+        # Каких слоёв образов из списка мастера нет на плате: дельта встанет, только если есть все, от которых она собрана
+        self._allow(request)
+        wanted = request.json().get("layers")
+        if not isinstance(wanted, list) or not all(isinstance(x, str) and package.LAYER_RE.match(x) for x in wanted):
+            raise HttpError(400, "layers must be a list of sha256:<hex> diff ids")
+        code, out = self.run.capture(["docker", "image", "ls", "-aq", "--no-trunc"])
+        ids = sorted(set(out.split())) if code == 0 else []
+        if code != 0:
+            raise HttpError(503, "docker image ls failed")
+        present: set[str] = set()
+        if ids:
+            # Образ, удалённый между двумя вызовами, даёт ненулевой код: слои остальных всё равно в выводе
+            _, out = self.run.capture(["docker", "image", "inspect", "--format", "{{range .RootFS.Layers}}{{println .}}{{end}}", *ids], timeout=60)
+            present = set(out.split())
+        return {"missing": [layer for layer in wanted if layer not in present]}
 
     # ── Операции: выполняются в фоне, мастер следит за ними через /status ──
 

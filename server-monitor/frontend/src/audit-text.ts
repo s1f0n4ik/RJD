@@ -39,8 +39,15 @@ export function auditText(a: AuditItem): string {
         case 'machine_open': return 'открыта машина';
         case 'ssh_pass': return 'выдан пропуск SSH через сервер';
         case 'ssh_open': return 'подключение SSH через сервер';
-        case 'release_upload': return `загружен релиз ${str(d.tag)}`;
-        case 'release_delete': return `удалён релиз ${str(d.tag)}`;
+        case 'release_upload': return `загружен релиз ${d.version ? `${str(d.version)} ` : ''}${str(d.tag)}${d.base ? ` (от ${str(d.base)})` : ''}`;
+        case 'direct_upload': return d.what === 'release'
+            ? `залито обновление ${d.version ? `${str(d.version)} ` : ''}${str(d.tag)} прямо на машину`
+            : `залит${d.what === 'weights' ? 'ы веса' : ' профиль'} «${str(d.profile)}» r${str(d.revision)} прямо на машину${d.note ? ` (${str(d.note)})` : ''}`;
+        case 'direct_cancel': return `снято залитое на машину: ${d.what === 'release' ? `обновление ${str(d.tag)}` : `профиль r${str(d.revision)}`}`;
+        case 'release_recall': return `отозван релиз ${str(d.tag)}${d.reason ? `: ${str(d.reason)}` : ''}`;
+        case 'release_unrecall': return `отзыв релиза ${str(d.tag)} снят`;
+        case 'release_revert': return `запрошен откат с ${str(d.tag)} на ${str(d.to)}${d.auto ? ' (релиз отозван)' : ''}`;
+        case 'release_delete': return `удалён релиз ${str(d.tag)}${d.base ? ` (от ${str(d.base)})` : ''}`;
         case 'release_install': return `запрошена установка релиза ${str(d.tag)}${d.auto ? ' (автообновление)' : ''}`;
         case 'profile_upload': return `загружен профиль «${str(d.name)}» r${Number(d.revision) || '?'}`;
         case 'profile_delete': return `удалена ревизия r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;

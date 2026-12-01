@@ -4,17 +4,23 @@
 #
 #   scripts/build-update.sh                          дельта от постоянной базы ($VARAN_RELEASES_DIR/BASE)
 #   scripts/build-update.sh --full                   полный файл: первая установка и платы старше базы
+#   scripts/build-update.sh --also-from-last         ещё дельта от последнего собранного выпуска (маленькая)
 #   scripts/build-update.sh --set-base=<тег>         сделать собранный выпуск постоянной базой
 #   scripts/build-update.sh --full-auth --out-dir=/home/orangepi/updates
 #
-# Результат: varan-update-<тег>-full.tar или varan-update-<тег>-from-<база>.tar;
-# манифест выпуска остаётся в $VARAN_RELEASES_DIR/<тег>/.
+# Номер выпуска — файл VERSION в корне (1.2.3): перед сборкой поднимите его и закоммитьте, повтор номера не соберётся.
+# Результат: varan-update-<тег>-full.tar или varan-update-<тег>-from-<база>.tar, и по файлу на каждую --also-from;
+# все файлы — один выпуск, сервер парка отдаёт машине подходящий к её версии. Манифест выпуска остаётся в
+# $VARAN_RELEASES_DIR/<тег>/.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 BASE=""
+# Дополнительные файлы того же выпуска: дельты от этих выпусков (образы собираются один раз)
+ALSO=()
+ALSO_LAST="false"
 FULL="false"
 SET_BASE=""
 FULL_AUTH="false"
@@ -30,12 +36,14 @@ DELTA_WARN=$(( 200 * 1024 * 1024 ))
 
 usage() {
 	cat <<'EOF'
-Использование: build-update.sh [--full | --base=TAG] [--full-auth] [--out-dir=DIR] [--allow-dirty]
+Использование: build-update.sh [--full | --base=TAG] [--also-from=TAG ... | --also-from-last] [--full-auth] [--out-dir=DIR] [--allow-dirty]
                build-update.sh --set-base=TAG
 
   без флагов      дельта от постоянной базы из $VARAN_RELEASES_DIR/BASE
   --full          полный файл со всеми слоями
   --base=TAG      дельта от другого выпуска TAG (его манифест в $VARAN_RELEASES_DIR/TAG/)
+  --also-from=TAG ещё один файл того же выпуска: дельта от TAG; можно повторять
+  --also-from-last  то же от последнего собранного выпуска в $VARAN_RELEASES_DIR
   --set-base=TAG  сделать выпуск TAG постоянной базой: его образы копируются в varan-base/*
   --full-auth     фронт собирается с авторизацией на всех маршрутах
   --out-dir=DIR   куда положить файл (по умолчанию текущий каталог)
@@ -55,6 +63,8 @@ warn() {
 for arg in "$@"; do
 	case "$arg" in
 		--base=*) BASE="${arg#*=}" ;;
+		--also-from=*) ALSO+=("${arg#*=}") ;;
+		--also-from-last) ALSO_LAST="true" ;;
 		--full) FULL="true" ;;
 		--set-base=*) SET_BASE="${arg#*=}" ;;
 		--full-auth) FULL_AUTH="true" ;;
@@ -108,6 +118,23 @@ if [[ "$FULL" != "true" && -z "$BASE" ]]; then
 	BASE="$(cat "$BASE_FILE")"
 fi
 
+# Последний собранный выпуск: каталоги выпусков с манифестом, по тегу (дата и время в начале тега). Он же — предыдущий
+# в цепочке выпусков (prev в манифесте): сервер парка не примет этот выпуск, пока не загружен предыдущий
+LAST="$(find "$RELEASES_DIR" -mindepth 2 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | xargs -r -n1 basename | sort | tail -n 1)"
+if [[ "$ALSO_LAST" == "true" ]]; then
+	[[ -n "$LAST" ]] || die "--also-from-last: в $RELEASES_DIR нет собранных выпусков"
+	ALSO+=("$LAST")
+fi
+EXTRA=()
+for extra in "${ALSO[@]}"; do
+	[[ -f "$RELEASES_DIR/$extra/manifest.json" ]] || die "нет манифеста $RELEASES_DIR/$extra/manifest.json: дельта собирается только от выпуска, собранного этим скриптом"
+	if [[ "$extra" == "$BASE" || " ${EXTRA[*]} " == *" $extra "* ]]; then
+		warn "дельта от $extra уже в списке, повтор пропущен"
+		continue
+	fi
+	EXTRA+=("$extra")
+done
+
 # ========== Тег выпуска ==========
 
 SHA="$(git rev-parse --short=7 HEAD)"
@@ -121,6 +148,22 @@ if ! git diff --quiet HEAD -- || [[ -n "$(git ls-files --others --exclude-standa
 	TAG="$TAG-dirty"
 	DEB_SUFFIX="$DEB_SUFFIX.dirty"
 	warn "сборка из незакоммиченного дерева, тег помечен -dirty"
+fi
+
+# Номер выпуска — файл VERSION в корне репозитория (1.2.3), его меняют перед сборкой. Номер чистой сборки не повторяется
+# и растёт; у сборки из незакоммиченного дерева — с -dirty, без проверки
+[[ -f "$REPO_ROOT/VERSION" ]] || die "нет файла VERSION в корне репозитория"
+NUMBER="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
+[[ "$NUMBER" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] || die "VERSION: нужен номер вида 1.2.3, а там '$NUMBER'"
+if [[ "$TAG" == *-dirty ]]; then
+	NUMBER="$NUMBER-dirty"
+else
+	BUILT="$(find "$RELEASES_DIR" -mindepth 2 -maxdepth 2 -name manifest.json -print0 2>/dev/null \
+		| xargs -0 -r grep -ho '"version": "[0-9.]*"' | sed 's/.*: "\(.*\)"/\1/' | sort -V | tail -n 1)"
+	if [[ -n "$BUILT" ]]; then
+		[[ "$NUMBER" != "$BUILT" && "$(printf '%s\n%s\n' "$BUILT" "$NUMBER" | sort -V | tail -n 1)" == "$NUMBER" ]] \
+			|| die "номер $NUMBER из VERSION не выше уже собранного $BUILT: поднимите номер в VERSION и закоммитьте"
+	fi
 fi
 
 BASE_MANIFEST=""
@@ -140,7 +183,7 @@ fi
 
 export TAG FULL_AUTH
 
-echo "==> Выпуск $TAG, база: ${BASE:-нет (полный файл)}, FULL_AUTH=$FULL_AUTH"
+echo "==> Выпуск $NUMBER ($TAG), база: ${BASE:-нет (полный файл)}, предыдущий: ${LAST:-нет}, FULL_AUTH=$FULL_AUTH"
 
 # Рабочий каталог на диске: в /tmp (tmpfs) полные образы не помещаются
 WORK="$BUILD_ROOT/work-$TAG"
@@ -155,22 +198,33 @@ for ROLE in minion master; do
 	[[ -f "$COMPOSE_FILE" ]] || die "не найден $COMPOSE_FILE"
 	FILES=(-f "$COMPOSE_FILE")
 
-	# Кэш из образов базы: неизменные шаги дают те же слои, даже если кэш сборки чистили
-	if [[ -n "$BASE" ]]; then
+	# Кэш из образов баз: неизменные шаги дают те же слои, даже если кэш сборки чистили. Каждая база — свой источник:
+	# слои, совпавшие с выпуском, на котором стоит машина, не попадают в её дельту
+	SOURCES=()
+	[[ -n "$BASE" ]] && SOURCES+=("$BASE")
+	SOURCES+=("${EXTRA[@]}")
+	if (( ${#SOURCES[@]} )); then
 		OVERRIDE="$WORK/cache-from-$ROLE.yml"
 		echo "services:" > "$OVERRIDE"
 		for svc in $(docker compose -f "$COMPOSE_FILE" config --services); do
-			source_image=""
-			for candidate in "varan-base/$svc:$BASE" "varan/$svc:$BASE"; do
-				if docker image inspect "$candidate" >/dev/null 2>&1; then
-					source_image="$candidate"
-					break
+			found=()
+			for source in "${SOURCES[@]}"; do
+				image=""
+				for candidate in "varan-base/$svc:$source" "varan/$svc:$source"; do
+					if docker image inspect "$candidate" >/dev/null 2>&1; then
+						image="$candidate"
+						break
+					fi
+				done
+				if [[ -n "$image" ]]; then
+					found+=("$image")
+				else
+					warn "нет образа varan/$svc:$source — его слои в дельте от $source могут собраться заново и увеличить файл"
 				fi
 			done
-			if [[ -n "$source_image" ]]; then
-				printf '  %s:\n    build:\n      cache_from:\n        - %s\n' "$svc" "$source_image" >> "$OVERRIDE"
-			else
-				warn "нет образа varan-base/$svc:$BASE — его слои в дельте могут собраться заново и увеличить файл"
+			if (( ${#found[@]} )); then
+				printf '  %s:\n    build:\n      cache_from:\n' "$svc" >> "$OVERRIDE"
+				printf '        - %s\n' "${found[@]}" >> "$OVERRIDE"
 			fi
 		done
 		FILES+=(-f "$OVERRIDE")
@@ -239,10 +293,16 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 ARCHIVE="$OUT_DIR/$NAME"
 
-echo "==> Упаковка"
-python3 "$REPO_ROOT/scripts/update-pack.py" --stage "$STAGE" --tag "$TAG" --base-manifest "$BASE_MANIFEST" \
-	--mc-dir "$MC_BUILD_DIR" --updater-dir "$REPO_ROOT/updater" --updater-version "$UPDATER_VERSION" --out "$ARCHIVE"
+pack() {
+	python3 "$REPO_ROOT/scripts/update-pack.py" --stage "$STAGE" --tag "$TAG" --base-manifest "$1" \
+		--mc-dir "$MC_BUILD_DIR" --updater-dir "$REPO_ROOT/updater" --updater-version "$UPDATER_VERSION" --out "$2" ${3:+--keep-images} \
+		--prev "$LAST" --version "$NUMBER"
+}
 
+echo "==> Упаковка"
+pack "$BASE_MANIFEST" "$ARCHIVE" "${EXTRA[*]}"
+
+# Манифест выпуска — основного файла: от него собираются следующие дельты (нужны только слои образов)
 mkdir -p "$RELEASES_DIR/$TAG"
 cp "$STAGE/manifest.json" "$RELEASES_DIR/$TAG/manifest.json"
 
@@ -250,7 +310,21 @@ SIZE="$(stat -c %s "$ARCHIVE")"
 if [[ -n "$BASE" ]] && (( SIZE > DELTA_WARN )); then
 	warn "дельта больше 200 МБ: изменились зависимости или базовый образ"
 fi
+ARCHIVES=("$ARCHIVE")
 
-echo "==> Готово: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
+# Ещё файлы того же выпуска: тот же stage, другой манифест базы
+for i in "${!EXTRA[@]}"; do
+	extra="${EXTRA[$i]}"
+	EXTRA_ARCHIVE="$OUT_DIR/varan-update-$TAG-from-$extra$SUFFIX.tar"
+	echo "==> Упаковка дельты от $extra"
+	rest="${EXTRA[*]:$((i + 1))}"
+	pack "$RELEASES_DIR/$extra/manifest.json" "$EXTRA_ARCHIVE" "$rest"
+	ARCHIVES+=("$EXTRA_ARCHIVE")
+done
+
+echo "==> Готово:"
+for archive in "${ARCHIVES[@]}"; do
+	echo "    $archive ($(du -h "$archive" | cut -f1))"
+done
 echo "    манифест выпуска: $RELEASES_DIR/$TAG/manifest.json"
 echo "    образы varan/*:$TAG остаются здесь: от них собираются следующие дельты"

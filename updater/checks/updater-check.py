@@ -83,6 +83,11 @@ class FakeRunner:
         return 0
 
     def capture(self, cmd, timeout=20):
+        if cmd[:2] == ["docker", "image"]:
+            # Слои образов платы: None — docker не отвечает
+            if self.board.layers is None:
+                return 1, ""
+            return 0, "sha256:img1\n" if cmd[2] == "ls" else "".join(f"{layer}\n" for layer in sorted(self.board.layers))
         lines = []
         for role, names in CONTAINERS.items():
             tag = read_env(self.board.opt / f"varan-{role}" / ".env", "TAG")
@@ -107,6 +112,7 @@ class Board:
         self.mc = True
         self.unhealthy: set[str] = set()
         self.upgrade = "ok"
+        self.layers: Optional[set] = set()
         self.hooks: dict = {}
         self.runner = FakeRunner(self)
         self.minion = Minion(cfg, self.runner)
@@ -133,7 +139,8 @@ class Board:
         return (self.dir / "state" / "package").exists()
 
 
-def make_file(path: Path, tag: str, base: str, updater: str = "1.0.0+test", images: int = 3 * 1024 * 1024 + 17) -> Path:
+def make_file(path: Path, tag: str, base: str, updater: str = "1.0.0+test", images: int = 3 * 1024 * 1024 + 17,
+              layers: Optional[dict] = None) -> Path:
     blobs = {}
     for role in ("minion", "master"):
         blobs[f"{role}/images.tar.gz"] = (role, os.urandom(images))
@@ -146,6 +153,9 @@ def make_file(path: Path, tag: str, base: str, updater: str = "1.0.0+test", imag
         "components": [{"name": "fastapi", "changed": True}, {"name": "frontend", "changed": False}, {"name": "media-center", "changed": True}],
         "parts": [{"path": p, "role": r, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for p, (r, b) in blobs.items()],
     }
+    if layers is not None:
+        # Описание образов, как пишет update-pack.py: роль → (все слои, слои в файле)
+        manifest["images"] = {role: [{"name": f"varan/{role}:{tag}", "layers": all_, "shipped": shipped}] for role, (all_, shipped) in layers.items()}
     with tarfile.open(path, "w") as archive:
         for name, data in [("manifest.json", json.dumps(manifest).encode())] + [(f"./{p}", b) for p, (_, b) in blobs.items()]:
             info = tarfile.TarInfo(name)
@@ -326,6 +336,12 @@ def main() -> None:
         wait(lambda: all(any(c[0] == "systemd-run" for c in b.runner.calls) for b in boards), 10, "updater self-update")
         assert any("получено minion/images.tar.gz" in line for line in call("GET", url + "/board-log?id=b2")["lines"])
 
+        # Откат по команде сервера без «Разрешена» на машине не запускается
+        try:
+            call("POST", url + "/revert", {}, headers={"X-Remote-Install": "1"})
+            raise AssertionError("remote revert without permission started")
+        except HttpError as e:
+            assert e.status == 409 and "not allowed" in str(e), e
         # Возврат по кнопке меняет версии местами
         call("POST", url + "/revert", {})
         s = finished("done", "rolled_back")
@@ -376,6 +392,34 @@ def main() -> None:
         s = upload(make_file(root / "from-base.tar", NEWEST, BASE))
         titles = {c["title"]: c["level"] for c in s["checks"]}
         assert titles.get("Базовая версия подходит") == "ok" and "err" not in titles.values(), s["checks"]
+
+        # Дельта с описанием образов сверяется по слоям плат: от последней версии, от любой другой; плата без сверки — по версии
+        layer = {n: "sha256:" + f"{n:x}" * 64 for n in range(1, 6)}
+        images = {"minion": ([layer[1], layer[2], layer[3]], [layer[3]]), "master": ([layer[1], layer[4], layer[5]], [layer[5]])}
+
+        def base_check(s: dict) -> dict:
+            return next(c for c in s["checks"] if c["title"] in ("Базовая версия подходит", "Дельта не подходит к этой системе"))
+
+        b1.layers, b2.layers, b3.layers = {layer[1], layer[2], layer[4]}, {layer[1], layer[2]}, {layer[1], layer[2]}
+        c = base_check(upload(make_file(root / "from-last.tar", LAST, NEWER, layers=images)))
+        assert c["level"] == "ok" and c["detail"] == "Нужные слои образов есть на всех платах в сети", c
+        b2.layers = {layer[1]}
+        c = base_check(upload(make_file(root / "no-layer.tar", LAST, NEWER, layers=images)))
+        assert c["level"] == "err" and "на «Плата 2»" in c["detail"] and "нет 1 слоёв" in c["detail"] and "Плата 3" not in c["detail"], c
+        try:
+            call("POST", url + "/start", {})
+            raise AssertionError("delta without layers started")
+        except HttpError as e:
+            assert e.status == 409
+        b2.layers = {layer[1], layer[2]}
+        # База новее плат: по версии не подошла бы, по слоям подходит
+        c = base_check(upload(make_file(root / "newer-base.tar", LAST, NEWEST, layers=images)))
+        assert c["level"] == "ok", c
+        b3.layers = None
+        c = base_check(upload(make_file(root / "no-docker.tar", LAST, NEWEST, layers=images)))
+        assert c["level"] == "err" and "«Плата 3» на более старой версии" in c["detail"] and "Плата 2" not in c["detail"], c
+        b1.layers = b2.layers = b3.layers = set()
+        call("DELETE", url + "/file")
 
         # Плата пропала во время установки: остальные откатываются, она вернётся сама, когда появится
         upload(make_file(root / "newest.tar", NEWEST, ""))

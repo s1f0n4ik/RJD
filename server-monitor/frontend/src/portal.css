@@ -159,6 +159,11 @@
 .sm-head .nm b{font-size:17px;font-weight:650;letter-spacing:-.01em}
 .sm-head .nm small{font-size:12px;color:var(--fg-3)}
 .sm-head .acts{margin-left:auto;display:flex;gap:8px}
+/* Версия машины в шапке: номер выпуска, отзыв или новый релиз, предыдущая */
+.sm-head .ver{display:flex;flex-direction:column;gap:3px;padding-left:14px;border-left:1px solid var(--line);min-width:0}
+.sm-head .ver small{font-size:11.5px;color:var(--fg-3)}
+.sm-head .ver .row{display:flex;align-items:center;gap:8px}
+.sm-head .ver b{font-size:15px;font-weight:650}
 .sm-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
 .sm-col{display:flex;flex-direction:column;gap:14px;min-width:0}
 .sm-panel{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);min-width:0;overflow:hidden}

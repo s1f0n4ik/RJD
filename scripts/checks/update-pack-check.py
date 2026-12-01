@@ -53,10 +53,10 @@ def stage(root: Path, tag: str, images: dict[str, dict[str, list[bytes]]], updat
     return stage_dir, mc_dir, updater_dir
 
 
-def pack(stage_dir: Path, mc_dir: Path, updater_dir: Path, tag: str, base: str, out: Path) -> dict:
+def pack(stage_dir: Path, mc_dir: Path, updater_dir: Path, tag: str, base: str, out: Path, keep: bool = False, prev: str = "", version: str = "") -> dict:
     subprocess.run([sys.executable, str(ROOT / "scripts" / "update-pack.py"), "--stage", str(stage_dir), "--tag", tag,
-                    "--base-manifest", base, "--mc-dir", str(mc_dir), "--updater-dir", str(updater_dir),
-                    "--updater-version", f"1.0.0+{tag}", "--out", str(out)], check=True)
+                    "--base-manifest", base, "--mc-dir", str(mc_dir), "--updater-dir", str(updater_dir), "--prev", prev, "--version", version,
+                    "--updater-version", f"1.0.0+{tag}", "--out", str(out)] + (["--keep-images"] if keep else []), check=True)
     return json.loads((stage_dir / "manifest.json").read_text(encoding="utf-8"))
 
 
@@ -70,7 +70,7 @@ def main() -> None:
         base_tag = "2026-11-06-0900-4f2c9e1"
         out_full = root / "full.tar"
         full = pack(*stage(root, base_tag, first, "v1"), base_tag, "", out_full)
-        assert full["base"] == "" and all(c["changed"] for c in full["components"]), full["components"]
+        assert full["base"] == "" and full["prev"] == "" and all(c["changed"] for c in full["components"]), full["components"]
         assert all(image["shipped"] == image["layers"] for role in full["images"].values() for image in role)
         with tarfile.open(out_full) as archive:
             assert archive.getnames()[0] == "manifest.json", archive.getnames()[:3]
@@ -105,6 +105,38 @@ def main() -> None:
         assert out_delta.stat().st_size < out_full.stat().st_size
         with out_delta.open("rb") as f:
             assert package.unpack(f.read, root / "unpacked-delta")["base"] == base_tag
+
+        # Один выпуск — два файла из одного stage (--keep-images): от постоянной базы и от предыдущего выпуска. Базовый
+        # образ уехал (новый python): от постоянной базы везёт всё, от предыдущего — только новый код
+        delta_manifest = root / "delta-manifest.json"
+        delta_manifest.write_text(json.dumps(delta), encoding="utf-8")
+        python2 = os.urandom(300_000)
+        third = {"minion": {"storage-service": [python2, pip, b"app code v3"], "signaling-server": [python2, signal]},
+                 "master": {"fastapi": [python2, b"app code v3"], "frontend": [nginx, b"bundle v1"]}}
+        tag3 = "2026-12-01-1422-b4465df"
+        parts = stage(root, tag3, third, "v3")
+        from_base = pack(*parts, tag3, str(base_manifest), root / "from-base.tar", keep=True, prev="2026-11-30-1055-473ed8f", version="1.0.0")
+        assert (root / f"stage-{tag3}" / "minion" / "images.tar").is_file(), "images.tar is kept for the next file"
+        # Тот же выпуск от «предыдущего», который сам собран на новом python: его слои известны
+        prev = json.loads(json.dumps(delta))
+        prev["tag"] = "2026-11-30-1055-473ed8f"
+        prev["images"]["minion"][0]["layers"] = [f"sha256:{hashlib.sha256(x).hexdigest()}" for x in (python2, pip, b"app code v2")]
+        prev["images"]["master"][0]["layers"] = [f"sha256:{hashlib.sha256(x).hexdigest()}" for x in (python2, b"app code v2")]
+        prev["images"]["minion"][1]["layers"] = [f"sha256:{hashlib.sha256(x).hexdigest()}" for x in (python2, signal)]
+        prev_manifest = root / "prev-manifest.json"
+        prev_manifest.write_text(json.dumps(prev), encoding="utf-8")
+        from_prev = pack(*parts, tag3, str(prev_manifest), root / "from-prev.tar", prev="2026-11-30-1055-473ed8f", version="1.0.0")
+        assert from_base["prev"] == from_prev["prev"] == "2026-11-30-1055-473ed8f" and from_prev["version"] == "1.0.0" and full["version"] == ""
+        assert not (root / f"stage-{tag3}" / "minion" / "images.tar").exists(), "the last pack removes images.tar"
+        assert from_base["base"] == base_tag and from_prev["base"] == prev["tag"] and from_base["tag"] == from_prev["tag"] == tag3
+        assert (root / "from-prev.tar").stat().st_size < (root / "from-base.tar").stat().st_size / 4
+        # Слои, которые дельта берёт с платы: у файла от предыдущего — слои python2, pip, nginx и неизменного кода
+        needed = package.needed_layers(from_prev)
+        assert f"sha256:{hashlib.sha256(python2).hexdigest()}" in needed["minion"] and f"sha256:{hashlib.sha256(b'app code v3').hexdigest()}" not in needed["minion"], needed
+        assert package.needed_layers({"images": {"minion": [{"layers": ["bad"], "shipped": []}]}}) is None
+        for name in ("from-base.tar", "from-prev.tar"):
+            with (root / name).open("rb") as f:
+                assert package.unpack(f.read, root / f"unpacked-{name}")["tag"] == tag3
     print("update-pack-check: OK")
 
 

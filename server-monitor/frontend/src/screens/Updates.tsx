@@ -8,7 +8,7 @@ import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
 import { api, ApiError, uploadFile } from '../api';
 import { useFleet } from '../fleet';
-import { compareReleases, date, shortVer, sizeText, type ApiProfile, type ApiProfileRevision, type ApiRelease, type Machine } from '../model';
+import { compareReleases, date, fileText, shortVer, versionText, type ApiProfile, type ApiProfileRevision, type ApiRelease, type ApiReleaseFile, type Machine } from '../model';
 import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { Pop, useAlive } from './parts';
 
@@ -25,9 +25,9 @@ function UploadButton({ kind, accent, onDone }: { kind: Kind; accent?: boolean; 
         if (!file) return;
         setShare(0);
         try {
-            const body = await uploadFile<{ item: { tag?: string; name?: string; revision?: number } }>(`/${kind}`, file, s => { if (alive.current) setShare(s); });
-            toast(kind === 'releases' ? `Релиз ${body.item.tag} загружен` : `Профиль «${body.item.name}» r${body.item.revision} загружен`,
-                kind === 'releases' ? 'Он стал текущим: машины на связи скачают его сами' : 'Машины с этим профилем скачают ревизию сами', 'ok');
+            const body = await uploadFile<{ item: { tag?: string; base?: string; name?: string; revision?: number } }>(`/${kind}`, file, s => { if (alive.current) setShare(s); });
+            toast(kind === 'releases' ? `Релиз ${body.item.tag} загружен${body.item.base ? ` (дельта от ${shortVer(body.item.base)})` : ' (полный файл)'}` : `Профиль «${body.item.name}» r${body.item.revision} загружен`,
+                kind === 'releases' ? 'Машины на связи скачают подходящий им файл сами' : 'Машины с этим профилем скачают ревизию сами', 'ok');
             onDone();
         } catch (err) {
             if (err instanceof ApiError && err.status !== 502 && err.status !== 504) {
@@ -52,11 +52,18 @@ function UploadButton({ kind, accent, onDone }: { kind: Kind; accent?: boolean; 
     );
 }
 
-function installCell(m: Machine, sha: string, ask: (m: Machine) => void) {
+// Файл текущего выпуска, который достаётся машине (сервер выбирает по её версии); null — нет подходящего или неизвестно
+function offerOf(m: Machine, tag: string) {
+    const o = m.api.release;
+    return o && !o.missing && o.tag === tag ? o : null;
+}
+
+function installCell(m: Machine, sha: string | undefined, ask: (m: Machine) => void) {
     const d = m.api.delivery?.release;
-    const mine = d && d.sha256 === sha;
+    const mine = d && !!sha && d.sha256 === sha;
     if (mine && d.state === 'installing') return <span className="sm-acc">ставится</span>;
     if (mine && d.state === 'installed') return <span className="sm-ok">установлен</span>;
+    if (!sha) return <span className="muted">—</span>;
     if (m.state !== 'on') return <span className="muted">ждёт связи</span>;
     if (!mine || d.state !== 'delivered') return <span className="muted">после доставки</span>;
     if (!m.install) return <span className="muted">запрещена на машине</span>;
@@ -65,38 +72,46 @@ function installCell(m: Machine, sha: string, ask: (m: Machine) => void) {
 
 function CurrentRelease({ release, machines, loaded }: { release: ApiRelease; machines: Machine[]; loaded: boolean }) {
     const navigate = useNavigate();
-    // Предмет подтверждения запоминается при нажатии: сменившийся тем временем релиз не подменяет подтверждённый
-    const [asking, setAsking] = useState<{ machines: Machine[]; sha256: string; tag: string } | null>(null);
-    const ask = (list: Machine[]) => setAsking({ machines: list, sha256: release.sha256, tag: release.tag });
+    // Предмет подтверждения запоминается при нажатии: файл каждой машины на тот момент; сменившийся тем временем не
+    // подменяет подтверждённый
+    const [asking, setAsking] = useState<{ machines: Machine[]; shas: Record<number, string>; tag: string } | null>(null);
+    const ask = (list: Machine[]) => setAsking({ machines: list, shas: Object.fromEntries(list.map(m => [m.id, offerOf(m, release.tag)?.sha256 ?? ''])), tag: release.tag });
     // Машины, которым нужен текущий релиз (версия старше или неизвестна, как считает агент); на более новом — отдельно.
     // Отключённые карточки не участвуют
     const active = machines.filter(m => m.state !== 'disabled');
     const targets = active.filter(m => compareReleases(m.ver, release.tag) < 0);
     const same = active.filter(m => compareReleases(m.ver, release.tag) === 0).length;
     const newer = active.filter(m => compareReleases(m.ver, release.tag) > 0).length;
-    const ready = targets.filter(m => m.state === 'on' && m.install && m.api.delivery?.release?.state === 'delivered' && m.api.delivery.release.sha256 === release.sha256);
+    const missing = targets.filter(m => m.api.release?.missing).length;
+    const ready = targets.filter(m => m.state === 'on' && m.install && m.api.delivery?.release?.state === 'delivered'
+        && m.api.delivery.release.sha256 === offerOf(m, release.tag)?.sha256);
     const end = !loaded ? '' : !active.length ? 'машин нет'
         : targets.length ? `не установлен на ${targets.length}${newer ? `, новее: ${newer}` : ''}`
             : !same ? 'все машины на более новом релизе' : `установлен везде${newer ? `, новее: ${newer}` : ''}`;
     return (
         <section className="sm-panel">
-            <div className="sm-panel-h"><h3>{release.tag}</h3><span className="end">{end}</span></div>
+            <div className="sm-panel-h"><h3 title={release.tag}>{versionText(release.tag, release.version)}</h3><span className="end">{end}</span></div>
             <div className="sm-upd-bar">
                 <span className="tag is-acc"><Icon name="down" size={13} />машины скачивают сами</span><span className="spacer" />
                 <button className="btn btn--sm btn--acc" disabled={!ready.length} onClick={() => ask(ready)}>Установить на доставленных: {ready.length}</button>
             </div>
+            {missing ? <div className="banner is-err" style={{ margin: '0 14px 10px' }}><Icon name="warn" size={15} />
+                Для {missing} {missing === 1 ? 'машины' : 'машин'} нет подходящего файла: загрузите к этому релизу полный файл или дельту от их версии.</div> : null}
             {targets.length ? (
                 <table className="tab">
-                    <thead><tr><th>Машина</th><th>Сейчас</th><th>Доставка</th><th>Установка</th></tr></thead>
+                    <thead><tr><th>Машина</th><th>Сейчас</th><th>Файл</th><th>Доставка</th><th>Установка</th></tr></thead>
                     <tbody>
                         {targets.map(m => {
                             const d = m.api.delivery?.release;
+                            const o = offerOf(m, release.tag);
                             return (
                                 <tr key={m.id}>
                                     <td className="nm"><button className="sm-link" onClick={() => navigate(`/machines/${m.id}`)}>{m.name}</button></td>
                                     <td className="src">{shortVer(m.ver)}</td>
-                                    <td>{d && d.sha256 === release.sha256 ? <DeliveryCell what="release" d={d} /> : <span className="muted">{m.state === 'on' ? 'ещё не начата' : 'ждёт связи'}</span>}</td>
-                                    <td>{installCell(m, release.sha256, x => ask([x]))}</td>
+                                    <td>{o ? fileText(o) : m.api.release?.missing ? <span className="sm-err">нет файла для её версии</span> : <span className="muted">—</span>}</td>
+                                    <td>{d && o && d.sha256 === o.sha256 ? <DeliveryCell what="release" d={d} />
+                                        : <span className="muted">{!o ? '—' : m.state === 'on' ? 'ещё не начата' : 'ждёт связи'}</span>}</td>
+                                    <td>{installCell(m, o?.sha256, x => ask([x]))}</td>
                                 </tr>
                             );
                         })}
@@ -106,9 +121,45 @@ function CurrentRelease({ release, machines, loaded }: { release: ApiRelease; ma
                 : <div className="sm-li muted" style={{ padding: 14 }}>
                     {!active.length ? 'В парке нет действующих карточек.' : newer ? 'Остальные машины на этом релизе или новее.' : 'Все машины парка на этом релизе.'}
                 </div>}
-            {asking ? <InstallModal machines={asking.machines} what="release" expected={{ sha256: asking.sha256 }} onClose={() => setAsking(null)}
+            {asking ? <InstallModal machines={asking.machines} what="release" expected={m => ({ sha256: asking.shas[m.id] })} onClose={() => setAsking(null)}
                 title={asking.machines.length > 1 ? `Установить ${asking.tag} на ${asking.machines.length} машины?` : `Установить ${asking.tag} на «${asking.machines[0].name}»?`} /> : null}
         </section>
+    );
+}
+
+// Отзыв выпуска (кривая версия): не доставляется, перестаёт быть текущим, машины на нём откатываются на предыдущую версию
+function RecallModal({ release, onClose, onDone }: { release: ApiRelease; onClose: () => void; onDone: () => void }) {
+    const toast = useToast();
+    const alive = useAlive();
+    const [reason, setReason] = useState('');
+    const [busy, setBusy] = useState(false);
+    const run = async () => {
+        setBusy(true);
+        try {
+            await api('/releases/recall', { method: 'POST', json: { tag: release.tag, reason: reason.trim() } });
+            toast(`Выпуск ${versionText(release.tag, release.version)} отозван`, 'Машины на нём откатятся на предыдущую версию, где разрешена установка с сервера', 'ok');
+            onDone();
+            if (alive.current) onClose();
+        } catch (err) {
+            toast('Выпуск не отозван', errorText(err), 'err');
+            if (alive.current) setBusy(false);
+        }
+    };
+    return (
+        <Modal title={`Отозвать выпуск ${versionText(release.tag, release.version)}?`} onClose={onClose} className="sm-confirm"
+            footer={<><button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button>
+                <button className="btn btn--err" disabled={busy} onClick={() => void run()}>Отозвать</button></>}>
+            <div className="modal-b">
+                <p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
+                    Выпуск перестанет доставляться, текущим станет предыдущий неотозванный. Машины, которые его поставили, откатятся на
+                    предыдущую версию сами — там, где на машине разрешена установка с сервера. Файлы выпуска остаются на сервере, отзыв можно снять.
+                </p>
+                <div className="sm-f">
+                    <label htmlFor="recall-reason">Причина</label>
+                    <input id="recall-reason" className="inp" value={reason} maxLength={200} placeholder="например, падает обнаружение на КЖТ" onChange={e => setReason(e.target.value)} />
+                </div>
+            </div>
+        </Modal>
     );
 }
 
@@ -211,17 +262,27 @@ export function Updates() {
     const toast = useToast();
     const [bump, setBump] = useState(0);
     const catalog = useCatalog(`${updatedAt}:${bump}`);
-    const [menu, setMenu] = useState<{ el: HTMLElement; release?: ApiRelease; profile?: ApiProfile } | null>(null);
-    const [removing, setRemoving] = useState<{ release?: ApiRelease; profile?: ApiProfile } | null>(null);
+    const [menu, setMenu] = useState<{ el: HTMLElement; release?: ApiRelease; file?: ApiReleaseFile; profile?: ApiProfile } | null>(null);
+    const [removing, setRemoving] = useState<{ release?: ApiRelease; file?: ApiReleaseFile; profile?: ApiProfile } | null>(null);
     // Окно ревизий — по ключу профиля: после изменения показывает свежий список
     const [revisionsOf, setRevisionsOf] = useState<string | null>(null);
     const refresh = () => setBump(n => n + 1);
+    const [recalling, setRecalling] = useState<ApiRelease | null>(null);
+    const unrecall = async (r: ApiRelease) => {
+        try {
+            await api(`/releases/recall/${encodeURIComponent(r.tag)}`, { method: 'DELETE' });
+            toast(`Отзыв ${versionText(r.tag, r.version)} снят`, 'Выпуск снова доставляется, если он текущий', 'ok');
+        } catch (err) {
+            toast('Отзыв не снят', errorText(err), 'err');
+        }
+        refresh();
+    };
     const remove = async () => {
         const item = removing;
         setRemoving(null);
         if (!item) return;
         try {
-            if (item.release) await api(`/releases/${item.release.id}`, { method: 'DELETE' });
+            if (item.file) await api(`/releases/${item.file.id}`, { method: 'DELETE' });
             else if (item.profile) await api(`/profiles/${item.profile.revisions[0].id}`, { method: 'DELETE' });
         } catch (err) {
             toast('Не удалено', errorText(err), 'err');
@@ -261,17 +322,20 @@ export function Updates() {
                                 <table className="tab sm-rel">
                                     <thead><tr><th>Тег</th><th className="r">Доставлен</th><th className="r">Установлен</th><th /></tr></thead>
                                     <tbody>
-                                        {data.releases.map(r => (
-                                            <tr key={r.id} className={r.current ? 'is-sel' : ''}>
-                                                <td className="nm" title={`загрузил ${r.uploaded_by} ${date(r.uploaded_at)}${r.base ? `, дельта от ${r.base}` : ', полный файл'}`}>
-                                                    {r.tag}
-                                                    <span className="sm-rel-sub">{r.current ? <span className="tag is-acc sm-cur">текущий</span> : null}{sizeText(r.size)} · {r.base ? 'дельта' : 'полный'} · {date(r.uploaded_at)}</span>
+                                        {/* Строка на файл выпуска: тег и «установлен» — у первого, доставлен — у каждого файла */}
+                                        {data.releases.map(r => r.files.map((f, i) => (
+                                            <tr key={f.id} className={r.current ? 'is-sel' : ''}>
+                                                <td className="nm" title={`загрузил ${f.uploaded_by} ${date(f.uploaded_at)}${f.base ? `, дельта от ${f.base}` : ', полный файл'}${r.prev ? `; собран после ${r.prev}` : ''}`}>
+                                                    {i === 0 ? <>{r.version ? <b>{r.version} </b> : null}<span className={r.version ? 'muted' : ''}>{r.tag}</span></> : null}
+                                                    <span className="sm-rel-sub">{i === 0 && r.current ? <span className="tag is-acc sm-cur">текущий</span> : null}
+                                                        {i === 0 && r.recalled ? <span className="tag is-err sm-cur" title={r.recalled.reason || undefined}>отозван</span> : null}
+                                                        {fileText(f)} · {date(f.uploaded_at)}</span>
                                                 </td>
-                                                <td className="r num">{r.delivered}</td>
-                                                <td className="r num">{r.installed}</td>
-                                                <td><button className="icon-btn" aria-label="Действия" onClick={e => setMenu({ el: e.currentTarget, release: r })}><Icon name="dots" size={15} /></button></td>
+                                                <td className="r num">{f.delivered}</td>
+                                                <td className="r num">{i === 0 ? r.installed : null}</td>
+                                                <td><button className="icon-btn" aria-label="Действия" onClick={e => setMenu({ el: e.currentTarget, release: r, file: f })}><Icon name="dots" size={15} /></button></td>
                                             </tr>
-                                        ))}
+                                        )))}
                                     </tbody>
                                 </table>
                             ) : <div className="sm-li muted" style={{ padding: 14 }}>Релизов нет. Машины не получают обновлений.</div>}
@@ -303,21 +367,28 @@ export function Updates() {
             {menu ? (
                 <Pop anchor={menu.el} onClose={() => setMenu(null)}>
                     {menu.profile ? <button onClick={() => { setRevisionsOf(menu.profile!.key); setMenu(null); }}><Icon name="up" size={14} />Ревизии и веса</button> : null}
-                    <button className="is-err" onClick={() => { setRemoving({ release: menu.release, profile: menu.profile }); setMenu(null); }}>
-                        <Icon name="trash" size={14} />{menu.release ? 'Удалить релиз' : `Удалить ревизию r${menu.profile!.revision}`}
+                    {menu.release ? (menu.release.recalled
+                        ? <button onClick={() => { void unrecall(menu.release!); setMenu(null); }}><Icon name="up" size={14} />Снять отзыв</button>
+                        : <button className="is-err" onClick={() => { setRecalling(menu.release!); setMenu(null); }}><Icon name="warn" size={14} />Отозвать выпуск</button>) : null}
+                    <button className="is-err" onClick={() => { setRemoving({ release: menu.release, file: menu.file, profile: menu.profile }); setMenu(null); }}>
+                        <Icon name="trash" size={14} />{menu.release ? (menu.release.files.length > 1 ? 'Удалить файл' : 'Удалить релиз') : `Удалить ревизию r${menu.profile!.revision}`}
                     </button>
                 </Pop>
             ) : null}
+            {recalling ? <RecallModal release={recalling} onClose={() => setRecalling(null)} onDone={refresh} /> : null}
             {revisionsOf && data.profiles.some(p => p.key === revisionsOf) ? (
                 <RevisionsModal profile={data.profiles.find(p => p.key === revisionsOf)!} onClose={() => setRevisionsOf(null)} onChanged={refresh} />
             ) : null}
             {removing ? (
-                <Modal title={removing.release ? `Удалить релиз ${removing.release.tag}?` : `Удалить ревизию r${removing.profile!.revision} профиля «${removing.profile!.name}»?`}
+                <Modal title={removing.release && removing.file
+                    ? removing.release.files.length > 1 ? `Удалить файл ${fileText(removing.file)} релиза ${removing.release.tag}?` : `Удалить релиз ${removing.release.tag}?`
+                    : `Удалить ревизию r${removing.profile!.revision} профиля «${removing.profile!.name}»?`}
                     onClose={() => setRemoving(null)} className="sm-confirm"
                     footer={<><button className="btn btn--ghost spacer" onClick={() => setRemoving(null)}>Отмена</button><button className="btn btn--err" onClick={() => void remove()}>Удалить</button></>}>
                     <div className="modal-b"><p className="modal-text" style={{ fontSize: 13, color: 'var(--fg-2)', lineHeight: 1.5 }}>
                         {removing.release
-                            ? (removing.release.current ? 'Текущим станет предыдущий загруженный релиз. ' : '') + 'Доставленные на машины файлы останутся там до установки или замены.'
+                            ? (removing.release.files.length > 1 ? 'Машины, которым он доставался, получат другой файл этого релиза, если он подходит к их версии. '
+                                : removing.release.current ? 'Текущим станет предыдущий загруженный релиз. ' : '') + 'Доставленные на машины файлы останутся там до установки или замены.'
                             : removing.profile!.revisions.length > 1
                                 ? `Машины получат предыдущую ревизию r${removing.profile!.revisions[1].revision}. Уже загруженные на машины версии останутся.`
                                 : 'Это последняя ревизия: назначение профиля снимется с карточек. Уже загруженные на машины версии останутся.'}

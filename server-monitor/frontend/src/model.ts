@@ -89,6 +89,9 @@ export interface ApiMachine {
     // modified — поверх неё есть правки на машине (C4)
     delivery?: { release: ReleaseDelivery | null; profile: ProfileDelivery | null;
         applied?: { key: string; revision: number; version: number | null; modified?: boolean } | null };
+    release?: ReleaseOffer | null;
+    // Номер версии машины и предыдущей (куда откатит служба обновлений); recalled — причина отзыва её выпуска (null — не отозван)
+    version?: { number: string | null; prev: string | null; prev_number: string | null; recalled: string | null } | null;
     // Профили с сервера (C4): режим машины и закреплённая ревизия назначенного профиля (null — последняя допустимая)
     profile_mode?: ProfileMode;
     profile_revision?: number | null;
@@ -132,11 +135,24 @@ export const PROFILE_MODES: { value: ProfileMode; label: string; hint: string }[
     { value: 'apply', label: 'Доставлять и применять', hint: 'без кнопки' },
 ];
 
-// Релизы и профили сервера (GET /releases)
+// Релизы и профили сервера (GET /releases). Выпуск — тег с файлами: полный (base пусто) и дельты от разных версий
+export interface ApiReleaseFile { id: number; base: string; sha256: string; size: number; uploaded_at: number; uploaded_by: string; delivered: number }
+// prev — выпуск, собранный перед этим (цепочка сборок; пусто у сборок до неё)
+// version — номер из файла VERSION (пусто у сборок до нумерации); recalled — отзыв выпуска (не доставляется, машины откатываются)
 export interface ApiRelease {
-    id: number; tag: string; base: string; sha256: string; size: number; uploaded_at: number; uploaded_by: string;
-    current: boolean; delivered: number; installed: number;
+    tag: string; version: string; prev: string; uploaded_at: number; current: boolean; delivered: number; installed: number; files: ApiReleaseFile[];
+    recalled: { reason: string; at: number; by: string } | null;
 }
+const MONTHS = ['янв.', 'февр.', 'мар.', 'апр.', 'мая', 'июн.', 'июл.', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
+// Подпись версии: номер выпуска, у выпусков без номера — дата, время и коммит из тега (как в службе обновлений машины)
+export function versionText(tag: string | null | undefined, number?: string | null): string {
+    if (number) return number;
+    const m = /^(\d{4})-(\d{2})-(\d{2})-(?:(\d{2})(\d{2})-)?([0-9a-f]{7,})(-dirty)?$/.exec(tag ?? '');
+    if (!m) return tag || '—';
+    return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1] ?? m[2]} ${m[1]}${m[4] ? `, ${m[4]}:${m[5]}` : ''} · ${m[6].slice(0, 7)}${m[7] ? ' · dirty' : ''}`;
+}
+// Файл текущего выпуска, который достаётся машине по её версии; missing — подходящего файла нет
+export type ReleaseOffer = { tag: string; missing: true } | { tag: string; version: string; missing: false; base: string; sha256: string; size: number };
 // Ревизия (C4): допустимые версии системы, пометка (заменённые на сервере веса), «только веса» относительно предыдущей,
 // конфигурации нейросети для «Заменить веса» (described — у весов есть описание .rjdm)
 export interface ApiProfileRevision {
@@ -151,6 +167,9 @@ export function systemAllowed(r: { min_system: string; max_system: string }, ver
 }
 export interface ApiProfile { key: string; name: string; series: string; revision: number; revisions: ApiProfileRevision[]; applied: number; delivered: number; assigned: number }
 export interface Catalog { releases: ApiRelease[]; profiles: ApiProfile[] }
+
+// Подпись файла выпуска: полный или дельта от версии
+export const fileText = (f: { base: string; size: number }) => `${f.base ? `от ${shortVer(f.base)}` : 'полный'} · ${sizeText(f.size)}`;
 
 export function sizeText(bytes: number | null | undefined): string {
     if (bytes == null) return '—';
