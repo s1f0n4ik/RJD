@@ -73,6 +73,8 @@ class Conn:
     card_sent: int = 0
     # Автообновление (C2): sha256 релиза, установка которого уже запрошена в этом соединении
     auto_sent: Optional[str] = None
+    # «Доставлять и применять» (C4): ревизия профиля, применение которой уже запрошено в этом соединении
+    auto_profile: Optional[str] = None
 
     def __post_init__(self):
         self.last_beat_ms = self.saved_ms = self.connected_at
@@ -753,6 +755,8 @@ class Fleet:
             "card": {"rev": row["card_rev"], "pending": row["card_rev"] > row["card_applied_rev"], "passport": passport,
                      "request": clean_request(load_object(row["card_request_json"]))},
             "auto_update": bool(row["auto_update"]),
+            # Профили с сервера (C4): режим и закреплённая ревизия назначенного профиля
+            "profile_mode": row["profile_mode"], "profile_revision": row["profile_revision"],
         }
 
     def machines(self) -> list[dict]:

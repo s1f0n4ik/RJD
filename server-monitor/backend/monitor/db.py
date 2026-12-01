@@ -272,6 +272,17 @@ MIGRATIONS: list[str] = [
     ALTER TABLE machines ADD COLUMN journal_since INTEGER NOT NULL DEFAULT 0;
     UPDATE machines SET journal_since = MAX(0, created_at - 7 * 86400000);
     """,
+    # C4: профили с сервера — режим машины (off, deliver, apply; по умолчанию и у существующих карточек выключен) и
+    # закреплённая ревизия назначенного профиля (откат); у ревизии — допустимые версии системы, пометка и сводка
+    # (хеши сущностей и веса конфигураций нейросети, считается при загрузке; у прежних ревизий — при первом обращении)
+    """
+    ALTER TABLE machines ADD COLUMN profile_mode TEXT NOT NULL DEFAULT 'off';
+    ALTER TABLE machines ADD COLUMN profile_revision INTEGER;
+    ALTER TABLE profiles ADD COLUMN min_system TEXT NOT NULL DEFAULT '';
+    ALTER TABLE profiles ADD COLUMN max_system TEXT NOT NULL DEFAULT '';
+    ALTER TABLE profiles ADD COLUMN note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE profiles ADD COLUMN summary_json TEXT;
+    """,
 ]
 
 

@@ -85,8 +85,13 @@ export interface ApiMachine {
     problems: Problem[];
     // Профиль сервера, назначенный на карточке (null — действующий на машине), и ход доставки с машины (B6)
     profile_key?: string | null;
-    // applied — ревизия профиля сервера, которая действует на машине (отдельно от доставки следующей)
-    delivery?: { release: ReleaseDelivery | null; profile: ProfileDelivery | null; applied?: { key: string; revision: number; version: number | null } | null };
+    // applied — ревизия профиля сервера, на которой основан действующий профиль машины (отдельно от доставки следующей);
+    // modified — поверх неё есть правки на машине (C4)
+    delivery?: { release: ReleaseDelivery | null; profile: ProfileDelivery | null;
+        applied?: { key: string; revision: number; version: number | null; modified?: boolean } | null };
+    // Профили с сервера (C4): режим машины и закреплённая ревизия назначенного профиля (null — последняя допустимая)
+    profile_mode?: ProfileMode;
+    profile_revision?: number | null;
     // Карточка ведётся на сервере (ADR 0009): identity.machine — её значения; pending — правка ещё не дошла до машины,
     // passport — что сейчас в паспорте машины; request — запрос на смену карточки с машины
     card?: { rev: number; pending: boolean; passport: CardFields; request: (CardFields & { at: number }) | null };
@@ -119,14 +124,31 @@ export function compareReleases(a: string | null | undefined, b: string | null |
 // Ход доставки, как его присылает агент машины (remote-agent/app/delivery.py)
 interface DeliveryBase { state: string; sha256: string; bytes: number | null; size: number | null; error: string; at: number | null; updated_at: number }
 export interface ReleaseDelivery extends DeliveryBase { tag: string }
-export interface ProfileDelivery extends DeliveryBase { key: string; revision: number | null; version: number | null }
+export interface ProfileDelivery extends DeliveryBase { key: string; revision: number | null; version: number | null; conflicts?: string[] }
+export type ProfileMode = 'off' | 'deliver' | 'apply';
+export const PROFILE_MODES: { value: ProfileMode; label: string; hint: string }[] = [
+    { value: 'off', label: 'Выключено', hint: 'профили не доставляются' },
+    { value: 'deliver', label: 'Доставлять', hint: 'применение кнопкой' },
+    { value: 'apply', label: 'Доставлять и применять', hint: 'без кнопки' },
+];
 
 // Релизы и профили сервера (GET /releases)
 export interface ApiRelease {
     id: number; tag: string; base: string; sha256: string; size: number; uploaded_at: number; uploaded_by: string;
     current: boolean; delivered: number; installed: number;
 }
-export interface ApiProfileRevision { id: number; revision: number; sha256: string; size: number; file_version: number | null; uploaded_at: number; uploaded_by: string }
+// Ревизия (C4): допустимые версии системы, пометка (заменённые на сервере веса), «только веса» относительно предыдущей,
+// конфигурации нейросети для «Заменить веса» (described — у весов есть описание .rjdm)
+export interface ApiProfileRevision {
+    id: number; revision: number; sha256: string; size: number; file_version: number | null; uploaded_at: number; uploaded_by: string;
+    min_system: string; max_system: string; note: string; weights_only: boolean; configs: { key: string; file: string; described: boolean }[];
+}
+// Допустима ли ревизия для версии системы машины, как у сервера (releases.system_allowed)
+export function systemAllowed(r: { min_system: string; max_system: string }, version: string | null | undefined): boolean {
+    if (!r.min_system && !r.max_system) return true;
+    if (!version) return false;
+    return (!r.min_system || compareReleases(version, r.min_system) >= 0) && (!r.max_system || compareReleases(version, r.max_system) <= 0);
+}
 export interface ApiProfile { key: string; name: string; series: string; revision: number; revisions: ApiProfileRevision[]; applied: number; delivered: number; assigned: number }
 export interface Catalog { releases: ApiRelease[]; profiles: ApiProfile[] }
 
@@ -146,11 +168,12 @@ const RELEASE_STATE: Record<string, string> = {
 };
 const PROFILE_STATE: Record<string, string> = {
     waiting: 'ждёт', downloading: 'скачивается', loading: 'загружается в мастер', delivered: 'доставлен',
-    applying: 'применяется', applied: 'применён', error: 'ошибка доставки',
+    conflict: 'конфликт с правками на машине', applying: 'применяется', applied: 'применён', error: 'ошибка доставки',
 };
 export function deliveryText(what: 'release' | 'profile', d: { state: string; error: string }): { text: string; tone: string } {
     const base = (what === 'release' ? RELEASE_STATE : PROFILE_STATE)[d.state] ?? d.state;
-    const tone = d.state === 'error' ? 'sm-err' : d.state === 'waiting' || d.error ? 'sm-warn' : d.state === 'installed' || d.state === 'applied' || d.state === 'delivered' ? 'sm-ok' : 'sm-acc';
+    const tone = d.state === 'error' || d.state === 'conflict' ? 'sm-err' : d.state === 'waiting' || d.error ? 'sm-warn'
+        : d.state === 'installed' || d.state === 'applied' || d.state === 'delivered' ? 'sm-ok' : 'sm-acc';
     return { text: d.error && (d.state === 'waiting' || d.state === 'error') ? `${base}: ${d.error}` : base, tone };
 }
 export const isProgress = (d: { state: string }) => d.state === 'downloading' || d.state === 'transferring';
@@ -187,7 +210,7 @@ export interface Machine {
     ip: string;
     // age — давность точки (мс) или null, если неизвестна; stale — устарела (не GPS-фикс или старше часа), как считает сервер
     pos: { lat: number; lon: number; age: number | null; valid: boolean; stale: boolean } | null;
-    profile: { name: string; version: number | null; changed: boolean };
+    profile: { id?: string | null; name: string; version: number | null; changed: boolean };
     boards: { name: string; role: string; on: boolean }[];
     // on — потоки идут, lost — подтверждённо нет потока, остальные — неизвестно (плата не отвечает)
     cams: { on: number; all: number; lost: string[] } | null;
@@ -261,7 +284,7 @@ export function toMachine(api: ApiMachine, now = Date.now()): Machine {
         ping: api.rtt_ms,
         ip: api.ip,
         pos: position ? { lat: position.lat, lon: position.lon, valid: position.valid, age, stale: !position.valid || (age != null && age > POSITION_STALE_MS) } : null,
-        profile: profile ? { name: profile.name, version: profile.version, changed: profile.changed } : { name: '', version: null, changed: false },
+        profile: profile ? { id: profile.id, name: profile.name, version: profile.version, changed: profile.changed } : { name: '', version: null, changed: false },
         boards: (s?.boards ?? []).map(b => ({ name: b.name, role: b.role, on: b.online })),
         cams: s ? { on: live, all: s.cameras.length, lost } : null,
         disk: disks.length ? Math.max(...disks) : null,

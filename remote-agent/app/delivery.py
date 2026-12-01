@@ -106,7 +106,23 @@ def parse_offer(what: str, item):
     if not isinstance(key, str) or not PROFILE_ID_RE.fullmatch(key) or not isinstance(name, str) or type(revision) is not int or revision <= 0:
         return BAD
     return {"key": key, "name": name[:64], "revision": revision, "sha256": item["sha256"], "size": item["size"],
-            "assigned": item.get("assigned") is True}
+            "assigned": item.get("assigned") is True, "weights": parse_weights(item.get("weights"))}
+
+
+def parse_weights(value) -> Optional[dict]:
+    # Ревизия «только веса» (C4): от базы машины отличается только файлами весов. Не по контракту — как без них: доставка
+    # файла профиля целиком
+    if not isinstance(value, dict) or type(value.get("base")) is not int or value["base"] <= 0 or not isinstance(value.get("files"), list):
+        return None
+    files = []
+    for item in value["files"]:
+        name = item.get("file") if isinstance(item, dict) else None
+        if (not isinstance(item, dict) or not isinstance(item.get("config"), str) or not item["config"] or not isinstance(name, str)
+                or not name.endswith(".rjdm") or len(name) > 128 or "/" in name or "\\" in name or not isinstance(item.get("sha256"), str)
+                or not SHA_RE.fullmatch(item["sha256"]) or _size(item.get("size")) is None):
+            return None
+        files.append({k: item[k] for k in ("config", "file", "sha256", "size")})
+    return {"base": value["base"], "files": files} if files else None
 
 
 def map_places(places, devices) -> tuple[dict, str]:
@@ -309,7 +325,11 @@ class Delivery:
                     and type(entry.get("revision")) is int and isinstance(entry.get("sha256"), str)):
                 loaded[self._loaded_key(entry)] = entry
         applying = value.get("applying") if isinstance(value.get("applying"), dict) else None
-        return {"profiles": loaded, "applying": applying}
+        # Базы (C4): ревизия сервера, на которой основан профиль машины, и её версия на машине — по профилю
+        bases = {key: base for key, base in (value.get("bases") or {}).items()
+                 if isinstance(base, dict) and type(base.get("revision")) is int and type(base.get("version_id")) is int} \
+            if isinstance(value.get("bases"), dict) else {}
+        return {"profiles": loaded, "applying": applying, "bases": bases}
 
     @staticmethod
     def _loaded_key(item: dict) -> str:
@@ -423,6 +443,11 @@ class Delivery:
             waiter = self._streams.get(kind)
             if waiter and waiter.stream is not None and (offer is None or offer["sha256"] != waiter.sha256):
                 waiter.stream.close("replaced")
+            # Файлы весов прежней ревизии профиля (C4)
+            waiter = self._streams.get("weights") if kind == "profile" else None
+            weights = (offer or {}).get("weights") or {}
+            if waiter and waiter.stream is not None and waiter.sha256 not in {f["sha256"] for f in weights.get("files", ())}:
+                waiter.stream.close("replaced")
         self._wake[kind].set()
 
     async def on_file(self, session, stream) -> None:
@@ -533,13 +558,16 @@ class Delivery:
             return ""
         return "запас места меняется слишком часто: проверка повторится"
 
-    async def _download(self, what: str, offer: dict, part: Path, extra: int) -> str:
+    async def _download(self, what: str, offer: dict, part: Path, extra: int, file: Optional[dict] = None) -> str:
         # Скачивает предложение в part с докачкой; пусто — файл скачан целиком, иначе причина остановки.
-        # extra — сколько ещё запишет получатель файла (копия update-master или импорт профиля в мастер)
+        # extra — сколько ещё запишет получатель файла (копия update-master или импорт профиля в мастер).
+        # file — файл весов ревизии «только веса» (C4): свой вид потока, ход — в доставке профиля
         session = self.session()
         if session is None:
             return "нет связи с сервером"
-        size, sha = offer["size"], offer["sha256"]
+        item = file or offer
+        kind = "weights" if file else what
+        size, sha = item["size"], item["sha256"]
         have = part.stat().st_size if part.exists() else 0
         if have > size:
             part.unlink()
@@ -547,10 +575,10 @@ class Delivery:
         if have == size:
             return ""
         waiter = Waiter(sha, asyncio.get_running_loop().create_future())
-        self._streams[what] = waiter
-        self._set(what, offer, "downloading", bytes_=have)
+        self._streams[kind] = waiter
+        self._set(what, offer, "downloading", bytes_=have, **({"size": size} if file else {}))
         try:
-            if not session._send({"t": "fetch", "what": what, "sha256": sha, "offset": have}):
+            if not session._send({"t": "fetch", "what": kind, "sha256": sha, "offset": have}):
                 return "сервер не принял запрос файла"
             try:
                 stream = await asyncio.wait_for(waiter.future, STREAM_WAIT_S)
@@ -589,14 +617,15 @@ class Delivery:
             return ""
         finally:
             waiter.finished.set()
-            if self._streams.get(what) is waiter:
-                self._streams.pop(what)
+            if self._streams.get(kind) is waiter:
+                self._streams.pop(kind)
 
-    async def _fetch(self, what: str, offer: dict, done: Path, extra: int) -> str:
+    async def _fetch(self, what: str, offer: dict, done: Path, extra: int, file: Optional[dict] = None) -> str:
         # Файл предложения на диске агента (done), сверенный по sha256 в этом запуске, или причина, почему его пока нет.
         # Готовый файл прежнего запуска сверяется заново: испорченный скачивается снова. Место для получателя — у вызывающего
+        item = file or offer
         if done.exists() and done not in self._verified:
-            if await asyncio.to_thread(sha256_of, done) == offer["sha256"]:
+            if await asyncio.to_thread(sha256_of, done) == item["sha256"]:
                 self._verified.add(done)
             else:
                 logger.warning(f"Downloaded {done.name} is damaged, downloading it again")
@@ -605,14 +634,14 @@ class Delivery:
             return ""
         part = done.with_name(done.name + ".part")
         have = part.stat().st_size if part.exists() else 0
-        reason = await self._room(what, offer["size"] - have + extra + SPACE_RESERVE)
+        reason = await self._room(what, item["size"] - have + extra + SPACE_RESERVE)
         if reason:
             return reason
-        reason = await self._download(what, offer, part, extra)
+        reason = await self._download(what, offer, part, extra, file)
         self._check(what, offer)
         if reason:
             return reason
-        if await asyncio.to_thread(sha256_of, part) != offer["sha256"]:
+        if await asyncio.to_thread(sha256_of, part) != item["sha256"]:
             part.unlink(missing_ok=True)
             return "sha256 скачанного файла не совпал, файл скачивается заново"
         os.replace(part, done)
@@ -756,17 +785,36 @@ class Delivery:
     def _loaded_for(self, offer: dict) -> Optional[dict]:
         return self.loaded["profiles"].get(self._loaded_key(offer))
 
+    @staticmethod
+    def _profile(listed: dict, key) -> Optional[dict]:
+        return next((p for p in listed.get("profiles") or [] if isinstance(p, dict) and p.get("id") == key), None)
+
+    def _base_of(self, listed: dict, key: str) -> Optional[dict]:
+        # База профиля (C4) — пока её версия есть на машине
+        base = self.loaded["bases"].get(key)
+        versions = {v.get("id") for v in (self._profile(listed, key) or {}).get("versions") or [] if isinstance(v, dict)}
+        return base if base and base["version_id"] in versions else None
+
     def _track_applied(self, listed: dict, transition: Optional[dict]) -> None:
-        # Ревизия сервера, которая действует на машине: действующий профиль, его выбранная версия загружена агентом,
-        # изменений нет, смена профиля завершена. Отдельно от хода доставки следующего предложения
+        # Ревизия сервера, на которой основан действующий профиль (C4): база ставится, когда выбрана загруженная агентом
+        # версия без изменений — применением, или её выбрали на машине. Местные правки поверх базы — modified. Отдельно от
+        # хода доставки следующего предложения
         active = listed.get("active")
-        profile = next((p for p in listed.get("profiles") or [] if isinstance(p, dict) and p.get("id") == active), None)
-        settled = not transition or transition.get("phase") == "complete"
-        entry = None
-        if profile and settled and not profile.get("changes"):
+        profile = self._profile(listed, active) if isinstance(active, str) else None
+        if not profile or (transition and transition.get("phase") != "complete"):
+            self.applied = None
+            return
+        if not profile.get("changes"):
             entry = next((e for e in reversed(list(self.loaded["profiles"].values()))
                           if e["key"] == active and e["version_id"] == profile.get("version_id")), None)
-        self.applied = {"key": active, "revision": entry["revision"], "version": entry.get("number")} if entry else None
+            base = {"revision": entry["revision"], "version_id": entry["version_id"]} if entry else None
+            if base and self.loaded["bases"].get(active) != base:
+                self.loaded["bases"][active] = base
+                self._save_state()
+        base = self._base_of(listed, active)
+        number = next((v.get("number") for v in profile.get("versions") or [] if isinstance(v, dict) and v.get("id") == profile.get("version_id")), None)
+        self.applied = {"key": active, "revision": base["revision"], "version": number,
+                        "modified": profile.get("version_id") != base["version_id"] or bool(profile.get("changes"))} if base else None
 
     async def _profile_step(self, offer) -> float:
         if offer is UNKNOWN:
@@ -783,11 +831,14 @@ class Delivery:
             self._clean("profile")
             return CHECK_S
         loaded = self._loaded_for(offer)
-        profile = next((p for p in listed.get("profiles") or [] if isinstance(p, dict) and p.get("id") == offer["key"]), None)
+        profile = self._profile(listed, offer["key"])
         version = next((v for v in (profile or {}).get("versions") or [] if isinstance(v, dict) and loaded and v.get("id") == loaded["version_id"]), None)
         if version:
             self._clean("profile")
-            return self._profile_state(offer, version, transition)
+            return await self._profile_state(offer, version, transition, listed)
+        base = self._base_of(listed, offer["key"])
+        if offer["weights"] and base and base["revision"] == offer["weights"]["base"]:
+            return await self._load_weights(offer, base)
         done = self.folder / f"profile-{offer['sha256']}.varan"
         self._clean("profile", (done, done.with_name(done.name + ".part")))
         reason = await self._fetch("profile", offer, done, PROFILE_COPIES * offer["size"])
@@ -827,6 +878,40 @@ class Delivery:
         headers, head, tail = multipart({"places": json.dumps(mapping, ensure_ascii=False)}, filename)
         status, result = await asyncio.to_thread(send_file, "POST", f"{report.FASTAPI}/api/config/load", done, lambda size: None,
                                                  headers, head, tail, self.secret)
+        return self._remember(offer, status, result, (done,))
+
+    async def _load_weights(self, offer: dict, base: dict) -> float:
+        # Ревизия «только веса» (C4): скачиваются только файлы весов, мастер кладёт их к файлам профиля и делает версию
+        # ревизии из версии базы с новыми весами
+        files = offer["weights"]["files"]
+        unique = {f["sha256"]: f for f in files}
+        paths = {sha: self.folder / f"profile-w-{sha}.rjdm" for sha in unique}
+        self._clean("profile", tuple(p for path in paths.values() for p in (path, path.with_name(path.name + ".part"))))
+        total = sum(f["size"] for f in unique.values())
+        for sha, item in unique.items():
+            reason = await self._fetch("profile", offer, paths[sha], 2 * total, item)
+            if reason:
+                return self._wait("profile", offer, reason)
+        # Мастер принимает форму и копирует файл к файлам профиля
+        reason = await self._room("profile", 2 * total + SPACE_RESERVE)
+        self._check("profile", offer)
+        if reason:
+            return self._wait("profile", offer, reason)
+        self._set("profile", offer, "loading", size=total)
+        for sha, item in unique.items():
+            headers, head, tail = multipart({}, item["file"])
+            status, answer = await asyncio.to_thread(send_file, "POST", f"{report.FASTAPI}/api/config/assets", paths[sha], lambda size: None,
+                                                     headers, head, tail, self.secret)
+            self._check("profile", offer)
+            if status != 200 or not isinstance(answer, dict) or answer.get("sha256") != sha:
+                return self._fail("profile", offer, f"мастер не принял файл весов {item['file']}: {answer}")
+        body = {"base_version_id": base["version_id"], "label": f"веса r{offer['revision']} с сервера",
+                "weights": {f["config"]: {"file": f["file"], "sha256": f["sha256"]} for f in files}}
+        key = urllib.parse.quote(offer["key"], safe="")
+        status, result = await asyncio.to_thread(call, "POST", f"{report.FASTAPI}/api/config/profiles/{key}/weights", body, self.secret, LONG_S)
+        return self._remember(offer, status, result, paths.values())
+
+    def _remember(self, offer: dict, status: int, result, files) -> float:
         loaded_version = result.get("version") if status == 200 and isinstance(result, dict) else None
         if not isinstance(loaded_version, dict) or type(loaded_version.get("id")) is not int or (result.get("profile") or {}).get("id") != offer["key"]:
             self._check("profile", offer)
@@ -837,14 +922,31 @@ class Delivery:
         self.loaded["profiles"].pop(self._loaded_key(entry), None)
         self.loaded["profiles"][self._loaded_key(entry)] = entry
         self._save_state()
-        done.unlink(missing_ok=True)
+        for path in files:
+            path.unlink(missing_ok=True)
         logger.info(f"Profile {offer['key']} r{offer['revision']} is loaded as version {loaded_version.get('number')}")
         self._check("profile", offer)
-        self._set("profile", offer, "delivered", version=loaded_version.get("number"))
-        return CHECK_S
+        # «Доставлено» или «конфликт» — следующим шагом, после пробного слияния: сервер не применяет без кнопки ревизию,
+        # которая столкнётся с правками на машине
+        return 0
 
-    def _profile_state(self, offer: dict, version: dict, transition: Optional[dict]) -> float:
-        # Доставлена, применяется (команда или смена профиля, начатая ею) или применена
+    async def _conflicts(self, offer: dict, listed: dict) -> list:
+        # Пробное слияние (C4): сущности, изменённые по-разному на машине и в ревизии. Без базы или без правок поверх
+        # базы конфликта нет
+        loaded, base = self._loaded_for(offer), self._base_of(listed, offer["key"])
+        profile = self._profile(listed, offer["key"]) or {}
+        if not loaded or not base or (profile.get("version_id") == base["version_id"] and not profile.get("changes")):
+            return []
+        key = urllib.parse.quote(offer["key"], safe="")
+        try:
+            status, answer = await asyncio.to_thread(call, "POST", f"{report.FASTAPI}/api/config/profiles/{key}/merge",
+                                                     {"version_id": loaded["version_id"], "base_version_id": base["version_id"], "dry_run": True}, self.secret)
+        except Unreachable:
+            return []
+        return conflict_list(answer) if status == 409 else []
+
+    async def _profile_state(self, offer: dict, version: dict, transition: Optional[dict], listed: dict) -> float:
+        # Доставлена, конфликт с правками на машине, применяется (команда или смена профиля, начатая ею) или применена
         number = version.get("number")
         applying = self.loaded.get("applying")
         mine = isinstance(applying, dict) and applying.get("key") == offer["key"] and applying.get("revision") == offer["revision"]
@@ -871,13 +973,19 @@ class Delivery:
         elif isinstance(self.applied, dict) and self.applied["key"] == offer["key"] and self.applied["revision"] == offer["revision"]:
             self._set("profile", offer, "applied", version=number)
         else:
-            self._set("profile", offer, "delivered", self.errors.get(self._ref("profile", offer), ""), version=number)
+            conflicts = await self._conflicts(offer, listed)
+            self._check("profile", offer)
+            if conflicts:
+                self._set("profile", offer, "conflict", conflict_text(conflicts), version=number, conflicts=conflicts)
+            else:
+                self._set("profile", offer, "delivered", self.errors.get(self._ref("profile", offer), ""), version=number)
         return CHECK_S
 
     async def _apply_profile(self, offer: dict) -> str:
-        # Штатный переход профиля, как экран «Конфигурации»: несохранённые изменения — версией «до установки с сервера».
-        # Разрешение и предложение — перед каждым изменяющим вызовом; перед активацией другого профиля — что выбрана именно
-        # доставленная версия. Намерение пишется до вызова: смена профиля отслеживается и после перезапуска агента
+        # Слияние на мастере (C4): местные правки остаются, в весах берётся сервер; без базы — замена, как прежде.
+        # Несохранённое — версией «до установки с сервера». Отличие только в весах мастер применяет без смены профиля.
+        # Разрешение и предложение — перед каждым изменяющим вызовом; намерение пишется до вызова: смена профиля
+        # отслеживается и после перезапуска агента
         if not self.install_allowed():
             return "установка с сервера запрещена на машине"
         loaded = self._loaded_for(offer)
@@ -889,6 +997,10 @@ class Delivery:
         transition = state.get("transition")
         if isinstance(transition, dict) and transition and transition.get("phase") != "complete":
             return "идёт смена профиля"
+        status, listed = await asyncio.to_thread(call, "GET", f"{report.FASTAPI}/api/config/profiles", None, self.secret)
+        if status != 200 or not isinstance(listed, dict):
+            return "мастер не отвечает"
+        base = self._base_of(listed, offer["key"])
         self._check("profile", offer)
         if not self.install_allowed():
             return "установка с сервера запрещена на машине"
@@ -896,16 +1008,22 @@ class Delivery:
         self._save_state()
         self._set("profile", offer, "applying", version=loaded.get("number"))
         key = urllib.parse.quote(offer["key"], safe="")
-        status, answer = await asyncio.to_thread(call, "POST", f"{report.FASTAPI}/api/config/profiles/{key}/select",
-                                                 {"version_id": loaded["version_id"], "unsaved": "save", "label": INSTALL_LABEL}, self.secret, LONG_S)
-        if status != 200:
+        body = {"version_id": loaded["version_id"], "base_version_id": base["version_id"] if base else None,
+                "label": f"r{offer['revision']} с сервера и правки машины", "unsaved_label": INSTALL_LABEL}
+        status, answer = await asyncio.to_thread(call, "POST", f"{report.FASTAPI}/api/config/profiles/{key}/merge", body, self.secret, LONG_S)
+        if status == 409 and conflict_list(answer):
+            return conflict_text(conflict_list(answer))
+        if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("version"), dict):
             return f"профиль не применён: {answer}"
-        status, listed = await asyncio.to_thread(call, "GET", f"{report.FASTAPI}/api/config/profiles", None, self.secret)
-        if status != 200 or not isinstance(listed, dict):
-            return "мастер не отвечает: версия выбрана, профиль не сменён"
+        # Профиль основан на этой ревизии, даже если смена ещё идёт: её содержимое уже в выбранной версии
+        self.loaded["bases"][offer["key"]] = {"revision": offer["revision"], "version_id": loaded["version_id"]}
+        self._save_state()
         if listed.get("active") != offer["key"]:
-            profile = next((p for p in listed.get("profiles") or [] if isinstance(p, dict) and p.get("id") == offer["key"]), {})
-            if profile.get("version_id") != loaded["version_id"] or profile.get("changes"):
+            status, listed = await asyncio.to_thread(call, "GET", f"{report.FASTAPI}/api/config/profiles", None, self.secret)
+            if status != 200 or not isinstance(listed, dict):
+                return "мастер не отвечает: версия выбрана, профиль не сменён"
+            profile = self._profile(listed, offer["key"]) or {}
+            if profile.get("version_id") != answer["version"].get("id") or profile.get("changes"):
                 return "на машине тем временем выбрали другую версию профиля: профиль не сменён"
             self._check("profile", offer)
             if not self.install_allowed():
@@ -919,5 +1037,18 @@ class Delivery:
             # Смена профиля идёт фоном: «применён» — только после её завершения
             self.loaded["applying"]["transition"] = started["id"]
             self._save_state()
-        logger.info(f"Profile {offer['key']} r{offer['revision']} apply started from the server")
+        logger.info(f"Profile {offer['key']} r{offer['revision']} apply started from the server"
+                    f"{' without a profile switch' if isinstance(answer, dict) and answer.get('soft') else ''}")
+        if isinstance(answer, dict) and answer.get("application_error"):
+            return f"профиль применён, платы не приняли конфигурацию: {answer['application_error']}"
         return ""
+
+
+def conflict_list(answer) -> list:
+    # Сущности конфликта из ответа мастера (409 слияния): «вид/ключ», не больше 20
+    items = answer.get("conflicts") if isinstance(answer, dict) else None
+    return [f"{c.get('kind')}/{c.get('key')}" for c in items if isinstance(c, dict)][:20] if isinstance(items, list) else []
+
+
+def conflict_text(conflicts: list) -> str:
+    return "конфликт с правками на машине: " + ", ".join(conflicts) + " — профиль меняют в приложении машины"

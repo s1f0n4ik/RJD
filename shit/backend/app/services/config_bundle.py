@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 from app.services.config_store import PLACED_KINDS, ConfigError, ConfigStore, profile_entities, version_hash
+from app.services.model_package import asset_info, read_package
 
 # 2 — места это устройства машины; файлы формата 1 с местами-ключами тоже читаются
 FORMAT = 2
@@ -23,8 +24,14 @@ def _asset_shas(entities: dict) -> set[str]:
     }
 
 
-# Без версии в файл идёт рабочее состояние профиля, с несохранёнными изменениями
-def export_profile(store: ConfigStore, profile_id: str, version_id: int | None = None) -> tuple[Path, str]:
+def model_info(path: Path, name: str) -> dict | None:
+    # Описание файла модели: у .rjdm — из его манифеста (ValueError, если файл не годится), у голого .rknn нет
+    return asset_info(read_package(path)) if name.endswith(".rjdm") else None
+
+
+# Без версии в файл идёт рабочее состояние профиля, с несохранёнными изменениями. system — версия системы машины:
+# наименьшая, на которой профиль работает (C4)
+def export_profile(store: ConfigStore, profile_id: str, version_id: int | None = None, system: str | None = None) -> tuple[Path, str]:
     prof = store.profile(profile_id)
     version = store.version(version_id or prof["version_id"])
     if version["profile_id"] != profile_id:
@@ -54,6 +61,8 @@ def export_profile(store: ConfigStore, profile_id: str, version_id: int | None =
         ],
         "assets": assets,
     }
+    if system:
+        doc["requires"] = {"system": system}
     fd, tmp = tempfile.mkstemp(suffix=".varan")
     os.close(fd)
     with zipfile.ZipFile(tmp, "w") as z:
@@ -114,7 +123,14 @@ def load_profile(store: ConfigStore, path: Path, mapping: dict[str, str] | None 
                 part = Path(tmp) / sha
                 with z.open(f"assets/{sha}") as src, open(part, "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
-                if store.put_asset_file(part, meta.get("name") or sha, meta.get("info")) != sha:
+                name, info = meta.get("name") or sha, meta.get("info")
+                if not info:
+                    # Веса, заменённые на сервере, приходят без описания: .rjdm читается здесь
+                    try:
+                        info = model_info(part, name)
+                    except ValueError as error:
+                        raise ConfigError(f"asset {name} is not a valid model: {error}")
+                if store.put_asset_file(part, name, info) != sha:
                     raise ConfigError(f"asset {sha} is corrupted")
                 part.unlink()
 

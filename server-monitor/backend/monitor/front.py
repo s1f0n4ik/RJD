@@ -40,6 +40,8 @@ PORTAL_BODY_MAX = 64 * 1024
 # Кроме загрузки файлов релиза и профиля (B6): тело идёт порталу потоком, только с действующей сессией. Портал
 # проверяет файл после конца тела (sha256 частей пакета до 8 ГиБ): ответ ждётся дольше обычного
 UPLOAD_PATHS = (PORTAL_PREFIX + "/api/releases", PORTAL_PREFIX + "/api/profiles")
+# «Заменить веса» ревизии профиля (C4)
+WEIGHTS_UPLOAD = re.compile(re.escape(PORTAL_PREFIX) + r"/api/profiles/\d+/weights")
 UPLOAD_RESPONSE_S = 1800
 # Как часто открытый WebSocket сверяет сессию администратора; проверка в срок пропуска SSH — на столько позже его конца
 SESSION_CHECK_S = 30
@@ -384,7 +386,7 @@ class Front:
 
     def portal_route(self, request: h11.Request, path: str) -> Route:
         # Загрузка файла — потоком и только с действующей сессией: без входа тело не читается и до портала не доходит
-        if request.method != b"POST" or canonical_path(path) not in UPLOAD_PATHS:
+        if request.method != b"POST" or (canonical_path(path) not in UPLOAD_PATHS and not WEIGHTS_UPLOAD.fullmatch(canonical_path(path))):
             return Route("portal")
         token = dict(reversed(cookie_pairs(request.headers))).get(SESSION_COOKIE, "")
         if not auth.session_admin(self.db, token):

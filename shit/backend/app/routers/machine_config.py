@@ -12,15 +12,17 @@ from typing import Any, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictInt
 from starlette.background import BackgroundTask
 
 from app.config import settings
-from app.services.config_bundle import export_profile, inspect_profile, load_profile
+from app.services import system_update
+from app.services.config_bundle import export_profile, inspect_profile, load_profile, model_info
 from app.services.config_cameras import v4l2_entry
 from app.services.config_import import import_backups
-from app.services.config_neural import zones_error
+from app.services.config_merge import merge, only_weights
+from app.services.config_neural import model_name, zones_error
 from app.services.config_pull import board_diff
 from app.services.config_store import KINDS, PLACE_MODULES, ConfigError, digest, get_store, nest
 from app.services.config_sync import sync
@@ -69,6 +71,26 @@ class SelectVersion(BaseModel):
 
 class SetActive(BaseModel):
     profile_id: str
+
+
+class MergeVersion(BaseModel):
+    # Версия ревизии сервера и версия ревизии, на которой основан профиль; без базы — замена, как прежде
+    version_id: int
+    base_version_id: Optional[int] = None
+    label: str = ""
+    unsaved_label: str = ""
+    dry_run: bool = False
+
+
+class Weights(BaseModel):
+    file: str
+    sha256: str
+
+
+class DeriveWeights(BaseModel):
+    base_version_id: int
+    weights: dict[str, Weights]
+    label: str = ""
 
 
 class RecoverTransition(BaseModel):
@@ -497,9 +519,11 @@ async def import_backup(
 
 
 @router.get("/config/profiles/{profile_id}/export", dependencies=ADMIN)
-def export(profile_id: str, version_id: Optional[int] = Query(None)):
+async def export(profile_id: str, version_id: Optional[int] = Query(None)):
+    # Версия системы этой машины — наименьшая, на которой профиль работает (C4, «Допустимые версии профиля»)
+    system = await system_update.system_version()
     try:
-        path, filename = export_profile(get_store(), profile_id, version_id)
+        path, filename = await asyncio.to_thread(export_profile, get_store(), profile_id, version_id, system)
     except ConfigError as e:
         raise _fail(e)
     return FileResponse(
@@ -564,6 +588,84 @@ async def select_version(profile_id: str, body: SelectVersion):
     except ConfigError as e:
         raise _fail(e)
     return {"ok": True}
+
+
+@router.post("/config/profiles/{profile_id}/merge", dependencies=ADMIN)
+async def merge_version(profile_id: str, body: MergeVersion):
+    """Server revision onto the profile (C4): its version is merged with the working state from the base revision version.
+    A conflict changes nothing (409 with the entities). Unsaved changes are saved as a version first; the result becomes the
+    selected version. The loaded profile that differs only in neural weights is pushed to the boards without a transition."""
+    store = get_store()
+    try:
+        for version_id in (body.version_id, body.base_version_id):
+            if version_id is not None and store.version(version_id)["profile_id"] != profile_id:
+                raise ConfigError(f"version {version_id} of {profile_id!r} not found")
+        local = store.working(profile_id)
+        theirs = store.version_entities(body.version_id)
+        merged, conflicts = (theirs, []) if body.base_version_id is None else merge(store.version_entities(body.base_version_id), local, theirs)
+        if conflicts:
+            return JSONResponse(status_code=409, content={"conflicts": [{"kind": kind, "key": key} for kind, key in conflicts]})
+        active = store.active_profile() == profile_id
+        soft = only_weights(local, merged)
+        if body.dry_run:
+            return {"conflicts": [], "soft": soft}
+        result: dict = {}
+
+        def edit() -> None:
+            if store.changes(profile_id):
+                store.save_version(profile_id, _label(body.unsaved_label))
+            version = store.create_version(profile_id, store.profile(profile_id)["name"], merged, label=_label(body.label), select=False)
+            store.rollback(profile_id, version["id"])
+            result["version"] = version
+
+        if active and not soft:
+            transition = await lifecycle.switch(profile_id, edit=edit)
+            return {"ok": transition["phase"] == "complete", "soft": False, "version": result.get("version"), "transition": transition}
+        with store.transaction():
+            edit()
+        error = await sync.push_checked() if active else None
+        return {"ok": True, "soft": soft, "version": result["version"], "application_error": error}
+    except ConfigError as e:
+        raise _fail(e)
+
+
+@router.post("/config/assets", dependencies=ADMIN)
+async def upload_asset(file: UploadFile = File(...)):
+    """Model file into the profile files by sha256 (weights of a server revision, C4); .rjdm is checked and described."""
+    name = model_name(file.filename)
+    if not name.endswith((".rknn", ".rjdm")):
+        raise HTTPException(400, "file must be *.rknn or *.rjdm")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = _spool(file, tmp)
+        try:
+            info = await asyncio.to_thread(model_info, path, name)
+        except ValueError as e:
+            raise HTTPException(400, f"invalid .rjdm: {e}")
+        sha = await asyncio.to_thread(get_store().put_asset_file, path, name, info)
+    return {"sha256": sha, "name": name, "size": get_store().assets([sha])[sha]["size"]}
+
+
+@router.post("/config/profiles/{profile_id}/weights", dependencies=ADMIN)
+def derive_weights(profile_id: str, body: DeriveWeights):
+    """Version of a server revision that differs from its base revision only in neural weights (C4): the base version with
+    the new model files; not selected."""
+    store = get_store()
+    try:
+        if store.version(body.base_version_id)["profile_id"] != profile_id:
+            raise ConfigError(f"version {body.base_version_id} of {profile_id!r} not found")
+        entities = store.version_entities(body.base_version_id)
+        known = store.assets([w.sha256 for w in body.weights.values()])
+        for config_id, weights in body.weights.items():
+            config = entities.get(("neural_config", config_id))
+            if not isinstance(config, dict):
+                raise HTTPException(422, f"configuration {config_id!r} is not in the base version")
+            if weights.sha256 not in known or model_name(weights.file) != weights.file or not weights.file:
+                raise HTTPException(422, f"model file {weights.file!r} of {config_id!r} is not loaded")
+            entities[("neural_config", config_id)] = {**config, "model_file": weights.file, "_assets": {weights.file: weights.sha256}}
+        version = store.create_version(profile_id, store.profile(profile_id)["name"], entities, label=_label(body.label), select=False)
+    except ConfigError as e:
+        raise _fail(e)
+    return {"profile": {"id": profile_id}, "version": version}
 
 
 @router.post("/config/active", dependencies=ADMIN)

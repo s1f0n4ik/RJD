@@ -83,7 +83,7 @@ export interface RaStatus {
 }
 
 export interface RaDeliveryItem {
-    state: 'waiting' | 'downloading' | 'transferring' | 'loading' | 'delivered' | 'installing' | 'installed' | 'applying' | 'applied' | 'error';
+    state: 'waiting' | 'downloading' | 'transferring' | 'loading' | 'delivered' | 'conflict' | 'installing' | 'installed' | 'applying' | 'applied' | 'error';
     bytes: number | null;
     size: number;
     error: string;
@@ -103,6 +103,8 @@ export interface RaDelivery {
 const DELIVERY_STATE: Record<RaDeliveryItem['state'], string> = {
     waiting: 'ждёт', downloading: 'скачивается', transferring: 'передаётся в службу обновлений', loading: 'загружается',
     delivered: 'доставлен', installing: 'ставится', installed: 'установлен', applying: 'применяется', applied: 'применён', error: 'ошибка',
+    // C4: ревизия расходится с правками на машине; текст агента уже называет сущности
+    conflict: 'конфликт',
 };
 
 const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 2 ** 20))} МБ`;
@@ -114,6 +116,7 @@ export function deliveryLines(d: RaDelivery | null | undefined): string[] {
         const share = (item.state === 'downloading' || item.state === 'transferring') && item.size ? ` ${Math.floor((100 * (item.bytes ?? 0)) / item.size)} %` : '';
         // Причина ожидания, ошибки или отказа последней команды (установка запрещена, проверки службы обновлений)
         const why = item.error ? `: ${item.error}` : '';
+        if (item.state === 'conflict' && item.error) return item.error;
         return `${DELIVERY_STATE[item.state] ?? item.state}${share}${why}`;
     };
     if (d.release) lines.push(`релиз ${d.release.tag}, ${megabytes(d.release.size)} — ${describe(d.release)}`);

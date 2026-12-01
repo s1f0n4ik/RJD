@@ -19,6 +19,17 @@ def client() -> httpx.AsyncClient:
     return _client
 
 
+async def system_version() -> Optional[str]:
+    # Версия системы машины (тег релиза); служба не отвечает — неизвестна
+    try:
+        response = await client().get("/state", timeout=httpx.Timeout(30, connect=2))
+        response.raise_for_status()
+        version = (response.json().get("system") or {}).get("version")
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return None
+    return version if isinstance(version, str) and 0 < len(version) <= 64 else None
+
+
 async def lock_state() -> dict:
     # Служба обновления не установлена или не отвечает: обновление не идёт, записи не блокируются
     try:

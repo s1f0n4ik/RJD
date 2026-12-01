@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
@@ -24,6 +25,8 @@ EVENTS_PING_S = 15
 UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
 # Загрузка файла релиза или профиля: тело идёт потоком через входной прокси (front.UPLOAD_PATHS)
 UPLOADS = {API + "/releases": "release", API + "/profiles": "profile"}
+# «Заменить веса» ревизии профиля (C4): тело — файл .rjdm
+WEIGHTS_UPLOAD = re.compile(re.escape(API) + r"/profiles/\d+/weights")
 NAME_HEADER_MAX = 200
 
 # Портал не встраивается в чужие страницы и не ходит за ресурсами на другие адреса
@@ -112,8 +115,19 @@ class InstallBody(BaseModel):
 
 
 class ProfileBody(BaseModel):
-    # Профиль сервера для карточки; null — действующий на машине
+    # Профиль сервера для карточки; null — действующий на машине. revision — закреплённая ревизия (C4), null — последняя
     key: Optional[str] = Field(max_length=64)
+    revision: Optional[int] = Field(default=None, ge=1)
+
+
+class ProfileModeBody(BaseModel):
+    # Профили с сервера (C4)
+    mode: Literal["off", "deliver", "apply"]
+
+
+class CeilingBody(BaseModel):
+    # Потолок версии системы ревизии (C4); пусто — без потолка
+    max_system: str = Field(max_length=64)
 
 
 class BindBody(BaseModel):
@@ -140,7 +154,7 @@ def foreign_write(request: Request) -> Optional[str]:
     has_body = request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers
     kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
     # Файл релиза или профиля — двоичным телом, только на своих маршрутах загрузки
-    upload = request.method == "POST" and request.url.path in UPLOADS and kind == "application/octet-stream"
+    upload = request.method == "POST" and (request.url.path in UPLOADS or WEIGHTS_UPLOAD.fullmatch(request.url.path)) and kind == "application/octet-stream"
     if has_body and kind != "application/json" and not upload:
         return "JSON body required"
     return None
@@ -450,8 +464,30 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
 
     @router.put("/machines/{machine_id}/profile")
     async def assign_profile(machine_id: int, body: ProfileBody, admin: dict = Depends(current_admin)) -> dict:
-        fleet_call(catalog.assign, machine_id, admin, body.key or None)
+        fleet_call(catalog.assign, machine_id, admin, body.key or None, body.revision)
         return {"machine": fleet_call(fleet.machine, machine_id)}
+
+    @router.put("/machines/{machine_id}/profile-mode")
+    async def put_profile_mode(machine_id: int, body: ProfileModeBody, admin: dict = Depends(current_admin)) -> dict:
+        fleet_call(catalog.set_profile_mode, machine_id, admin, body.mode)
+        return {"machine": fleet_call(fleet.machine, machine_id)}
+
+    @router.put("/profiles/{item_id}/ceiling")
+    async def put_ceiling(item_id: int, body: CeilingBody, admin: dict = Depends(current_admin)) -> dict:
+        catalog_call(catalog.set_ceiling, item_id, admin, body.max_system)
+        return {"ok": True}
+
+    @router.post("/profiles/{item_id}/weights")
+    async def replace_weights(item_id: int, request: Request, config: str = Query(max_length=128),
+                              admin: dict = Depends(current_admin)) -> dict:
+        # «Заменить веса» (C4): тело — файл .rjdm потоком, имя — в X-File-Name
+        length = request.headers.get("content-length", "")
+        size = int(length) if length.isascii() and length.isdigit() else None
+        name = unquote(request.headers.get("x-file-name", ""))[:NAME_HEADER_MAX]
+        try:
+            return {"item": await catalog.replace_weights(item_id, config, request.stream(), size, name, admin)}
+        except CatalogError as error:
+            raise HTTPException(error.status, str(error))
 
     @router.get("/events")
     async def events(request: Request, admin: dict = Depends(current_admin)):

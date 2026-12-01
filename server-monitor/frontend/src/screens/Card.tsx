@@ -9,7 +9,7 @@ import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
-import { CARD_LABELS, crd, date, dotTone, dur, profileText, sshCaName, sshCommand, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
+import { CARD_LABELS, crd, date, dotTone, dur, profileText, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
 import { ClassTag, ZoneTag } from './Detections';
 import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
 
@@ -335,7 +335,8 @@ function UpdatesPanel({ m }: { m: Machine }) {
     );
 }
 
-// Профиль: действующий на машине, назначение на карточке (профиль сервера или действующий), доставка и применение
+// Профиль: действующий на машине, режим «Профили с сервера» (C4), назначение на карточке (профиль сервера или действующий)
+// и закреплённая ревизия, ревизия, на которой основан профиль машины, доставка, конфликт и применение
 function ProfilePanel({ m }: { m: Machine }) {
     const { updatedAt, reload } = useFleet();
     const toast = useToast();
@@ -347,37 +348,70 @@ function ProfilePanel({ m }: { m: Machine }) {
     const d = m.api.delivery?.profile;
     const applied = m.api.delivery?.applied;
     const assigned = m.api.profile_key ?? '';
+    const mode = m.api.profile_mode ?? 'off';
+    const pinned = m.api.profile_revision ?? null;
     const known = catalog.data?.profiles ?? [];
     const offered = known.find(p => p.key === (d?.key ?? ''));
     const options = [{ value: '', label: 'Действующий на машине' },
         ...known.map(p => ({ value: p.key, label: p.name, hint: `r${p.revision}` })),
         ...(assigned && !known.some(p => p.key === assigned) ? [{ value: assigned, label: assigned, muted: true }] : [])];
-    const assign = async (key: string) => {
-        if (key === assigned) return;
+    // Ревизия назначенного профиля: последняя допустимая или закреплённая (откат); недопустимые для версии машины — бледные
+    const target = known.find(p => p.key === (assigned || profile.id || ''));
+    const revisions = [{ value: '', label: 'Последняя допустимая' },
+        ...(assigned ? target?.revisions ?? [] : []).map(r => ({ value: String(r.revision), label: `r${r.revision}`,
+            hint: r.weights_only ? 'только веса' : r.note || undefined, muted: !systemAllowed(r, m.ver) }))];
+    const allowed = target?.revisions.filter(r => (!assigned || pinned == null || r.revision === pinned) && systemAllowed(r, m.ver)) ?? [];
+    const save = async (path: string, json: object, failed: string) => {
         setSaving(true);
         try {
-            await api(`/machines/${m.id}/profile`, { method: 'PUT', json: { key: key || null } });
+            await api(`/machines/${m.id}/${path}`, { method: 'PUT', json });
             void reload();
         } catch (err) {
-            toast('Профиль не назначен', errorText(err), 'err');
+            toast(failed, errorText(err), 'err');
         } finally {
             setSaving(false);
         }
     };
+    const assign = (key: string, revision: number | null = null) => {
+        if (key === assigned && revision === pinned) return;
+        void save('profile', { key: key || null, revision: key ? revision : null }, 'Профиль не назначен');
+    };
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
     return (
         <Panel title="Профиль">
+            {mode === 'apply' ? (
+                <div className={`banner${m.install === false ? ' is-err' : ' is-info'}`} style={{ marginBottom: 8 }}><Icon name={m.install === false ? 'warn' : 'clock'} size={15} />
+                    {m.install === false
+                        ? 'Профили применяются без кнопки, но на машине установка с сервера запрещена: ревизии только доставляются.'
+                        : 'Доставленная ревизия применяется сразу. Правки на машине сохраняются; если они расходятся с ревизией — ничего не меняется.'}
+                </div>
+            ) : null}
             <Kv k="Действующий" v={profileText(profile)} />
             <Kv k="Состояние" cls={profile.changed ? 'sm-warn' : ''}
                 v={profile.changed ? (profile.version ? `изменён после v${profile.version}` : 'изменён') : profile.version ? `совпадает с v${profile.version}` : '—'} />
-            <div className="kv"><span className="k">С сервера</span><span className="v">
-                <Select value={assigned} options={options} onChange={key => void assign(key)} disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
+            {applied ? <Kv k="Основан на" cls={applied.modified ? 'sm-warn' : ''}
+                v={`«${known.find(p => p.key === applied.key)?.name ?? applied.key}» r${applied.revision}${applied.modified ? ', есть правки на машине' : ''}`} /> : null}
+            <div className="kv"><span className="k">Профили с сервера</span><span className="v">
+                <Select value={mode} options={PROFILE_MODES.map(o => ({ value: o.value, label: o.label, hint: o.hint }))}
+                    onChange={value => { if (value !== mode) void save('profile-mode', { mode: value }, 'Режим не изменён'); }}
+                    disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
             </span></div>
-            {applied && (applied.key !== d?.key || applied.revision !== d?.revision)
-                ? <Kv k="Действует" v={`«${known.find(p => p.key === applied.key)?.name ?? applied.key}» r${applied.revision}${applied.version ? ` (v${applied.version})` : ''}`} /> : null}
+            {mode !== 'off' ? <>
+                <div className="kv"><span className="k">Профиль</span><span className="v">
+                    <Select value={assigned} options={options} onChange={key => assign(key)} disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
+                </span></div>
+                {assigned ? <div className="kv"><span className="k">Ревизия</span><span className="v">
+                    <Select value={pinned == null ? '' : String(pinned)} options={revisions} onChange={value => assign(assigned, value ? Number(value) : null)}
+                        disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
+                </span></div> : null}
+                {target && !allowed.length ? <Kv k="Доставка" cls="sm-warn"
+                    v={m.ver ? `нет ревизии, допустимой для версии системы ${m.ver}` : 'версия системы машины неизвестна: доставляются только ревизии без границ'} /> : null}
+            </> : null}
             {d ? <Kv k="Доставка" v={<><DeliveryCell what="profile" d={d} />{' '}
                 <span className="muted">{offered ? `«${offered.name}» ` : ''}r{d.revision}{d.version ? ` → v${d.version}` : ''}</span></>} /> : null}
-            {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Kv k="Применение" cls="sm-warn" v={d.error} /> : null}
+            {d?.state === 'conflict' ? <Kv k="Конфликт" cls="sm-err"
+                v={<>{(d.conflicts ?? []).join(', ') || 'правки на машине'}<span className="muted"> · профиль меняют в приложении машины</span></>} /> : null}
+            {d?.error && d.state !== 'waiting' && d.state !== 'error' && d.state !== 'conflict' ? <Kv k="Применение" cls="sm-warn" v={d.error} /> : null}
             {ready ? <div style={{ paddingTop: 10 }}><button className="btn btn--sm btn--acc"
                 onClick={() => setAsking({ sha256: d.sha256, key: d.key, revision: d.revision, name: offered?.name ?? d.key })}>Применить r{d.revision}</button></div> : null}
             {asking ? <InstallModal machines={[m]} what="profile" expected={{ sha256: asking.sha256, key: asking.key, revision: asking.revision }}

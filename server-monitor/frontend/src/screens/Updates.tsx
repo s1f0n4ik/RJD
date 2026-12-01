@@ -4,10 +4,11 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Icon } from '@rjd/app/Icons';
 import { Modal } from '@rjd/app/Modal';
+import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
 import { api, ApiError, uploadFile } from '../api';
 import { useFleet } from '../fleet';
-import { compareReleases, date, shortVer, sizeText, type ApiProfile, type ApiRelease, type Machine } from '../model';
+import { compareReleases, date, shortVer, sizeText, type ApiProfile, type ApiProfileRevision, type ApiRelease, type Machine } from '../model';
 import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { Pop, useAlive } from './parts';
 
@@ -111,6 +112,100 @@ function CurrentRelease({ release, machines, loaded }: { release: ApiRelease; ma
     );
 }
 
+const systemRange = (r: ApiProfileRevision) => r.min_system || r.max_system
+    ? [r.min_system ? `от ${shortVer(r.min_system)}` : '', r.max_system ? `до ${shortVer(r.max_system)}` : ''].filter(Boolean).join(' ')
+    : 'любые';
+
+// Ревизии профиля (C4): пометки, допустимые версии системы; у выбранной — потолок и «Заменить веса» (следующая ревизия)
+function RevisionsModal({ profile, onClose, onChanged }: { profile: ApiProfile; onClose: () => void; onChanged: () => void }) {
+    const toast = useToast();
+    const alive = useAlive();
+    const input = useRef<HTMLInputElement>(null);
+    const [selected, setSelected] = useState(profile.revisions[0].id);
+    const r = profile.revisions.find(x => x.id === selected) ?? profile.revisions[0];
+    const [ceiling, setCeiling] = useState(r.max_system);
+    const [config, setConfig] = useState(r.configs.find(c => c.described)?.key ?? '');
+    const [busy, setBusy] = useState(false);
+    const [share, setShare] = useState<number | null>(null);
+    const pick = (x: ApiProfileRevision) => {
+        setSelected(x.id);
+        setCeiling(x.max_system);
+        setConfig(x.configs.find(c => c.described)?.key ?? '');
+    };
+    const saveCeiling = async () => {
+        setBusy(true);
+        try {
+            await api(`/profiles/${r.id}/ceiling`, { method: 'PUT', json: { max_system: ceiling.trim() } });
+            toast(ceiling.trim() ? `Потолок r${r.revision}: ${ceiling.trim()}` : `У r${r.revision} нет потолка`, 'Машины выше потолка получат другую допустимую ревизию', 'ok');
+            onChanged();
+        } catch (err) {
+            toast('Потолок не сохранён', errorText(err), 'err');
+        } finally {
+            if (alive.current) setBusy(false);
+        }
+    };
+    const replace = async (file: File | undefined) => {
+        if (!file || !config) return;
+        setShare(0);
+        try {
+            const body = await uploadFile<{ item: { revision: number } }>(`/profiles/${r.id}/weights?config=${encodeURIComponent(config)}`, file,
+                s => { if (alive.current) setShare(s); });
+            toast(`Ревизия r${body.item.revision}: новые веса ${config}`, 'Машины, у которых профиль основан на этой линии, скачают только файл весов', 'ok');
+            onChanged();
+        } catch (err) {
+            toast('Веса не заменены', errorText(err), 'err');
+        } finally {
+            if (alive.current) setShare(null);
+            if (input.current) input.current.value = '';
+        }
+    };
+    const chosen = r.configs.find(c => c.key === config);
+    return (
+        <Modal title={`Ревизии профиля «${profile.name}»`} onClose={onClose} className="sm-revs"
+            footer={<button className="btn btn--ghost spacer" onClick={onClose}>Закрыть</button>}>
+            <div className="modal-b">
+                <table className="tab">
+                    <thead><tr><th>Ревизия</th><th>Версии системы</th><th>Загружена</th></tr></thead>
+                    <tbody>
+                        {profile.revisions.map(x => (
+                            <tr key={x.id} className={x.id === r.id ? 'is-sel' : ''} style={{ cursor: 'pointer' }} onClick={() => pick(x)}>
+                                <td className="nm">r{x.revision}{x.weights_only ? <> <span className="tag is-acc">только веса</span></> : null}
+                                    {x.note ? <span className="sm-rel-sub">{x.note}</span> : null}</td>
+                                <td>{systemRange(x)}</td>
+                                <td className="muted">{date(x.uploaded_at)} · {x.uploaded_by}</td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+                <div className="sm-f" style={{ marginTop: 14 }}>
+                    <label htmlFor="rev-ceiling">Потолок версии системы r{r.revision}</label>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                        <input id="rev-ceiling" className="inp" value={ceiling} placeholder="без потолка" onChange={e => setCeiling(e.target.value)} />
+                        <button className="btn btn--sm" disabled={busy || ceiling.trim() === r.max_system} onClick={() => void saveCeiling()}>Сохранить</button>
+                    </div>
+                    <span className="hint">{r.min_system ? `Наименьшая — ${r.min_system}, с неё выгружена ревизия. ` : ''}Вне границ ревизия не доставляется и не применяется; на установку релиза не влияет.</span>
+                </div>
+                <div className="sm-f">
+                    <label>Заменить веса в r{r.revision}</label>
+                    {r.configs.length ? (
+                        <div style={{ display: 'flex', gap: 8 }}>
+                            <Select value={config} options={r.configs.map(c => ({ value: c.key, label: c.key, hint: c.file, muted: !c.described }))}
+                                onChange={setConfig} className="sm-prof-sel" />
+                            <button className="btn btn--sm" disabled={!chosen?.described || share !== null} onClick={() => input.current?.click()}>
+                                <Icon name="up" size={14} />{share === null ? 'Файл .rjdm' : share < 1 ? `Загрузка ${Math.floor(share * 100)} %` : 'Сборка ревизии…'}
+                            </button>
+                            <input ref={input} type="file" hidden accept=".rjdm" onChange={e => void replace(e.target.files?.[0])} />
+                        </div>
+                    ) : null}
+                    <span className="hint">{!r.configs.length ? 'В ревизии нет конфигураций нейросети.'
+                        : chosen && !chosen.described ? 'У этих весов нет описания .rjdm: заменить их можно только новой выгрузкой профиля с машины.'
+                            : 'Задача, формат выхода, вход и классы с номерами должны совпасть с прежними. Сервер сохранит следующую ревизию с теми же границами.'}</span>
+                </div>
+            </div>
+        </Modal>
+    );
+}
+
 export function Updates() {
     const { machines, updatedAt, loaded } = useFleet();
     const toast = useToast();
@@ -118,6 +213,8 @@ export function Updates() {
     const catalog = useCatalog(`${updatedAt}:${bump}`);
     const [menu, setMenu] = useState<{ el: HTMLElement; release?: ApiRelease; profile?: ApiProfile } | null>(null);
     const [removing, setRemoving] = useState<{ release?: ApiRelease; profile?: ApiProfile } | null>(null);
+    // Окно ревизий — по ключу профиля: после изменения показывает свежий список
+    const [revisionsOf, setRevisionsOf] = useState<string | null>(null);
     const refresh = () => setBump(n => n + 1);
     const remove = async () => {
         const item = removing;
@@ -205,10 +302,14 @@ export function Updates() {
             </div>
             {menu ? (
                 <Pop anchor={menu.el} onClose={() => setMenu(null)}>
+                    {menu.profile ? <button onClick={() => { setRevisionsOf(menu.profile!.key); setMenu(null); }}><Icon name="up" size={14} />Ревизии и веса</button> : null}
                     <button className="is-err" onClick={() => { setRemoving({ release: menu.release, profile: menu.profile }); setMenu(null); }}>
                         <Icon name="trash" size={14} />{menu.release ? 'Удалить релиз' : `Удалить ревизию r${menu.profile!.revision}`}
                     </button>
                 </Pop>
+            ) : null}
+            {revisionsOf && data.profiles.some(p => p.key === revisionsOf) ? (
+                <RevisionsModal profile={data.profiles.find(p => p.key === revisionsOf)!} onClose={() => setRevisionsOf(null)} onChanged={refresh} />
             ) : null}
             {removing ? (
                 <Modal title={removing.release ? `Удалить релиз ${removing.release.tag}?` : `Удалить ревизию r${removing.profile!.revision} профиля «${removing.profile!.name}»?`}

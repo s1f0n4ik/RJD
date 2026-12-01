@@ -44,8 +44,12 @@ export function auditText(a: AuditItem): string {
         case 'release_install': return `запрошена установка релиза ${str(d.tag)}${d.auto ? ' (автообновление)' : ''}`;
         case 'profile_upload': return `загружен профиль «${str(d.name)}» r${Number(d.revision) || '?'}`;
         case 'profile_delete': return `удалена ревизия r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;
-        case 'profile_assign': return d.key ? `назначен профиль «${str(d.profile)}»` : 'снято назначение профиля: действующий на машине';
-        case 'profile_apply': return `запрошено применение профиля «${str(d.profile)}» r${Number(d.revision) || '?'}`;
+        case 'profile_assign': return d.key ? `назначен профиль «${str(d.profile)}»${d.revision ? `, закреплена r${Number(d.revision)}` : ''}` : 'снято назначение профиля: действующий на машине';
+        case 'profile_apply': return `запрошено применение профиля «${str(d.profile)}» r${Number(d.revision) || '?'}${d.auto ? ' (без кнопки)' : ''}`;
+        case 'profile_mode': return `профили с сервера: ${({ off: 'выключено', deliver: 'доставлять', apply: 'доставлять и применять' } as Record<string, string>)[str(d.mode)] ?? str(d.mode)}`;
+        case 'profile_ceiling': return d.ceiling ? `потолок версии системы r${Number(d.revision) || '?'} профиля «${str(d.name)}»: ${str(d.ceiling)}`
+            : `снят потолок версии системы r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;
+        case 'profile_weights': return `заменены веса: профиль «${str(d.name)}» r${Number(d.revision) || '?'} из r${Number(d.source) || '?'} (${str(d.note)})`;
         default: return a.action;
     }
 }

@@ -166,14 +166,17 @@ class Master:
                 if profile["version_id"] is None:
                     profile["version_id"] = self.next_version
                 return 200, {"profile": doc["profile"], "version": {"id": self.next_version, "number": number, "created": True}}
-        match = re.fullmatch(r"/api/config/profiles/([a-z0-9_-]+)/select", path)
+        match = re.fullmatch(r"/api/config/profiles/([a-z0-9_-]+)/(select|merge)", path)
         if match and method == "POST":
+            # Применение (C4 — слиянием): без базы — замена ревизией, правки без конфликта
             request = json.loads(body)
+            if request.get("dry_run"):
+                return 200, {"conflicts": [], "soft": False}
             with self.lock:
                 self.selects.append((match[1], request))
                 profile = self.profiles[match[1]]
                 profile["version_id"], profile["changes"] = request["version_id"], 0
-            return 200, {"ok": True}
+            return 200, {"ok": True, "soft": False, "version": {"id": request["version_id"]}}
         if (method, path) == ("POST", "/api/config/active"):
             # Как lifecycle.switch: профиль уже действующий, смена идёт фоном — ответ с фазой stopping и ok: false
             with self.lock:
@@ -217,7 +220,7 @@ def check_units() -> None:
     for bad in ({**good, "sha256": "x"}, {**good, "size": 0}, {**good, "tag": "a/b"}, {**good, "size": True}, "x"):
         assert delivery_module.parse_offer("release", bad) is delivery_module.BAD, bad
     item = {"key": "rsm", "name": "Базовый", "revision": 2, "sha256": "b" * 64, "size": 5, "assigned": True}
-    assert delivery_module.parse_offer("profile", item) == item
+    assert delivery_module.parse_offer("profile", item) == {**item, "weights": None}
     assert delivery_module.parse_offer("profile", {**item, "key": "Bad Key"}) is delivery_module.BAD
     devices = [{"id": "d1", "name": " Главное устройство "}, {"id": "d2", "name": "Задняя"}]
     assert delivery_module.map_places([{"key": "x", "name": "главное устройство"}, {"key": "d2", "name": "Другое имя"}], devices) == (
@@ -248,7 +251,9 @@ def check_units() -> None:
             except releases_module.CatalogError as error:
                 assert text in str(error), (name, error)
         (folder / "p.varan").write_bytes(profile_file("rsm", "Базовый", "a"))
-        assert releases_module.check_profile(folder / "p.varan") == {"key": "rsm", "name": "Базовый", "series": "РСМ-2000", "file_version": 3}
+        checked = releases_module.check_profile(folder / "p.varan")
+        assert {k: checked[k] for k in ("key", "name", "series", "file_version", "min_system")} == {
+            "key": "rsm", "name": "Базовый", "series": "РСМ-2000", "file_version": 3, "min_system": ""}, checked
         (folder / "asset.varan").write_bytes(profile_file("rsm", "Базовый", "a", asset=os.urandom(5000)))
         assert releases_module.check_profile(folder / "asset.varan")["key"] == "rsm"
         # Испорченный ресурс, сущность не объект, ссылка на отсутствующий файл, распакованный объём сверх предела
@@ -268,7 +273,8 @@ def check_units() -> None:
                 assert text in str(error), (name, error)
     assert releases_module.clean_delivery("release", {"state": "hacked"}) is None
     assert releases_module.clean_delivery("release", {"state": "downloading", "sha256": "a" * 64, "bytes": 5, "size": 9, "tag": "x y"})["tag"] == ""
-    assert releases_module.clean_applied({"key": "rsm", "revision": 2, "version": 5}) == {"state": "applied", "key": "rsm", "revision": 2, "version": 5}
+    assert releases_module.clean_applied({"key": "rsm", "revision": 2, "version": 5}) == {"state": "applied", "key": "rsm", "revision": 2, "version": 5,
+                                                                                          "modified": False}
     assert releases_module.clean_applied({"key": "rsm", "revision": "2"}) is None
 
 
@@ -501,6 +507,8 @@ async def scenario(root: Path, ports: dict, master: Master) -> None:
     assert [a["action"] for a in audit].count("release_install") == 3, [a["action"] for a in audit]
 
     # Профиль: ревизия действующего профиля машины доставляется сама — новой версией, места по именам устройств
+    # (режим «Доставлять», C4: по умолчанию профили не доставляются)
+    assert (await portal.put(f"/_monitor/api/machines/{machine_id}/profile-mode", json={"mode": "deliver"})).status_code == 200
     first = await upload("profiles", profile_file("rsm", "РСМ-2000 базовый", "r1"))
     assert first.status_code == 200 and first.json()["item"]["revision"] == 1, first.text
     delivered = await b2.until(lambda: release_state("delivered", "profile"), timeout=STEP_S, what="profile r1 delivered")
@@ -538,7 +546,7 @@ async def scenario(root: Path, ports: dict, master: Master) -> None:
         master.transition = {**master.transition, "phase": "complete", "participants": []}
     applied = await b2.until(lambda: release_state("applied", "profile"), timeout=STEP_S, what="assigned profile applied")
     assert applied["key"] == "kzt" and master.active == "kzt" and master.actives == ["kzt"], (applied, master.actives)
-    assert master.selects[-1][1]["unsaved"] == "save", master.selects
+    assert master.selects[-1][1]["unsaved_label"] == "до установки с сервера" and master.selects[-1][1]["base_version_id"] is None, master.selects
 
     async def counted():
         found = next(p for p in (await portal.get("/_monitor/api/releases")).json()["profiles"] if p["key"] == "kzt")

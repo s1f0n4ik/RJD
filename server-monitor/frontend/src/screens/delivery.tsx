@@ -26,11 +26,25 @@ const ERRORS: Record<string, string> = {
     'Machine not found': 'Карточку удалили',
     'Profile file format 2 expected': 'Нужен файл профиля формата 2 — выгрузка с экрана «Конфигурации» машины',
     'Content-Length is required': 'Браузер не сообщил размер файла',
+    // C4: режим, ревизии, потолок, «Заменить веса», конфликт
+    'The profile conflicts with changes on the machine': 'Ревизия расходится с правками на машине: профиль меняют в приложении машины',
+    'Profile revision not found': 'Такой ревизии уже нет на сервере',
+    'Unknown profile mode': 'Неизвестный режим профилей',
+    'System version is invalid': 'Версия системы — тег релиза, например 2026-12-01-0900-abc1234',
+    'The ceiling is below the lowest system version of the revision': 'Потолок ниже версии системы, с которой выгружена ревизия',
+    'Configuration not found in the revision': 'В ревизии нет такой конфигурации нейросети',
+    'The configuration has a model without a description': 'У весов конфигурации нет описания .rjdm: заменить их можно только новой выгрузкой с машины',
+    'These weights are already in the revision': 'Эти веса уже стоят в ревизии',
+    'Model file must be *.rjdm without quotes and slashes': 'Нужен файл .rjdm без кавычек и косых черт в имени',
+    'Not found': 'Уже удалено на сервере',
 };
+const MISMATCH: Record<string, string> = { task: 'задача', output: 'формат выхода', input: 'размер входа', classes: 'классы' };
 
 export function errorText(err: unknown): string {
     if (!(err instanceof ApiError)) return 'Сервер не ответил';
     if (ERRORS[err.detail]) return ERRORS[err.detail];
+    const mismatch = /^Incompatible weights: (.+)$/.exec(err.detail);
+    if (mismatch) return `Веса не совместимы с прежними: не совпадает ${mismatch[1].split(', ').map(k => MISMATCH[k] ?? k).join(', ')}. Для них нужна новая выгрузка профиля с машины`;
     if (/^Release .* is already uploaded$/.test(err.detail)) return 'Релиз с таким тегом уже загружен';
     if (err.status === 507) return 'На сервере мало места для файла';
     if (err.status === 413) return 'Файл больше допустимого';
