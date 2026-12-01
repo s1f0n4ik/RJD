@@ -122,6 +122,14 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
     assert first[("surround_output", "board-a")] and ("surround_output", "main") not in first
     assert build_service_packages(store)["gateway"]["time"]["tz_offset_min"] == 420
     assert set(build_packages(store)) == {"board-a", "board-r"}
+    # Раскладка камер: мастеру уходят только склейки; без раскладки пакет мастера прежний
+    plain = build_service_packages(store)["detection"]
+    assert "layout" not in plain
+    link = {"a": "camera_1", "b": "camera_2", "kind": "gap", "on": True, "time_s": 3, "za": [0.86, 0, 1, 1], "zb": [0, 0, 0.14, 1]}
+    store.put("profile-a", "camera_layout", "main", {"ring": False, "screens": {"camera_1": {"x": 0, "y": 0, "w": 260, "h": 195}}, "links": [link]})
+    assert build_service_packages(store)["detection"]["layout"] == {"links": [link]}
+    store.remove("profile-a", "camera_layout", "main")
+    assert build_service_packages(store)["detection"] == plain and store.changes("profile-a") == {}
     # Повторное открытие базы ничего не мигрирует заново
     ConfigStore(str(Path(folder) / "config.db"), str(Path(folder) / "assets"), lambda: devices).close()
     assert len(store.profiles()[0]["versions"]) == 2

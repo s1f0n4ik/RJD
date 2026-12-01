@@ -1,0 +1,172 @@
+/* Раскладка камер: холст во весь раздел, справа камеры как в конфигураторе 360; нить склейки — один цвет */
+.rl{--thread:var(--save);--thread-rgb:238,155,88;--stage:#0b0d11;flex:1;min-height:0;display:flex}
+.lb-view:has(.rl){padding:0;gap:0;overflow:hidden}
+.rl.is-dragging,.rl.is-dragging *{cursor:grabbing!important;user-select:none}
+
+/* Холст: нижний слой — пол и подложки, видео, верхний слой — подписи и швы */
+.rl-stage-wrap{position:relative;flex:1;min-width:0;min-height:0;background:var(--stage);overflow:hidden;transition:box-shadow var(--t-mid) var(--ease-out)}
+.rl.is-edit .rl-stage-wrap{box-shadow:inset 0 0 0 2px var(--acc-edge)}
+.rl-stage{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;user-select:none}
+.rl-stage *{vector-effect:non-scaling-stroke}
+.rl-top{pointer-events:none}
+.rl-top .rl-tile-hit,.rl-top .rl-seam,.rl-top .rl-tool,.rl-top .rl-grip,.rl-top .rl-ringbtn{pointer-events:auto}
+.rl-floor{fill:var(--stage);cursor:grab}
+.rl-dots{fill:url(#rl-dots);pointer-events:none}
+#rl-dots circle{fill:#232833}
+.rl.is-edit #rl-dots circle{fill:#2f3d55}
+
+/* Видео: самый лёгкий поток камеры в её экране */
+.rl-video{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.rl-vid{position:absolute;overflow:hidden;border-radius:3px;background:#000}
+.rl-vid>*{width:100%;height:100%}
+.rl-vid-none{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--fg-3)}
+
+/* Экран камеры */
+.rl-tile-hit{fill:transparent;cursor:pointer}
+.rl.is-edit .rl-tile-hit{cursor:grab}
+.rl-tile-b{fill:#161a21}
+.rl-tile-edge{fill:none;stroke:#3a404b;stroke-width:1.5;pointer-events:none;transition:stroke var(--t-fast) var(--ease-out)}
+.rl-tile:hover .rl-tile-edge{stroke:#5a616d}
+.rl-tile.is-focus .rl-tile-edge,.rl-tile.is-sel .rl-tile-edge{stroke:var(--c);stroke-width:3}
+.rl.is-video .rl-tile-edge{stroke:rgba(0,0,0,.6)}
+.rl.is-video .rl-tile.is-focus .rl-tile-edge,.rl.is-video .rl-tile.is-sel .rl-tile-edge{stroke:var(--c)}
+.rl-tile-res{fill:#3f4550;font-family:var(--mono);pointer-events:none}
+.rl-tile-cap{pointer-events:none}
+.rl-tile-cap rect{fill:rgba(10,12,16,.82)}
+.rl-tile-cap circle{fill:var(--c)}
+.rl-tile-cap text{fill:var(--fg);font-weight:600}
+.rl-tile-live,.rl-tile-flip{font-family:var(--mono);paint-order:stroke;stroke:rgba(0,0,0,.75);stroke-width:3px;pointer-events:none}
+.rl-tile-live{fill:var(--fg)}
+.rl-tile-flip{fill:var(--fg-3)}
+.rl.is-video .rl-tile-flip{fill:var(--fg-2)}
+.rl-tool{cursor:pointer}
+.rl-tool rect{fill:rgba(10,12,16,.88);stroke:var(--line-hi)}
+.rl-tool text{fill:var(--fg);pointer-events:none}
+.rl-tool:hover rect{fill:var(--panel-2);stroke:var(--fg-3)}
+.rl-grip{fill:var(--stage);stroke:var(--fg);stroke-width:2.5;cursor:nwse-resize}
+.rl-grip:hover{fill:var(--fg)}
+
+/* Шов склейки: стежки поперёк стыка, вдоль перекрытия, рамкой окна */
+.rl-seam{cursor:pointer;transition:opacity var(--t-mid) var(--ease-out)}
+.rl-zone{fill:rgba(var(--thread-rgb),.13);stroke:rgba(var(--thread-rgb),.55);stroke-width:1}
+.rl.is-video .rl-zone{fill:rgba(var(--thread-rgb),.22)}
+.rl-thread{fill:none;stroke:var(--thread);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 1.5px rgba(0,0,0,.9))}
+.rl-thread.is-frame{stroke-width:3.4}
+.rl-pill rect{fill:#1b140d;stroke:var(--thread);stroke-width:1.5}
+.rl-pill text{fill:var(--thread);font-family:var(--mono);font-weight:600;pointer-events:none}
+.rl-seam.is-hot .rl-zone,.rl-seam.is-sel .rl-zone{fill:rgba(var(--thread-rgb),.24);stroke:var(--thread);stroke-dasharray:none!important}
+.rl-seam.is-sel .rl-pill rect{fill:var(--thread)}
+.rl-seam.is-sel .rl-pill text{fill:#1b140d}
+.rl-seam.is-sel .rl-thread{stroke-width:2.8}
+.rl-seam.is-dim{opacity:.35}
+.rl-seam.is-off .rl-thread{stroke:var(--fg-3);opacity:.7}
+.rl-seam.is-off .rl-zone{fill:rgba(255,255,255,.05);stroke:rgba(255,255,255,.25)}
+.rl-seam.is-off .rl-pill rect{fill:#15171b;stroke:var(--fg-3)}
+.rl-seam.is-off .rl-pill text{fill:var(--fg-3)}
+/* Булавки рабочей зоны: у выбранного шва и под курсором */
+.rl-pin{fill:var(--thread);stroke:#1b140d;stroke-width:2;display:none}
+.rl-seam.is-hot .rl-pin,.rl-seam.is-sel .rl-pin{display:inline}
+.rl-pin.is-v{cursor:ew-resize}
+.rl-pin.is-h{cursor:ns-resize}
+.rl-pin:hover{fill:#fff}
+
+/* Кнопка кольца в правке */
+.rl-ringbtn{cursor:pointer}
+.rl-ringbtn rect{fill:rgba(16,26,44,.9);stroke:var(--acc);stroke-dasharray:4 3}
+.rl-ringbtn text{fill:#bcd4ff;font-weight:600;pointer-events:none}
+.rl-ringbtn:hover rect{fill:rgba(var(--acc-rgb),.25);stroke-dasharray:none}
+.rl-ringbtn.is-open rect{stroke:var(--fg-3)}
+.rl-ringbtn.is-open text{fill:var(--fg-2)}
+
+/* Карточка шва у его ярлыка */
+.rl-pop{position:absolute;z-index:5;width:290px;padding:12px 14px 14px;border-radius:12px;background:rgba(28,31,38,.97);border:1px solid var(--line-hi);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;gap:10px}
+.rl-pop.is-new{animation:rl-pop var(--t-mid) var(--ease-out)}
+@keyframes rl-pop{from{opacity:0;transform:translateY(4px)}}
+@media (prefers-reduced-motion:reduce){.rl-pop.is-new{animation:none}}
+.rl-pop-h{display:flex;align-items:center}
+.rl-kind{font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-family:var(--mono);color:var(--thread)}
+.rl-pop-x{margin-left:auto;width:26px;height:26px;color:var(--fg-3)}
+.rl-pop-pair{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:13.5px;font-weight:600}
+.rl-pop-pair span{display:inline-flex;align-items:center;gap:6px}
+.rl-pop-pair i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.rl-pop-pair em{font-style:normal;font-family:var(--mono);color:var(--fg-3)}
+.rl-pop-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rl-pop-t{font-size:12.5px;color:var(--fg-3)}
+.rl-pop-time{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg-3)}
+.rl-pop-in{position:relative}
+.rl-pop-time .tf-in{width:86px;height:32px;padding-right:24px;font-variant-numeric:tabular-nums}
+.rl-pop-time em{position:absolute;right:10px;top:50%;transform:translateY(-50%);font-style:normal;font-size:12.5px;color:var(--fg-3);pointer-events:none}
+.rl-pop-reset{align-self:flex-start;font-size:12.5px;color:var(--acc)}
+.rl-pop-reset:hover{text-decoration:underline}
+
+/* Оверлеи редактора: стекло поверх холста, свой стиль, не кнопки страницы */
+.rl .hud{position:absolute;z-index:4;display:flex;align-items:center;gap:2px;padding:4px;border-radius:12px;background:rgba(13,15,20,.72);border:1px solid rgba(255,255,255,.09);box-shadow:0 10px 30px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.04);-webkit-backdrop-filter:blur(12px) saturate(1.2);backdrop-filter:blur(12px) saturate(1.2);font-size:12.5px;color:#c9cdd5}
+.rl .hud-tl{left:14px;top:14px}
+.rl .hud-tr{right:14px;top:14px}
+.rl .hud-br{right:14px;bottom:14px}
+.rl .hud-bl{left:14px;bottom:14px}
+.rl .hud-sep{width:1px;height:18px;margin:0 6px;background:rgba(255,255,255,.12)}
+.rl .hud-t{display:inline-flex;align-items:center;gap:6px;padding:0 8px;white-space:nowrap;color:#9aa0ab}
+.rl .hud-t b{color:var(--fg);font-weight:600}
+.rl .hud-t.is-ok{color:var(--ok)}
+.rl .hud-t.is-err{color:var(--err)}
+.rl .hud-n{font-family:var(--mono);font-size:11px;color:#8a909b}
+.rl .hud-seg{display:flex;gap:2px}
+.rl .hud-seg button,.rl .hud-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;color:#aeb3bc;font-size:12.5px;font-weight:500;transition:var(--tr-ui)}
+.rl .hud-seg button:hover,.rl .hud-btn:hover{color:#fff;background:rgba(255,255,255,.07)}
+.rl .hud-seg button.is-on{color:#fff;background:rgba(255,255,255,.13);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+.rl .hud-btn.is-acc{color:#0d1422;background:var(--acc);font-weight:600}
+.rl .hud-btn.is-acc:hover{background:#86b8ff;color:#0d1422}
+.rl .hud-ic{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;color:#aeb3bc}
+.rl .hud-ic:hover:not(:disabled){color:#fff;background:rgba(255,255,255,.07)}
+.rl .hud-ic:disabled{opacity:.3}
+.rl .hud :focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.rl .hud-edit{padding-left:12px;border-color:rgba(var(--acc-rgb),.45);background:rgba(16,26,44,.8)}
+.rl .hud-edit .hud-t{color:#9fb6d8;padding-left:4px}
+.rl .hud-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px rgba(var(--acc-rgb),.2)}
+.rl .hud-card{position:static;flex-direction:column;gap:10px;max-width:460px;padding:24px 26px;text-align:center}
+.rl .hud-card>.ico{color:var(--thread)}
+.rl .hud-card b{font-size:15px;color:var(--fg)}
+.rl .hud-card>span{font-size:13px;line-height:1.55;color:#9aa0ab}
+.rl .hud-card .hud-btn{margin-top:4px}
+.rl-empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 45%,#151a23,var(--stage) 60%)}
+
+/* Карта всей ленты */
+.rl-map{padding:6px 8px;width:250px}
+.rl-map svg{display:block;width:100%;height:30px;cursor:pointer}
+.rl-map rect{opacity:.55}
+.rl-map .rl-map-view{opacity:1;fill:rgba(255,255,255,.07);stroke:var(--fg);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.rl-map-seam{stroke:var(--thread);stroke-width:2;vector-effect:non-scaling-stroke}
+.rl-map-seam.is-off{stroke:var(--fg-3)}
+
+/* Панель «Камеры» по мотиву конфигуратора 360 */
+.rl-side{flex:0 0 280px;width:280px}
+.rl-hide{width:26px;height:26px;color:var(--fg-3)}
+.rl-side .zrow{min-height:46px}
+.rl-side .zrow .nm{display:flex;flex-direction:column;gap:1px}
+.rl-side .zrow .nm b{font-weight:500;font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
+.rl-side .zrow .nm i{font-style:normal;font-family:var(--mono);font-size:10.5px;color:var(--fg-3)}
+.rl-side .zrow .key{font-size:10.5px}
+.rl-side .zrow.is-grab{cursor:grab}
+.rl-side .zrow .icon-btn.rl-add{color:var(--acc)}
+.rl-side .camrow.is-out .nm{color:var(--fg-3)}
+/* Разделители между камерами; у раскрытой карточки своя обводка */
+.rl-side .blk-b.list{gap:5px}
+.rl-side .camrow{position:relative}
+.rl-side .camrow+.camrow::before{content:"";position:absolute;left:10px;right:10px;top:-3px;height:1px;background:var(--line)}
+.rl-side .camrow.is-open::before,.rl-side .camrow.is-open+.camrow::before{display:none}
+.rl-open{display:flex;flex-direction:column;gap:8px;padding:2px 12px 12px 42px}
+.rl-kv{display:flex;flex-direction:column;gap:4px}
+.rl-kv>span{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--fg-3);font-weight:600}
+.rl-kv>b{font-family:var(--mono);font-size:11.5px;font-weight:500;color:var(--fg-2)}
+.rl-kv>b.rl-muted{font-family:var(--ui);color:var(--fg-3)}
+.rl-chips{display:flex;flex-direction:column;gap:3px}
+.rl-chip{display:flex;align-items:center;gap:8px;height:26px;padding:0 8px;border-radius:6px;background:var(--input);border:1px solid var(--line);font-size:12px;color:var(--fg-2);text-align:left}
+.rl-chip b{width:14px;font-family:var(--mono);color:var(--thread);font-weight:600}
+.rl-chip em{margin-left:auto;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.rl-chip:hover{border-color:var(--line-hi);color:var(--fg)}
+.rl-chip.is-on{border-color:var(--thread);color:var(--fg)}
+.rl-chip.is-off b{color:var(--fg-3)}
+.rl-open .sw{align-self:flex-start;font-size:12px}
+.rl-side-hint{padding:12px 18px;font-size:12px;line-height:1.5;color:var(--fg-3)}
+.rl-side-none{padding:10px 18px 14px;font-size:12px;color:var(--fg-3);border-bottom:1px solid var(--line)}

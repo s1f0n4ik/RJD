@@ -16,7 +16,7 @@ KINDS = (
     "place", "camera",
     "neural_config", "video_stream", "neural_slot", "tracker_defaults",
     "calibration", "correction_link", "preset", "projection", "surround_output",
-    "integration", "rules", "layout", "machine",
+    "integration", "rules", "layout", "machine", "camera_layout",
 )
 OPS = ("replace", "add", "remove")
 # Модули места, которые профиль может выключить у устройства

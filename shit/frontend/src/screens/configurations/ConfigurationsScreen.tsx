@@ -55,11 +55,18 @@ import {
 } from './library-api';
 import { layoutFromSaved, presetOf } from '../live/model';
 import { CONFIG_SECTIONS, isConfigSection } from './sections';
+import { CameraLayoutPage, type LayoutCamera } from './CameraLayoutPage';
+import { layoutOf } from './camera-layout-model';
 import './configurations.css';
 import './library.css';
 import './profiles.css';
 
 const keepsDraft = (path: string) => /^(?:\/app)?\/profiles(?:\/|$)/.test(path);
+// Цвета опознания камер раскладки и их подложки
+const LAYOUT_COLORS = [
+    ['var(--acc)', 'var(--acc-bg)'], ['var(--ok)', 'var(--ok-bg)'], ['var(--viol)', 'var(--viol-bg)'], ['var(--info)', 'var(--info-bg)'],
+    ['var(--warn)', 'var(--panel-2)'], ['var(--save)', 'var(--panel-2)'], ['var(--err)', 'var(--err-bg)'],
+];
 const PHASES = {
     stopping: 'Остановка модулей',
     loading: 'Загрузка конфигурации',
@@ -311,6 +318,28 @@ export default function ConfigurationsScreen() {
                 })),
         [draft],
     );
+    // Камеры тех. зрения для раскладки: цвет по порядку, пропорции кадра тех. зрения, самый лёгкий смотрибельный поток
+    const layoutCameras = useMemo<LayoutCamera[]>(
+        () =>
+            entries<CameraSource>(draft, 'camera')
+                .filter(([, camera]) => Object.values(camera.streams ?? {}).some((stream) => stream.purposes?.includes('neural')))
+                .map(([id, camera], index) => {
+                    const streams = Object.values(camera.streams ?? {});
+                    const neural = streams.find((stream) => stream.purposes?.includes('neural') && stream.width > 0 && stream.height > 0);
+                    const view = streams.filter((stream) => stream.purposes?.includes('view')).sort((a, b) => (a.width || 1e9) - (b.width || 1e9))[0];
+                    const [color, bg] = LAYOUT_COLORS[index % LAYOUT_COLORS.length];
+                    return {
+                        id,
+                        name: camera.camera.display_name || id,
+                        ip: camera.camera.ip_adress || '',
+                        color,
+                        bg,
+                        aspect: neural ? neural.width / neural.height : undefined,
+                        view: view ? `${view.width > 0 ? `${view.width}×${view.height} · ` : ''}подпоток ${view.substream}` : '',
+                    };
+                }),
+        [draft],
+    );
     const error = settingsError(rules.settings?.dictionaries);
     const effective = useMemo(() => (workspace ? effectiveDefinition(workspace) : {}), [workspace]);
     const broken = useMemo(() => describeBroken(workspace?.broken ?? [], effective), [workspace, effective]);
@@ -401,7 +430,8 @@ export default function ConfigurationsScreen() {
                 setDraft(rebased);
                 setResets((previous) => new Set([...previous].filter((ref) => !sentResets.has(ref))));
                 setSaveState({ state: 'saved', at: Date.now() });
-                if (result.application_error) toast('Словари сохранены; применение не завершено', result.application_error, 'err');
+                if (result.application_error)
+                    toast(`${section === 'layout' ? 'Раскладка сохранена' : 'Словари сохранены'}; применение не завершено`, result.application_error, 'err');
                 return true;
             } catch (failure) {
                 if (alive.current) setSaveState({ state: 'error', error: failureText(failure) });
@@ -909,7 +939,7 @@ export default function ConfigurationsScreen() {
                     <div className="lb-empty lb-empty-stage">
                         <Icon name="kit" size={40} />
                         <h2>Профиль не выбран</h2>
-                        <p>Словари и соответствия относятся к профилю машины. Выберите профиль на странице «Обзор».</p>
+                        <p>{section === 'layout' ? 'Раскладка камер' : 'Словари и соответствия'} относятся к профилю машины. Выберите профиль на странице «Обзор».</p>
                         <button className="btn btn--acc" onClick={() => navigate('/profiles/overview')}>
                             Перейти к обзору
                         </button>
@@ -957,6 +987,17 @@ export default function ConfigurationsScreen() {
                             setDrawer(true);
                         }}
                     />
+                ) : section === 'layout' ? (
+                    <CameraLayoutPage
+                        layout={layoutOf(draft.camera_layout?.main)}
+                        cameras={layoutCameras}
+                        lock={editLock}
+                        save={saveState}
+                        onChange={(layout) => {
+                            if (saveState.state === 'error') setSaveState({ state: 'idle' });
+                            update('camera_layout', 'main', layout as unknown as Source);
+                        }}
+                    />
                 ) : (
                     <>
                         {noticeBlock}
@@ -1002,7 +1043,7 @@ export default function ConfigurationsScreen() {
             )}
             {pending && (
                 <Modal
-                    title="Словари и соответствия не сохранены"
+                    title={section === 'layout' ? 'Раскладка камер не сохранена' : 'Словари и соответствия не сохранены'}
                     onClose={() => {
                         setPending(null);
                         cancelNavigation();

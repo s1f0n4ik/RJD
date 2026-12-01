@@ -135,8 +135,13 @@ def build_service_packages(store: ConfigStore, profile_id: Optional[str] = None)
     offset = store.machine_card()["tz_offset_min"]
     if type(offset) is not int or not -720 <= offset <= 840:
         raise ValueError("tz_offset_min must be an integer in -720..840")
+    detection = {"active": active, "rules": bodies.get("rules", {})}
+    # Раскладка камер профиля: мастеру — только склейки; нет раскладки — пакет прежний
+    layout = bodies.get("camera_layout", {}).get("main")
+    if isinstance(layout, dict):
+        detection["layout"] = {"links": layout.get("links") or []}
     source = {"gateway": {"active": active, "integrations": bodies.get("integration", {}), "time": {"tz_offset_min": offset}},
-              "detection": {"active": active, "rules": bodies.get("rules", {})}}
+              "detection": detection}
     return {name: {"revision": digest(body), **body} for name, body in source.items()}
 
 
