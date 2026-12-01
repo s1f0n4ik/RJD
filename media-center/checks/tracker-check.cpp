@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <functional>
+#include <map>
 
 #include "neural/tracker/kalman-iou-tracker.h"
 
@@ -215,6 +217,138 @@ static void weak_keeps_size() {
     CHECK(r.only().state == ETrackState::LOST && sized(r.only(), 100, 60));
 }
 
+// ── Старт треков по движению сцены ──
+
+static FKalmanIoUTrackerConfig scene(bool on) {
+    auto c = base();
+    c.scene_motion = on;
+    return c;
+}
+
+// Номер объекта сцены в поле zone: трекер его не читает, а в рамку трека оно копируется
+static FDetection tagged(FDetection d, int object) {
+    d.zone = object;
+    return d;
+}
+
+struct FFollow { int confirmed = 0; int swaps = 0; };
+
+// Прогон по кадрам 25 к/с: номер подтверждённого трека должен всё время держаться за одним объектом
+static FFollow follow(const FKalmanIoUTrackerConfig& c, int frames, const std::function<std::vector<FDetection>(int)>& at) {
+    FRun r(c);
+    std::map<std::int64_t, int> owner;
+    FFollow f;
+    for (int k = 0; k < frames; ++k) {
+        r.step(k * 0.04f, at(k));
+        f.confirmed = 0;
+        for (const auto& t : r.tracker.tracks()) {
+            if (t.state != ETrackState::CONFIRMED) continue;
+            f.confirmed++;
+            CHECK(t.detection.zone != 0);
+            const auto [it, added] = owner.emplace(t.id, t.detection.zone);
+            if (!added && it->second != t.detection.zone) {
+                f.swaps++;
+                it->second = t.detection.zone;
+            }
+        }
+    }
+    return f;
+}
+
+// Группа похожих рамок 40×30 с неровными промежутками
+static std::vector<FDetection> group_at(float shift) {
+    static const float kGroup[][2] = { { 0, 0 }, { 70, 15 }, { 115, 0 }, { 200, 15 }, { 260, 0 }, { 330, 15 } };
+    std::vector<FDetection> out;
+    for (int i = 0; i < 6; ++i) out.push_back(tagged(box(300 + kGroup[i][0] + shift, 500 + kGroup[i][1], 40, 30), i + 1));
+    return out;
+}
+
+// Ряд из восьми одинаковых рамок с ровным шагом 60 px
+static std::vector<FDetection> row_at(float shift) {
+    std::vector<FDetection> out;
+    for (int i = 0; i < 8; ++i) out.push_back(tagged(box(200 + 60.f * i + shift, 500, 40, 30), i + 1));
+    return out;
+}
+
+// Бесконечный ровный ряд с шагом 60 px: видна часть 100..1800 px, рамки входят слева и уходят справа
+static std::vector<FDetection> stream_at(float shift) {
+    std::vector<FDetection> out;
+    const int first = static_cast<int>(std::ceil((100.f - shift) / 60.f));
+    for (int i = first; 60.f * i + shift <= 1800.f; ++i) out.push_back(tagged(box(60.f * i + shift, 500, 40, 30), i + 10000));
+    return out;
+}
+
+// Группа едет со сценой на 45 px за кадр, больше своей ширины: без режима треки перескакивают на соседей, с режимом держатся
+static void scene_group() {
+    const auto at = [](int k) { return group_at(45.f * k); };
+    const auto off = follow(scene(false), 20, at);
+    CHECK(off.swaps > 0 || off.confirmed < 6);
+    const auto on = follow(scene(true), 20, at);
+    CHECK(on.confirmed == 6 && on.swaps == 0);
+}
+
+// Машина стоит, рядом идёт объект того же класса: все треки на своих объектах
+static void standing_walker() {
+    const auto at = [](int k) {
+        auto dets = group_at(0.f);
+        dets.push_back(tagged(box(1500, 300 + 6.f * k, 40, 30), 100));
+        return dets;
+    };
+    const auto on = follow(scene(true), 20, at);
+    CHECK(on.confirmed == 7 && on.swaps == 0);
+}
+
+// Машина едет, объект того же класса идёт сам: группа сопоставляется по движению сцены, он — как движущийся сам
+static void moving_walker() {
+    const auto at = [](int k) {
+        auto dets = group_at(45.f * k);
+        dets.push_back(tagged(box(1700, 200 + 8.f * k, 40, 30), 100));
+        return dets;
+    };
+    const auto on = follow(scene(true), 20, at);
+    CHECK(on.confirmed == 7 && on.swaps == 0);
+}
+
+// Ровный ряд уже едет 45 px за кадр: сдвиг на шаг назад почти так же правдоподобен.
+// Без режима треки перескакивают на соседей, с режимом новые треки не сопоставляются вовсе
+static void periodic_refuses() {
+    const auto at = [](int k) { return row_at(45.f * k); };
+    const auto off = follow(scene(false), 20, at);
+    CHECK(off.swaps > 0);
+    const auto on = follow(scene(true), 20, at);
+    CHECK(on.confirmed == 0 && on.swaps == 0);
+}
+
+// Ровный ряд трогается с места и плавно разгоняется до 45 px за кадр, новые рамки входят на скорости:
+// ожидаемое движение разводит сдвиг на шаг назад, номера держатся
+static void periodic_from_standstill() {
+    const auto at = [](int k) {
+        float shift = 0.f;
+        for (int n = 1; n <= k; ++n) shift += std::min(0.3f * n, 45.f);
+        return stream_at(shift);
+    };
+    const auto on = follow(scene(true), 200, at);
+    CHECK(on.confirmed >= 20 && on.swaps == 0);
+}
+
+// Камера вдоль пути: группа разбегается от точки схода на 8 % за кадр и растёт — модель сцены с масштабом.
+// Без режима треки не подтверждаются вовсе
+static void perspective() {
+    const auto at = [](int k) {
+        static const float kRel[][2] = { { -200, 250 }, { -90, 280 }, { -20, 220 }, { 60, 300 }, { 150, 240 }, { 210, 290 } };
+        const float s = std::pow(1.08f, float(k));
+        std::vector<FDetection> out;
+        for (int i = 0; i < 6; ++i) {
+            const auto& r = kRel[i];
+            out.push_back(tagged(box(960 + r[0] * s, 300 + r[1] * s, static_cast<int>(std::lround(40 * s)), static_cast<int>(std::lround(30 * s))), i + 1));
+        }
+        return out;
+    };
+    CHECK(follow(scene(false), 8, at).confirmed == 0);
+    const auto on = follow(scene(true), 8, at);
+    CHECK(on.confirmed == 6 && on.swaps == 0);
+}
+
 int main() {
     dropped_and_missed();
     low_confidence_bridge();
@@ -225,6 +359,12 @@ int main() {
     accumulated_move();
     size_jump();
     weak_keeps_size();
+    scene_group();
+    standing_walker();
+    moving_walker();
+    periodic_refuses();
+    periodic_from_standstill();
+    perspective();
     std::puts("tracker-check: OK");
     return 0;
 }

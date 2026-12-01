@@ -28,7 +28,7 @@ namespace neural {
         std::function<std::shared_ptr<IDetectionTracker>(const FTrackerConfig& config, std::atomic<std::int64_t>* track_ids)> make;
     };
 
-    // Числовые поля конфигурации трекера: один список для разбора и умолчаний
+    // Числовые и логические поля конфигурации трекера: один список для разбора и умолчаний
     template <class F> void tracker_fields(FIoUTrackerConfig& c, F&& f) {
         f("iou_threshold", c.iou_threshold);
         f("min_hits", c.min_hits);
@@ -48,13 +48,24 @@ namespace neural {
         f("move_threshold", c.move_threshold);
         f("std_position", c.std_position);
         f("std_velocity", c.std_velocity);
+        f("scene_motion", c.scene_motion);
+        f("start_inflate", c.start_inflate);
+        f("scene_min_pairs", c.scene_min_pairs);
+        f("scene_margin", c.scene_margin);
+        f("scene_radius", c.scene_radius);
     }
 
     // Отсутствующее поле остаётся по умолчанию
     template <class T> T read_tracker_fields(const boost::json::object& o) {
         T c;
         tracker_fields(c, [&](const char* key, auto& v) {
-            if (auto* x = o.if_contains(key); x && x->is_number()) v = x->to_number<std::decay_t<decltype(v)>>();
+            using V = std::decay_t<decltype(v)>;
+            auto* x = o.if_contains(key);
+            if (!x) return;
+            if constexpr (std::is_same_v<V, bool>) {
+                if (x->is_bool()) v = x->as_bool();
+            }
+            else if (x->is_number()) v = x->to_number<V>();
         });
         return c;
     }
