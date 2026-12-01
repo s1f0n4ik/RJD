@@ -11,7 +11,7 @@ from typing import Optional
 
 from monitor import audit, auth
 from monitor.db import Database, now_ms
-from monitor.fleet import FleetError, display_name, load_identity
+from monitor.fleet import FleetError, display_name, machine_identity
 
 PASS_TTL_MS = 12 * 3600_000
 PASS_HEADER = b"x-monitor-pass"
@@ -44,7 +44,7 @@ def create_pass(db: Database, admin: dict, machine_id: int, password: str, ip: s
         tx.execute("DELETE FROM ssh_passes WHERE expires_at < ?", (now,))
         tx.execute("INSERT INTO ssh_passes(token_hash, admin_id, auth_version, machine_id, key_fp, created_at, expires_at) "
                    "VALUES(?, ?, ?, ?, ?, ?, ?)", (_digest(token), admin["id"], version, machine_id, row["key_fp"], now, now + PASS_TTL_MS))
-        audit.insert(tx, "ssh_pass", admin, machine_id, name=display_name(load_identity(row["identity_json"]), row["host_name"]),
+        audit.insert(tx, "ssh_pass", admin, machine_id, name=display_name(machine_identity(row), row["host_name"]),
                      expires_at=now + PASS_TTL_MS)
     return {"pass": token, "expires_at": now + PASS_TTL_MS, "host_name": row["host_name"]}
 

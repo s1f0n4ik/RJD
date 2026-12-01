@@ -25,6 +25,7 @@ from app.services.config_pull import board_diff
 from app.services.config_store import KINDS, PLACE_MODULES, ConfigError, digest, get_store, nest
 from app.services.config_sync import sync
 from app.services.devices import registry
+from app.services import remote_card
 from app.services.lifecycle import lifecycle
 from app.services.runtime_state import runtime_state
 from app.routers.configurations import _master
@@ -171,7 +172,7 @@ async def profile_workspace(profile_id: str):
             return integration, None
 
     result["rules_defaults"] = {key: value for key, value in await asyncio.gather(*(defaults(key) for key in integrations)) if value is not None}
-    result["machine_card"] = get_store().machine_card()
+    result["machine_card"] = {**get_store().machine_card(), "remote": remote_card.view()}
     return result
 
 
@@ -434,17 +435,27 @@ async def create_profile(body: NewProfile):
 
 @router.get("/config/machine-card", dependencies=ADMIN)
 def machine_card():
-    return get_store().machine_card()
+    # remote — карточка под сервером парка (ADR 0009): агент передаёт запрос на смену карточки серверу
+    return {**get_store().machine_card(), "remote": remote_card.view()}
 
 
 @router.put("/config/machine-card", dependencies=ADMIN)
 async def save_machine_card(body: MachineCard):
-    """Machine card is one per machine and shared by all profiles; the time zone goes to the gateway."""
+    """Machine card is one per machine and shared by all profiles; the time zone goes to the gateway.
+    On a machine bound to the fleet server the type, number and IMEI change only through the server: the edit is kept as a
+    request and the previous values stay in force until the server accepts it."""
     if body.imei and not re.fullmatch(r"\d{15}", body.imei):
         raise HTTPException(422, "Machine IMEI must be 15 digits")
     store = get_store()
     before = store.machine_card()
-    store.set_machine_card({"series": body.series.strip(), "serial": body.serial.strip(), "imei": body.imei, "tz_offset_min": body.tz_offset_min})
+    wanted = {"series": body.series.strip(), "serial": body.serial.strip(), "imei": body.imei}
+    if remote_card.managed():
+        if any(wanted[key] != before[key] for key in remote_card.FIELDS):
+            remote_card.save_request(wanted)
+        else:
+            remote_card.cancel_request()
+        wanted = {key: before[key] for key in remote_card.FIELDS}
+    store.set_machine_card({**wanted, "tz_offset_min": body.tz_offset_min})
     error = None
     if store.active_profile() and before["tz_offset_min"] != body.tz_offset_min:
         try:
@@ -452,7 +463,7 @@ async def save_machine_card(body: MachineCard):
         except RuntimeError:
             # Идёт переход: шлюз получит пояс после него
             error = None
-    return {"card": store.machine_card(), "application_error": error}
+    return {"card": {**store.machine_card(), "remote": remote_card.view()}, "application_error": error}
 
 
 @router.post("/config/import", dependencies=ADMIN)

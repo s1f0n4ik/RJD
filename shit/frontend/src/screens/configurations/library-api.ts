@@ -33,6 +33,14 @@ export interface MachineCard {
     serial: string;
     imei: string;
     tz_offset_min: number;
+    // Карточка под сервером парка (ADR 0009): тип, номер и IMEI меняются через сервер, правка на машине — запрос
+    remote?: RemoteCard;
+}
+type CardFields = Pick<MachineCard, 'series' | 'serial' | 'imei'>;
+export interface RemoteCard {
+    managed: boolean;
+    request: { card: CardFields; at: number } | null;
+    last_request: { outcome: 'accepted' | 'rejected'; at: number; card: CardFields } | null;
 }
 
 export const versionNumber = (profile: Profile) =>

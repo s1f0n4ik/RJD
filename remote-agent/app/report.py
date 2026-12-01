@@ -327,6 +327,15 @@ def build(found: dict, settings: dict, failed: Optional[set] = None, ages: Optio
         # Агент работает в сети мастера (network_mode: host): имя хоста — имя самого мастера
         "host": _text(socket.gethostname(), 80), "tag": version,
     }
+    # Запрос на смену карточки (ADR 0009): правка вида, номера или IMEI на машине, ждущая ответа сервера; null — запроса нет.
+    # Мастер прежней версии карточку под сервером не ведёт — поля нет, сервер не трогает известный запрос
+    remote = card.get("remote") if isinstance(card, dict) else None
+    if isinstance(remote, dict):
+        request = remote.get("request")
+        fields = _dict(_dict(request).get("card"))
+        at = _dict(request).get("at")
+        identity["card_request"] = ({**{key: _text(fields.get(key), 64) for key in ("series", "serial", "imei")}, "at": at}
+                                    if isinstance(at, int) and not isinstance(at, bool) and at > 0 else None)
     rollout = update.get("rollout") if isinstance(update.get("rollout"), dict) else None
     error = update.get("last_error") if isinstance(update.get("last_error"), dict) else None
     snapshot = {

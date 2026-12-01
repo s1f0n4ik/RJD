@@ -9,8 +9,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from app.config import settings
-from app.services import access, remote_settings, ssh_tunnel
+from app.services import access, remote_card, remote_settings, ssh_tunnel
 from app.services.access import ADMIN, PUBLIC
+from app.services.config_store import get_store
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -81,6 +82,32 @@ async def put_server_rows(body: ServerRowsBody) -> dict:
         raise HTTPException(status_code=400, detail=str(error))
 
 
+class ServerCardBody(BaseModel):
+    card: dict
+    rev: StrictInt = Field(ge=1)
+    # Ответ сервера на запрос машины: время запроса и исход (accepted, rejected)
+    resolved: Optional[dict] = None
+
+
+@router.put("/remote/machine-card", dependencies=ADMIN)
+async def put_machine_card(body: ServerCardBody) -> dict:
+    """Карточка машины с сервера парка (ADR 0009): вид, номер и IMEI записываются в паспорт, часовой пояс остаётся."""
+    card = remote_card.clean(body.card)
+    if card is None or (card["imei"] and not card["imei"].isdigit()):
+        raise HTTPException(status_code=400, detail="Invalid machine card")
+    if remote_card.apply_server(card, body.rev, body.resolved):
+        store = get_store()
+        store.set_machine_card({**store.machine_card(), **card})
+    return {"rev": body.rev}
+
+
+@router.delete("/remote/machine-card", dependencies=ADMIN)
+async def forget_machine_card() -> dict:
+    """Машина больше не привязана к карточке сервера: карточка снова правится на месте."""
+    remote_card.forget()
+    return {"ok": True}
+
+
 @router.get("/remote/settings", dependencies=ADMIN)
 async def get_settings() -> dict:
     return _view()
@@ -113,6 +140,8 @@ async def regenerate_key() -> dict:
     agent = await _agent("POST", "/key/regenerate")
     if agent is None:
         raise HTTPException(503, "Remote access agent is not running")
+    # С новым ключом машина для сервера — новая заявка: карточка снова правится на месте до привязки
+    remote_card.forget()
     return _status(agent)
 
 

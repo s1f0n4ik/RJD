@@ -92,6 +92,8 @@ class Agents:
                 self.fleet.identity(conn, message)
             elif kind == "snapshot":
                 self.fleet.snapshot(conn, message)
+            elif kind == "card_applied":
+                self.fleet.card_applied(conn, message)
             elif self.on_ctl:
                 self.on_ctl(conn, message)
             else:
@@ -145,6 +147,11 @@ class Agents:
             # Полное объявление адресов, в том числе пустое: агент убирает из пула пропавшие адреса сервера
             mux.send_ctl({"t": "servers", "addresses": list(self.fleet.advertised)})
             if conn.machine_id:
+                try:
+                    # Правка карточки, которую машина ещё не получила (C1); повтор — на плановой проверке
+                    self.fleet.push_card(conn)
+                except Exception:
+                    logger.exception("Machine card for machine %s is not sent", conn.machine_id)
                 try:
                     self.send_ice(conn)
                 except Exception:
@@ -213,13 +220,17 @@ class Agents:
             return
         await tunnel.pipe(stream, reader, writer)
 
+    def push_cards(self) -> None:
+        # Правки карточек, которые машины на связи ещё не подтвердили (C1)
+        self.fleet.push_cards()
+
     async def _expire_loop(self) -> None:
         # Шаги независимы: сбой одного (база, файл секрета) не останавливает ни другой, ни следующие проверки
         while True:
             await asyncio.sleep(EXPIRE_CHECK_S)
             if not self.fleet:
                 continue
-            steps = (self.fleet.expire, self.renew_ice) + ((self.catalog.offer_all,) if self.catalog else ())
+            steps = (self.fleet.expire, self.renew_ice, self.push_cards) + ((self.catalog.offer_all,) if self.catalog else ())
             for step in steps:
                 try:
                     step()

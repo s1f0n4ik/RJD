@@ -9,7 +9,7 @@ import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
-import { crd, date, dotTone, dur, profileText, sshCaName, sshCommand, when, type AuditItem, type Machine, type SshPass } from '../model';
+import { CARD_LABELS, crd, date, dotTone, dur, profileText, sshCaName, sshCommand, when, type AuditItem, type CardFields, type Machine, type SshPass } from '../model';
 import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
 
 // Мини-карта тянет MapLibre: отдельный кусок сборки, грузится с первой карточкой с координатами
@@ -44,7 +44,13 @@ const EDIT_ERRORS: Record<string, string> = {
     'Address name is taken': 'Имя адреса занято другой карточкой',
     'Card changed meanwhile': 'Карточку уже изменил другой администратор — откройте правку заново',
     'Machine not found': 'Карточку удалили',
+    'IMEI must be 15 digits': 'IMEI — 15 цифр',
+    'Card request changed meanwhile': 'Машина прислала новую правку — посмотрите её и ответьте заново',
 };
+const editError = (err: unknown) => err instanceof ApiError
+    ? EDIT_ERRORS[err.detail] ?? (err.status === 400 && !err.detail.startsWith('Card') ? 'Имя адреса: латиница, цифры и дефис, до 63 знаков' : err.detail)
+    : 'Сервер не ответил';
+const sameCard = (a: CardFields, b: CardFields) => CARD_LABELS.every(([key]) => a[key] === b[key]);
 
 function machineAddress(m: Machine, domain: string) {
     const port = window.location.port ? `:${window.location.port}` : '';
@@ -57,13 +63,15 @@ function EditDrawer({ m, onClose }: { m: Machine; onClose: () => void }) {
     const alive = useAlive();
     // Машина и значения на момент открытия: на сервер уходят только поля, изменённые в этой форме, и только для этой машины
     const machineId = useRef(m.id).current;
-    const start = useRef({ org: m.org, note: m.api.note, host: m.host });
+    const start = useRef({ org: m.org, note: m.api.note, host: m.host, card: { ...m.api.identity.machine } });
     const [org, setOrg] = useState(m.org);
     const [note, setNote] = useState(m.api.note);
     const [host, setHost] = useState(m.host);
+    const [card, setCard] = useState<CardFields>({ ...m.api.identity.machine });
     const [busy, setBusy] = useState(false);
     const port = window.location.port ? `:${window.location.port}` : '';
-    const id = m.api.identity.machine;
+    const cardChanged = !sameCard(card, start.current.card);
+    const imeiBad = !!card.imei && !/^\d{15}$/.test(card.imei.trim());
     const save = async () => {
         setBusy(true);
         try {
@@ -73,14 +81,15 @@ function EditDrawer({ m, onClose }: { m: Machine; onClose: () => void }) {
             if (org !== start.current.org) { json.org = org; expected.org = start.current.org; }
             if (note !== start.current.note) { json.note = note; expected.note = start.current.note; }
             if (host.trim().toLowerCase() !== start.current.host) { json.host_name = host.trim().toLowerCase(); expected.host_name = start.current.host; }
+            if (cardChanged) {
+                const fields = Object.fromEntries(CARD_LABELS.map(([key]) => [key, card[key].trim()]));
+                await api(`/machines/${machineId}/card`, { method: 'PUT', json: { card: fields, expected: start.current.card } });
+            }
             if (Object.keys(expected).length) await api(`/machines/${machineId}`, { method: 'PATCH', json: { ...json, expected } });
             void reload();
             if (alive.current) onClose();
         } catch (err) {
-            const text = err instanceof ApiError
-                ? EDIT_ERRORS[err.detail] ?? (err.status === 400 ? 'Имя адреса: латиница, цифры и дефис, до 63 знаков' : err.detail)
-                : 'Сервер не ответил';
-            toast('Карточка не сохранена', text, 'err');
+            toast('Карточка не сохранена', editError(err), 'err');
             if (alive.current) setBusy(false);
         }
     };
@@ -88,11 +97,25 @@ function EditDrawer({ m, onClose }: { m: Machine; onClose: () => void }) {
         <Drawer label="Изменить карточку" onClose={onClose}>
             <div className="sm-dr-h"><div className="t"><b>Изменить карточку</b><small>{m.name}</small></div><CloseButton onClick={onClose} /></div>
             <div className="sm-dr-b">
-                <div className="sm-dg-h">Из карточки машины<span className="end">меняется на машине</span></div>
-                <div className="sm-dg">
-                    <Kv k="Вид" v={id.series || '—'} />
-                    <Kv k="Заводской номер" v={id.serial || '—'} />
-                    <Kv k="IMEI" v={id.imei || '—'} />
+                <div className="sm-dg-h">Карточка машины<span className="end">ведётся на сервере</span></div>
+                <div className="sm-dg sm-form">
+                    {CARD_LABELS.map(([key, label]) => (
+                        <div className="sm-f" key={key}>
+                            <label htmlFor={`card-${key}`}>{label}</label>
+                            <input id={`card-${key}`} className={`inp${key === 'series' ? '' : ' mono'}`} value={card[key]}
+                                maxLength={key === 'series' ? 64 : key === 'serial' ? 32 : 15} inputMode={key === 'imei' ? 'numeric' : undefined}
+                                onChange={e => setCard(previous => ({ ...previous, [key]: e.target.value }))} />
+                            {key === 'imei' && imeiBad ? <span className="hint sm-err">IMEI — 15 цифр</span> : null}
+                        </div>
+                    ))}
+                    {cardChanged ? (
+                        <div className="banner"><Icon name="warn" size={15} />
+                            Значение запишется в паспорт машины при её следующем подключении и заменит то, что там сейчас.
+                            Если машина в это время пришлёт свою правку, она придёт запросом — его можно будет принять или отклонить.
+                        </div>
+                    ) : m.api.card?.pending ? (
+                        <div className="banner is-info"><Icon name="clock" size={15} />Прошлая правка ещё не дошла до машины.</div>
+                    ) : null}
                 </div>
                 <div className="sm-dg-h">На сервере</div>
                 <div className="sm-dg sm-form">
@@ -109,8 +132,45 @@ function EditDrawer({ m, onClose }: { m: Machine; onClose: () => void }) {
                     </div>
                 </div>
             </div>
-            <div className="sm-dr-f"><button className="btn btn--ghost" onClick={onClose}>Отмена</button><span className="spacer" /><button className="btn btn--save" disabled={busy || !host.trim()} onClick={() => void save()}>Сохранить</button></div>
+            <div className="sm-dr-f"><button className="btn btn--ghost" onClick={onClose}>Отмена</button><span className="spacer" /><button className="btn btn--save" disabled={busy || !host.trim() || imeiBad} onClick={() => void save()}>Сохранить</button></div>
         </Drawer>
+    );
+}
+
+// Запрос на смену карточки с машины (ADR 0009): на машине до ответа действует прежнее значение
+function CardRequest({ m }: { m: Machine }) {
+    const { reload } = useFleet();
+    const toast = useToast();
+    const alive = useAlive();
+    const [busy, setBusy] = useState(false);
+    const request = m.api.card?.request;
+    if (!request) return null;
+    const id = m.api.identity.machine;
+    const changed = CARD_LABELS.filter(([key]) => request[key] !== id[key]);
+    const answer = async (accept: boolean) => {
+        setBusy(true);
+        try {
+            await api(`/machines/${m.id}/card-request`, { method: 'POST', json: { at: request.at, accept } });
+            toast(accept ? 'Правка машины принята' : 'Правка машины отклонена',
+                accept ? 'Карточка изменена, машина получит её при подключении' : 'На машине остаётся прежнее значение', 'ok');
+            void reload();
+        } catch (err) {
+            toast('Ответ не сохранён', editError(err), 'err');
+        }
+        if (alive.current) setBusy(false);
+    };
+    return (
+        <div className="banner is-info" style={{ marginBottom: 14, alignItems: 'flex-start' }}><Icon name="pen" size={15} />
+            <div style={{ flex: 1 }}>
+                <b>Машина просит изменить карточку</b> <span className="muted">· {when(request.at)}</span>
+                {changed.length
+                    ? changed.map(([key, label]) => <div key={key}>{label}: {id[key] || 'пусто'} → <b>{request[key] || 'пусто'}</b></div>)
+                    : <div>Значения совпадают с карточкой на сервере.</div>}
+                <div className="muted">Пока вы не ответили, на машине действует прежнее значение.</div>
+            </div>
+            <button className="btn btn--sm btn--ok" disabled={busy} onClick={() => void answer(true)}>Принять</button>
+            <button className="btn btn--sm" disabled={busy} onClick={() => void answer(false)}>Отклонить</button>
+        </div>
     );
 }
 
@@ -320,10 +380,16 @@ function Columns({ m, log }: { m: Machine; log: Log }) {
                 <Kv k="Туннель" v={on ? 'TLS, ключ подтверждён' : '—'} />
                 {m.api.connected_at ? <Kv k="Подключилась" v={when(m.api.connected_at)} /> : null}
             </Panel>
-            <Panel title="Карточка машины" end="с машины">
-                <Kv k="Вид" v={id.series || <span className="muted">не заполнен</span>} />
-                <Kv k="Заводской номер" v={id.serial || <span className="muted">не заполнен</span>} />
-                <Kv k="IMEI" v={id.imei || <span className="muted">нет</span>} />
+            <Panel title="Карточка машины" end={m.api.card?.pending ? <span className="sm-warn">ждёт машину</span> : 'на сервере'}>
+                {CARD_LABELS.map(([key, label]) => {
+                    const passport = m.api.card?.pending ? m.api.card.passport[key] : id[key];
+                    return (
+                        <Kv key={key} k={label} v={<>
+                            {id[key] || <span className="muted">{key === 'imei' ? 'нет' : 'не заполнен'}</span>}
+                            {passport !== id[key] ? <span className="muted"> · в паспорте машины: {passport || 'пусто'}</span> : null}
+                        </>} />
+                    );
+                })}
                 <Kv k="Имя хоста" v={m.api.identity.host || '—'} />
             </Panel>
             <Panel title="На сервере">
@@ -465,6 +531,7 @@ export function Card() {
                             <button className="btn btn--sm" onClick={() => void open(m)}>Открыть ещё раз</button>
                         </div>
                     ) : null}
+                    <CardRequest m={m} />
                     <ProbTags m={m} style={{ padding: '0 0 14px' }} />
                     <Columns m={m} log={log} />
                 </div>

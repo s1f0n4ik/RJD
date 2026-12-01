@@ -175,7 +175,8 @@ def fleet_cases(root: Path) -> None:
     kept = fleet.machine(broken_id)["identity"]
     assert kept["machine"]["serial"] == "0200" and kept["host"] == "renamed", kept
     fleet.identity(live, {**identity("0200"), "machine": {"series": "", "serial": "", "imei": ""}})
-    assert fleet.machine(broken_id)["identity"]["machine"]["serial"] == "", "explicit clearing must apply"
+    # Присланное машиной — копия в её паспорте; карточка на портале остаётся серверной (ADR 0009)
+    assert fleet.machine(broken_id)["card"]["passport"]["serial"] == "", "explicit clearing must apply"
     fleet.identity(live, identity("0200"))
     # Кеш камеры отключившейся платы: поток неизвестен, неполадкой «нет видеопотока» не считается
     fleet.snapshot(live, snapshot(cameras=[{"name": "Передняя", "stream": None}, {"name": "Задняя", "stream": False}]))

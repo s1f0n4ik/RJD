@@ -142,6 +142,11 @@ async def fake_call(self, method, url, body=None, admin=False):
     return PUT_ANSWERS.pop(0) if PUT_ANSWERS else {}
 
 
+def commands() -> list:
+    # Вызовы мастера по сообщениям сервера: без отвязки карточки, которую агент делает сам при welcome «ждёт» (C1)
+    return [call for call in PUTS if call[1] != f"{report.FASTAPI}/api/remote/machine-card" or call[0] != "DELETE"]
+
+
 async def fake_gather(self, full=True, tz_offset_min=None):
     return {}
 
@@ -201,8 +206,10 @@ async def handshake_cases() -> None:
     await until(lambda: link.status["state"] == "on", what="state on after welcome")
     await asyncio.sleep(0.5)
     assert link.status["state"] == "on" and link.status["card"] == {"name": "РСМ-2000 №0187", "host": "", "org": "", "url": None}, link.status
-    await until(lambda: PUTS, what="server rows after the handshake")
-    assert PUTS == [("PUT", f"{report.FASTAPI}/api/remote/server-rows", {"addresses": ["quick.example:443"]})], PUTS
+    await until(lambda: commands(), what="server rows after the handshake")
+    assert commands() == [("PUT", f"{report.FASTAPI}/api/remote/server-rows", {"addresses": ["quick.example:443"]})], PUTS
+    # C1: welcome «ждёт» — ключ не привязан к карточке сервера, мастер снимает её привязку
+    assert ("DELETE", f"{report.FASTAPI}/api/remote/machine-card", None) in PUTS, PUTS
     runner.cancel()
     # B2R2-11: версия true, причина отказа не строкой, непонятное состояние welcome — без падения агента, к следующему адресу
     for mode, code in (("v-true", "version"), ("welcome-early", "handshake"), ("reason-dict", "auth"), ("state-odd", "handshake")):
@@ -227,7 +234,7 @@ async def handshake_cases() -> None:
         await until(lambda: servers[mode].opened >= 1 and link.status["state"] in ("wait", "disabled"), what=mode)
         await asyncio.sleep(0.3)
         runner.cancel()
-    assert not streams and not PUTS, (streams, PUTS)
+    assert not streams and not commands(), (streams, PUTS)
     for listener in listeners:
         listener.close()
 
@@ -365,6 +372,37 @@ async def report_cases() -> None:
     await until(lambda: len(PUTS) == 3, timeout=3, what="empty declaration")
     assert PUTS[2][2] == {"addresses": []}
     applier.cancel()
+    # C1: карточка машины от сервера — только принятой машине; испорченная пропускается; мастер не принял — повтор
+    # последней карточки, принятая подтверждается номером правки
+    PUTS.clear()
+    PUT_ANSWERS[:] = [None, {}]
+    sess.mux = FakeMux()
+    card_task = asyncio.create_task(sess._apply_card())
+    card = {"t": "machine_card", "card": {"series": "РСМ-2000", "serial": "0135", "imei": ""}, "rev": 3,
+            "resolved": {"at": 1700000000000, "outcome": "accepted"}}
+    for broken in ({**card, "rev": True}, {**card, "card": {"serial": 5}}, {**card, "resolved": {"at": 1, "outcome": "maybe"}}):
+        await sess._handle(broken)
+    await asyncio.sleep(0.05)
+    assert not PUTS, "malformed machine cards must be skipped"
+    sess.state = "wait"
+    await sess._handle(card)
+    await asyncio.sleep(0.05)
+    assert not PUTS, "a card before the machine is accepted must be skipped"
+    sess.state = "on"
+    await sess._handle(card)
+    await until(lambda: len(PUTS) == 2, timeout=3, what="retry of the machine card")
+    body = {"card": card["card"], "rev": 3, "resolved": card["resolved"]}
+    assert PUTS == [("PUT", f"{report.FASTAPI}/api/remote/machine-card", body)] * 2, PUTS
+    await until(lambda: any(m.get("t") == "card_applied" for m in sess.mux.sent), timeout=3, what="card_applied")
+    assert [m for m in sess.mux.sent if m.get("t") == "card_applied"] == [{"t": "card_applied", "rev": 3}], sess.mux.sent
+    card_task.cancel()
+    # Запрос на смену карточки идёт в сведениях; мастер прежней версии (без remote) — поля нет
+    identity, _ = report.build({"card": {"series": "A", "serial": "1", "imei": "", "remote": {"request": {"card": {"serial": "2"}, "at": 5}}}}, {})
+    assert identity["card_request"] == {"series": "", "serial": "2", "imei": "", "at": 5}, identity
+    identity, _ = report.build({"card": {"series": "A", "serial": "1", "imei": "", "remote": {"request": None}}}, {})
+    assert identity["card_request"] is None
+    identity, _ = report.build({"card": {"series": "A", "serial": "1", "imei": ""}}, {})
+    assert "card_request" not in identity
     # B2R1-27: карточка от сервера нормализуется
     assert session_module.clean_card({"name": 1, "url": "javascript:x"}) == {"name": "", "host": "", "org": "", "url": None}
     assert session_module.clean_card("x") is None

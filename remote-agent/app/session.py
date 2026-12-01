@@ -71,6 +71,19 @@ def clean_card(value) -> Optional[dict]:
             "url": url if isinstance(url, str) and url.startswith("https://") and len(url) <= 300 else None}
 
 
+def parse_card(message: dict) -> Optional[dict]:
+    # machine_card: вид, номер и IMEI строками, номер правки, необязательный ответ на запрос машины
+    card, rev, resolved = message.get("card"), message.get("rev"), message.get("resolved")
+    if not isinstance(card, dict) or not all(isinstance(card.get(key, ""), str) for key in ("series", "serial", "imei")):
+        return None
+    if not isinstance(rev, int) or isinstance(rev, bool) or rev < 1:
+        return None
+    if resolved is not None and not (isinstance(resolved, dict) and resolved.get("outcome") in ("accepted", "rejected")
+                                     and isinstance(resolved.get("at"), int) and not isinstance(resolved.get("at"), bool)):
+        return None
+    return {"card": {key: card.get(key, "") for key in ("series", "serial", "imei")}, "rev": rev, "resolved": resolved}
+
+
 class Session:
     def __init__(self, link, socket, target):
         self.link = link
@@ -86,6 +99,9 @@ class Session:
         self._report_wake = asyncio.Event()
         self._servers: Optional[list[str]] = None
         self._servers_new = asyncio.Event()
+        # Последняя карточка с сервера, ещё не записанная в паспорт
+        self._card: Optional[dict] = None
+        self._card_new = asyncio.Event()
         # Фаза: hello → auth (подпись отправлена) → open (welcome принят) → ended (сервер завершил сеанс)
         self.phase = "hello"
         self.state = "connecting"
@@ -167,6 +183,16 @@ class Session:
                 return
             self._servers = valid[:SERVER_ROWS_MAX]
             self._servers_new.set()
+        elif kind == "machine_card":
+            # Карточка машины с сервера (ADR 0009): записывается в паспорт мастера, номер правки подтверждается серверу
+            parsed = parse_card(message)
+            if self.state != "on":
+                logger.info("Machine card before the card is accepted, skipped")
+            elif parsed is None:
+                logger.warning("Server sent a malformed machine card, skipped")
+            else:
+                self._card = parsed
+                self._card_new.set()
         elif kind == "ice":
             # Учётные данные coturn сервера для плат — только принятой машине
             parsed = ice.parse(message)
@@ -262,7 +288,10 @@ class Session:
             self.link.established(self.target, self.state, clean_card(welcome.get("card")))
             tasks = [asyncio.create_task(self._dispatch()), asyncio.create_task(self._heartbeat()),
                      asyncio.create_task(self._report()), asyncio.create_task(self._watch_settings()),
-                     asyncio.create_task(self._apply_servers())]
+                     asyncio.create_task(self._apply_servers()), asyncio.create_task(self._apply_card())]
+            if self.state == "wait":
+                # Ключ машины не привязан ни к одной карточке сервера: карточка снова правится на месте
+                tasks.append(asyncio.create_task(self._forget_card()))
             done, _ = await asyncio.wait({reader, self._ended, *tasks}, return_when=asyncio.FIRST_COMPLETED)
             if self._ended.done():
                 return self._ended.result()
@@ -349,6 +378,34 @@ class Session:
                 await asyncio.wait_for(self._servers_new.wait(), delay)
             except asyncio.TimeoutError:
                 self._servers_new.set()
+
+    async def _apply_card(self) -> None:
+        # Мастер получает последнюю карточку сервера, пока не примет; принятая подтверждается номером правки
+        failures = 0
+        while True:
+            await self._card_new.wait()
+            self._card_new.clear()
+            card = self._card
+            answer = await self.sources.call("PUT", f"{report.FASTAPI}/api/remote/machine-card", card, admin=True)
+            if answer is not None:
+                failures = 0
+                self._send({"t": "card_applied", "rev": card["rev"]})
+                # Сведения уходят сразу: в паспорте новая карточка, запрос машины мог быть снят
+                self._report_wake.set()
+                continue
+            delay = SERVERS_RETRY_S[min(failures, len(SERVERS_RETRY_S) - 1)]
+            failures += 1
+            logger.warning(f"Master did not take the machine card, retry in {delay} s")
+            try:
+                await asyncio.wait_for(self._card_new.wait(), delay)
+            except asyncio.TimeoutError:
+                self._card_new.set()
+
+    async def _forget_card(self) -> None:
+        # Одна попытка на сеанс: при сбое мастер останется с прежней привязкой до следующего подключения
+        if await self.sources.call("DELETE", f"{report.FASTAPI}/api/remote/machine-card", admin=True) is None:
+            logger.warning("Master did not drop the server machine card")
+        await asyncio.Event().wait()
 
     async def _watch_settings(self) -> None:
         # Правка настроек: перестановка строк и правка других адресов связь не рвут; иное — закрыть

@@ -89,6 +89,15 @@ function CardPanel({ anchor, card, onClose, onSave }: {
                     общая для всех профилей
                 </span>
             </div>
+            {card.remote?.managed && (
+                <div className="pf-card-note">
+                    <Icon name="lock" size={14} />
+                    <span>
+                        Тип, номер и IMEI ведёт сервер парка. Их правка уйдёт на сервер запросом, и до ответа действует прежнее
+                        значение. Часовой пояс меняется сразу.
+                    </span>
+                </div>
+            )}
             {field('series', 'Тип машины', { maxLength: 64, placeholder: 'Например, АС-01', autoFocus: true })}
             {field('serial', 'Номер машины', { maxLength: 32 })}
             {field('imei', 'IMEI КРСПС', { maxLength: 15, inputMode: 'numeric', placeholder: '15 цифр' })}
@@ -125,6 +134,8 @@ function CardPanel({ anchor, card, onClose, onSave }: {
 function MachineCardBlock({ card, lock, onSave }: { card: MachineCard; lock: string; onSave: (card: MachineCard) => Promise<boolean> }) {
     const anchor = useRef<HTMLButtonElement>(null);
     const [open, setOpen] = useState(false);
+    const request = card.remote?.managed ? card.remote.request : null;
+    const last = card.remote?.managed ? card.remote.last_request : null;
     const field = (value: string, label: string, mono: boolean) => (
         <label className="pf-mc-f">
             <span>{label}</span>
@@ -137,7 +148,7 @@ function MachineCardBlock({ card, lock, onSave }: { card: MachineCard; lock: str
                 <b>Карточка машины</b>
                 <span className="pf-mc-shared">
                     <Icon name="lock" size={12} />
-                    общая для всех профилей машины
+                    {card.remote?.managed ? 'общая для всех профилей, ведётся на сервере парка' : 'общая для всех профилей машины'}
                 </span>
                 <button
                     ref={anchor}
@@ -162,10 +173,26 @@ function MachineCardBlock({ card, lock, onSave }: { card: MachineCard; lock: str
                     </button>
                 </div>
             </div>
+            {request ? (
+                <div className="pf-mc-note">
+                    <Icon name="clock" size={14} />
+                    <span>
+                        Правка отправлена на сервер парка: <b>{cardText(request.card)}</b>. До ответа действует прежнее значение.
+                    </span>
+                </div>
+            ) : last?.outcome === 'rejected' ? (
+                <div className="pf-mc-note is-err">
+                    <Icon name="warn" size={14} />
+                    <span>Сервер парка отклонил правку «{cardText(last.card)}». Действует значение сервера.</span>
+                </div>
+            ) : null}
             {open && <CardPanel anchor={anchor} card={card} onClose={() => setOpen(false)} onSave={onSave} />}
         </div>
     );
 }
+
+const cardText = (card: { series: string; serial: string; imei: string }) =>
+    [card.series, card.serial && `№ ${card.serial}`, card.imei && `IMEI ${card.imei}`].filter(Boolean).join(', ') || 'пусто';
 
 // Места — устройства системы: модули мест включаются и выключаются здесь, устройства добавляются в «Устройствах»
 function PlacesBlock({ places, lock, onSave }: {

@@ -69,6 +69,8 @@ class Conn:
     offered_release: object = UNSENT
     offered_profile: object = UNSENT
     files: dict = field(default_factory=dict)
+    # Карточка (C1): номер правки, уже отправленной в этом соединении
+    card_sent: int = 0
 
     def __post_init__(self):
         self.last_beat_ms = self.saved_ms = self.connected_at
@@ -139,6 +141,43 @@ def clean_profile(value) -> Optional[dict]:
     key = value.get("id")
     return {"id": key if isinstance(key, str) and PROFILE_ID_RE.fullmatch(key) else None, "name": _text(value.get("name"), 120),
             "version": _int(value.get("version"), 1, 10 ** 9), "changed": value.get("changed") is True}
+
+
+CARD_FIELDS = ("series", "serial", "imei")
+# Пределы полей карточки — как у паспорта мастера (shit/backend/app/routers/machine_config.py, MachineCard)
+CARD_LIMITS = {"series": 64, "serial": 32, "imei": 15}
+
+
+def clean_card(value) -> dict:
+    value = _dict(value)
+    return {key: _text(value.get(key), CARD_LIMITS[key]) for key in CARD_FIELDS}
+
+
+def clean_request(value) -> Optional[dict]:
+    # Запрос на смену карточки с машины: поля карточки и время правки на машине (оно же номер запроса)
+    if not isinstance(value, dict):
+        return None
+    at = _int(value.get("at"), 1, TIME_MAX)
+    return {**clean_card(value), "at": at} if at else None
+
+
+def load_object(text) -> Optional[dict]:
+    try:
+        value = json.loads(text) if text else None
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def server_card(row) -> dict:
+    # Главный экземпляр карточки (ADR 0009); карточка без него (испорченная запись) — то, что прислала машина
+    card = load_object(row["card_json"])
+    return clean_card(card) if card is not None else load_identity(row["identity_json"])["machine"]
+
+
+def machine_identity(row) -> dict:
+    # Сведения машины с видом, номером и IMEI из карточки сервера: по ним машина называется на портале
+    return {**load_identity(row["identity_json"]), "machine": server_card(row)}
 
 
 def clean_identity(message) -> dict:
@@ -353,9 +392,9 @@ class Fleet:
         if now - self._alarms.get(fp, 0) < ALARM_EVERY_MS:
             return
         self._alarms[fp] = now
-        row = self.db.one("SELECT id, identity_json FROM machines WHERE key_fp=?", (fp,))
+        row = self.db.one("SELECT id, identity_json, card_json FROM machines WHERE key_fp=?", (fp,))
         audit.write(self.db, "key_duplicate", None, row["id"] if row else None, key=fp, ip=ip,
-                    name=display_name(load_identity(row["identity_json"])) if row else "")
+                    name=display_name(machine_identity(row)) if row else "")
         self.publish("machines")
 
     def _save_seen(self, tx, conn: Conn, at: int) -> None:
@@ -402,6 +441,9 @@ class Fleet:
             # Запись только под действующим ключом карточки: поздние сообщения отозванного соединения отбрасываются
             if conn.machine_id:
                 tx.execute("UPDATE machines SET identity_json=? WHERE id=? AND key_fp=? AND state='active'", (body, conn.machine_id, conn.fp))
+                # Агент прежней версии запрос не передаёт (поля нет): известный запрос остаётся
+                if "card_request" in message:
+                    self._take_request(tx, conn, clean_request(message.get("card_request")))
             elif conn.request_id:
                 tx.execute("UPDATE requests SET identity_json=?, host=?, tag=?, last_seen_at=? WHERE id=? AND key_fp=?",
                            (body, identity["host"], identity["tag"], now_ms(), conn.request_id, conn.fp))
@@ -439,11 +481,112 @@ class Fleet:
                 conn.close()
                 self.disconnected(conn)
 
+    # ── Карточка машины на сервере (C1, ADR 0009) ──
+
+    def _take_request(self, tx, conn: Conn, request: Optional[dict]) -> None:
+        # Запрос, на который сервер уже ответил, а машина ответа ещё не получила, — не новый запрос
+        row = tx.execute("SELECT card_request_json, card_resolved_json FROM machines WHERE id=? AND key_fp=?",
+                         (conn.machine_id, conn.fp)).fetchone()
+        if not row:
+            return
+        resolved = load_object(row["card_resolved_json"])
+        if request and resolved and request["at"] <= (_int(resolved.get("at"), 0, TIME_MAX) or 0):
+            return
+        text = dumps(request) if request else None
+        if text != row["card_request_json"]:
+            tx.execute("UPDATE machines SET card_request_json=? WHERE id=?", (text, conn.machine_id))
+            if request:
+                audit.insert(tx, "card_request_new", None, conn.machine_id, card=request)
+
+    def push_card(self, conn: Conn) -> None:
+        # Правка, которую машина ещё не подтвердила, уходит один раз на соединение: агент сам повторяет запись в паспорт,
+        # после переподключения — отправка заново
+        if not conn.machine_id or not self.current(conn):
+            return
+        row = self.db.one("SELECT * FROM machines WHERE id=? AND key_fp=? AND state='active'", (conn.machine_id, conn.fp))
+        if not row or row["card_rev"] <= row["card_applied_rev"] or conn.card_sent == row["card_rev"]:
+            return
+        message = {"t": "machine_card", "card": server_card(row), "rev": row["card_rev"]}
+        resolved = load_object(row["card_resolved_json"])
+        if resolved and resolved.get("outcome") in ("accepted", "rejected") and _int(resolved.get("at"), 1, TIME_MAX):
+            message["resolved"] = {"at": resolved["at"], "outcome": resolved["outcome"]}
+        if conn.send(message, key="machine_card"):
+            conn.card_sent = row["card_rev"]
+
+    def push_cards(self) -> None:
+        for conn in list(self.live.values()):
+            self.push_card(conn)
+
+    def card_applied(self, conn: Conn, message: dict) -> None:
+        rev = _int(message.get("rev"), 1, 2 ** 62)
+        if not conn.machine_id or rev is None or not self.current(conn):
+            return
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT card_rev, card_applied_rev, card_resolved_json FROM machines WHERE id=? AND key_fp=?",
+                             (conn.machine_id, conn.fp)).fetchone()
+            if not row or rev > row["card_rev"] or rev <= row["card_applied_rev"]:
+                return
+            resolved = load_object(row["card_resolved_json"])
+            # Ответ на запрос машина получила вместе с этой правкой или раньше
+            keep = row["card_resolved_json"] if resolved and (_int(resolved.get("rev"), 1, 2 ** 62) or 0) > rev else None
+            tx.execute("UPDATE machines SET card_applied_rev=?, card_resolved_json=? WHERE id=?", (rev, keep, conn.machine_id))
+        self.publish("machines")
+
+    def _card_changed(self, machine_id: int) -> None:
+        conn = self.online(machine_id)
+        if conn:
+            self.push_card(conn)
+            conn.send({"t": "state", "state": "on", "card": self.card_of(machine_id)})
+        self.publish("machines")
+
+    def edit_card(self, machine_id: int, admin: dict, card: dict, expected: Optional[dict] = None) -> dict:
+        card = {key: card.get(key, "").strip() if isinstance(card.get(key, ""), str) else None for key in CARD_FIELDS}
+        if any(value is None for value in card.values()):
+            raise FleetError("Card fields must be strings")
+        for key, limit in CARD_LIMITS.items():
+            if len(card[key]) > limit:
+                raise FleetError(f"Card field {key} is longer than {limit} characters")
+        if card["imei"] and not re.fullmatch(r"[0-9]{15}", card["imei"]):
+            raise FleetError("IMEI must be 15 digits")
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not row:
+                raise FleetError("Machine not found", 404)
+            current = server_card(row)
+            # Форма передаёт карточку, которую видела: изменённая с тех пор — конфликт, а не перезапись
+            if expected is not None and clean_card(expected) != current:
+                raise FleetError("Card changed meanwhile", 409)
+            if card == current:
+                return self.machine(machine_id)
+            tx.execute("UPDATE machines SET card_json=?, card_rev=card_rev+1 WHERE id=?", (dumps(card), machine_id))
+            audit.insert(tx, "machine_card_change", admin, machine_id, fields=[key for key in CARD_FIELDS if card[key] != current[key]],
+                         name=display_name(machine_identity(row), row["host_name"]))
+        self._card_changed(machine_id)
+        return self.machine(machine_id)
+
+    def resolve_request(self, machine_id: int, admin: dict, at: int, accept: bool) -> dict:
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not row:
+                raise FleetError("Machine not found", 404)
+            request = clean_request(load_object(row["card_request_json"]))
+            # Машина могла прислать новую правку, пока администратор смотрел прежнюю
+            if not request or request["at"] != at:
+                raise FleetError("Card request changed meanwhile", 409)
+            card = clean_card(request) if accept else server_card(row)
+            rev = row["card_rev"] + 1
+            tx.execute("UPDATE machines SET card_json=?, card_rev=?, card_request_json=NULL, card_resolved_json=? WHERE id=?",
+                       (dumps(card), rev, dumps({"at": at, "outcome": "accepted" if accept else "rejected", "rev": rev}), machine_id))
+            audit.insert(tx, "card_request_accept" if accept else "card_request_reject", admin, machine_id, card=clean_card(request),
+                         name=display_name(machine_identity(row), row["host_name"]))
+        self._card_changed(machine_id)
+        return self.machine(machine_id)
+
     # ── Карточки ──
 
     def card_of(self, machine_id: int) -> dict:
         row = self.db.one("SELECT * FROM machines WHERE id=?", (machine_id,))
-        identity = load_identity(row["identity_json"])
+        identity = machine_identity(row)
         return {"name": display_name(identity, row["host_name"]), "host": row["host_name"], "org": row["org"],
                 "url": self.machine_url.format(host=row["host_name"]) if self.machine_url else None}
 
@@ -463,7 +606,9 @@ class Fleet:
     def machine_view(self, row, snapshot_row=None, delivery_rows=()) -> dict:
         conn = self.online(row["id"]) if row["state"] == "active" else None
         state = "disabled" if row["state"] != "active" else "on" if conn else "off"
-        identity = load_identity(row["identity_json"])
+        # Сведения с видом, номером и IMEI из карточки сервера; что лежит в паспорте машины — passport
+        passport = load_identity(row["identity_json"])["machine"]
+        identity = machine_identity(row)
         # Испорченная запись снимка не ломает список: карточка показывается без снимка и с пометкой
         broken = False
         try:
@@ -488,6 +633,9 @@ class Fleet:
             "problems": found,
             # Профиль, назначенный на карточке (None — действующий на машине), и ход доставки с машины
             "profile_key": row["profile_key"], "delivery": self._delivery(delivery_rows),
+            # Карточка (C1): правка ждёт машину, пока та не подтвердит номер правки; запрос на смену с машины
+            "card": {"rev": row["card_rev"], "pending": row["card_rev"] > row["card_applied_rev"], "passport": passport,
+                     "request": clean_request(load_object(row["card_request_json"]))},
         }
 
     def machines(self) -> list[dict]:
@@ -567,7 +715,7 @@ class Fleet:
             for key, value in fields.items():
                 tx.execute(f"UPDATE machines SET {key}=? WHERE id=?", (value, machine_id))
             audit.insert(tx, "machine_change", admin, machine_id, fields=sorted(fields),
-                         name=display_name(load_identity(row["identity_json"]), row["host_name"]))
+                         name=display_name(machine_identity(row), row["host_name"]))
         conn = self.online(machine_id)
         if conn:
             conn.send({"t": "state", "state": "on", "card": self.card_of(machine_id)})
@@ -586,7 +734,7 @@ class Fleet:
                 # Пропуска SSH отключённой карточки не оживают при повторном включении
                 tx.execute("DELETE FROM ssh_passes WHERE machine_id=?", (machine_id,))
             audit.insert(tx, "machine_enable" if active else "machine_disable", admin, machine_id,
-                         name=display_name(load_identity(row["identity_json"]), row["host_name"]))
+                         name=display_name(machine_identity(row), row["host_name"]))
         if not active:
             self._push_state(row["key_fp"], "disabled")
         self.publish("machines")
@@ -598,7 +746,7 @@ class Fleet:
             if not row:
                 raise FleetError("Machine not found", 404)
             tx.execute("DELETE FROM machines WHERE id=?", (machine_id,))
-            audit.insert(tx, "machine_delete", admin, machine_id, name=display_name(load_identity(row["identity_json"]), row["host_name"]),
+            audit.insert(tx, "machine_delete", admin, machine_id, name=display_name(machine_identity(row), row["host_name"]),
                          host_name=row["host_name"])
         # Ключ удалённой карточки при следующем подключении станет новой заявкой
         self._drop(row["key_fp"])
@@ -608,8 +756,8 @@ class Fleet:
 
     def requests(self, include_rejected: bool = True) -> list[dict]:
         cards = {}
-        for row in self.db.query("SELECT id, identity_json, host_name FROM machines"):
-            identity = load_identity(row["identity_json"])
+        for row in self.db.query("SELECT id, identity_json, card_json, host_name FROM machines"):
+            identity = machine_identity(row)
             machine = identity["machine"]
             if machine["series"] and machine["serial"]:
                 cards[(machine["series"].lower(), machine["serial"].lower())] = {"id": row["id"], "name": display_name(identity, row["host_name"])}
@@ -647,10 +795,12 @@ class Fleet:
                 raise FleetError("Key is already bound to a card", 409)
             host_name = self._check_host(tx, host_name)
             machine_id = tx.execute(
-                "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip, key_by, key_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip, key_by, key_at, "
+                "card_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["key_fp"], row["identity_json"], _text(org, 200), _text(note, 2000), host_name, admin["login"], now_ms(),
-                 row["last_seen_at"], row["ip"], admin["login"], now_ms())).lastrowid
+                 row["last_seen_at"], row["ip"], admin["login"], now_ms(),
+                 # Карточка начинается с того, что машина прислала: это уже в её паспорте, отправлять нечего
+                 dumps(clean_card(load_identity(row["identity_json"])["machine"])))).lastrowid
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "machine_create", admin, machine_id, name=display_name(load_identity(row["identity_json"]), host_name),
                          key=row["key_fp"], host_name=host_name)
@@ -673,7 +823,10 @@ class Fleet:
             old_fp = machine["key_fp"]
             fresh = self.live.get(row["key_fp"])
             seen = max(row["last_seen_at"], fresh.last_beat_ms) if fresh else row["last_seen_at"]
-            tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=?, key_by=?, key_at=? WHERE id=?",
+            # Карточка остаётся серверной (ADR 0009): машина с новым ключом получит её в паспорт; запросы прежней машины
+            # снимаются
+            tx.execute("UPDATE machines SET key_fp=?, identity_json=?, last_ip=?, last_seen_at=?, key_by=?, key_at=?, card_applied_rev=0, "
+                       "card_request_json=NULL, card_resolved_json=NULL WHERE id=?",
                        (row["key_fp"], row["identity_json"], row["ip"], seen, admin["login"], now_ms(), machine_id))
             tx.execute("DELETE FROM snapshots WHERE machine_id=?", (machine_id,))
             # Ход доставки присылала прежняя машина
@@ -681,7 +834,7 @@ class Fleet:
             # Пропуска SSH выданы для прежнего ключа машины
             tx.execute("DELETE FROM ssh_passes WHERE machine_id=?", (machine_id,))
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
-            audit.insert(tx, "machine_bind", admin, machine_id, name=display_name(load_identity(row["identity_json"]), machine["host_name"]),
+            audit.insert(tx, "machine_bind", admin, machine_id, name=display_name(machine_identity(machine), machine["host_name"]),
                          key=row["key_fp"], old_key=old_fp)
         if old_fp and old_fp != row["key_fp"]:
             self._drop(old_fp)

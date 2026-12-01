@@ -222,6 +222,21 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE machines ADD COLUMN profile_key TEXT;
     """,
+    # C1: главный экземпляр карточки машины на сервере (ADR 0009): вид, номер, IMEI и номер правки; правка, которую машина
+    # подтвердила; запрос на смену карточки с машины и ответ на последний запрос, пока машина его не получила.
+    # Существующие карточки берут значения, которые прислала машина: они уже в её паспорте
+    """
+    ALTER TABLE machines ADD COLUMN card_json TEXT;
+    ALTER TABLE machines ADD COLUMN card_rev INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE machines ADD COLUMN card_applied_rev INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE machines ADD COLUMN card_request_json TEXT;
+    ALTER TABLE machines ADD COLUMN card_resolved_json TEXT;
+    UPDATE machines SET card_json = json_object(
+        'series', COALESCE(json_extract(identity_json, '$.machine.series'), ''),
+        'serial', COALESCE(json_extract(identity_json, '$.machine.serial'), ''),
+        'imei', COALESCE(json_extract(identity_json, '$.machine.imei'), ''))
+    WHERE json_valid(identity_json);
+    """,
 ]
 
 

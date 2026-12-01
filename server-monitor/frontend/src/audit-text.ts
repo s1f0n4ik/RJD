@@ -27,6 +27,10 @@ export function auditText(a: AuditItem): string {
         case 'machine_create': return 'карточка заведена по заявке';
         case 'machine_bind': return 'к карточке привязан новый ключ';
         case 'machine_change': return `изменена карточка${list(d.fields).length ? `: ${list(d.fields).join(', ')}` : ''}`;
+        case 'machine_card_change': return `изменены вид, номер или IMEI${list(d.fields).length ? `: ${list(d.fields).join(', ')}` : ''}; машина получит при подключении`;
+        case 'card_request_new': return 'машина просит изменить карточку';
+        case 'card_request_accept': return 'правка карточки с машины принята';
+        case 'card_request_reject': return 'правка карточки с машины отклонена';
         case 'machine_disable': return 'карточка отключена';
         case 'machine_enable': return 'карточка включена';
         case 'machine_delete': return 'карточка удалена';

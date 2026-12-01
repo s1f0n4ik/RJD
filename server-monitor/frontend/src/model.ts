@@ -87,7 +87,12 @@ export interface ApiMachine {
     profile_key?: string | null;
     // applied — ревизия профиля сервера, которая действует на машине (отдельно от доставки следующей)
     delivery?: { release: ReleaseDelivery | null; profile: ProfileDelivery | null; applied?: { key: string; revision: number; version: number | null } | null };
+    // Карточка ведётся на сервере (ADR 0009): identity.machine — её значения; pending — правка ещё не дошла до машины,
+    // passport — что сейчас в паспорте машины; request — запрос на смену карточки с машины
+    card?: { rev: number; pending: boolean; passport: CardFields; request: (CardFields & { at: number }) | null };
 }
+export interface CardFields { series: string; serial: string; imei: string }
+export const CARD_LABELS: [keyof CardFields, string][] = [['series', 'Вид'], ['serial', 'Заводской номер'], ['imei', 'IMEI']];
 
 // Порядок тегов выпуска, как у службы обновлений и агента: ГГГГ-ММ-ДД-ЧЧММ-sha, у старых ГГГГ-ММ-ДД-sha
 export function releaseKey(tag: string | null | undefined): string[] {

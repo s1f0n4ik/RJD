@@ -68,6 +68,18 @@ class MachinePatch(BaseModel):
     expected: Optional[dict[str, str]] = None
 
 
+class CardBody(BaseModel):
+    # Вид, номер и IMEI машины (ADR 0009); expected — карточка, которую видела форма: изменённая с тех пор — конфликт
+    card: dict[str, str]
+    expected: Optional[dict[str, str]] = None
+
+
+class CardRequestBody(BaseModel):
+    # Время запроса на смену карточки, который видел администратор: новая правка машины — конфликт
+    at: int = Field(ge=1)
+    accept: bool
+
+
 class AcceptBody(BaseModel):
     # Ключ заявки, которую видел администратор: устаревшая форма не решит чужую заявку
     key_fp: str = Field(max_length=80)
@@ -278,6 +290,14 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     @router.patch("/machines/{machine_id}")
     async def patch_machine(machine_id: int, body: MachinePatch, admin: dict = Depends(current_admin)) -> dict:
         return {"machine": fleet_call(fleet.patch, machine_id, admin, body.org, body.note, body.host_name, body.expected)}
+
+    @router.put("/machines/{machine_id}/card")
+    async def put_card(machine_id: int, body: CardBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.edit_card, machine_id, admin, body.card, body.expected)}
+
+    @router.post("/machines/{machine_id}/card-request")
+    async def answer_card_request(machine_id: int, body: CardRequestBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.resolve_request, machine_id, admin, body.at, body.accept)}
 
     @router.post("/machines/{machine_id}/disable")
     async def disable_machine(machine_id: int, admin: dict = Depends(current_admin)) -> dict:

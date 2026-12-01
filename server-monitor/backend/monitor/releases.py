@@ -22,7 +22,7 @@ from typing import AsyncIterator, Optional
 from monitor import audit
 from monitor.config import Settings
 from monitor.db import Database, now_ms
-from monitor.fleet import PROFILE_ID_RE, Conn, Fleet, FleetError, display_name, load_identity
+from monitor.fleet import PROFILE_ID_RE, Conn, Fleet, FleetError, display_name, load_identity, machine_identity
 
 logger = logging.getLogger(__name__)
 
@@ -597,7 +597,7 @@ class Catalog:
             raise FleetError("Installation from the server is not allowed on the machine", 409)
         delivered = self.db.one("SELECT body_json FROM deliveries WHERE machine_id=? AND what=?", (machine_id, what))
         body = json.loads(delivered["body_json"]) if delivered else {}
-        name = display_name(load_identity(row["identity_json"]), row["host_name"])
+        name = display_name(machine_identity(row), row["host_name"])
         if what == "release":
             release = self.current_release()
             if not release or release["sha256"] != expected.get("sha256"):
@@ -632,7 +632,7 @@ class Catalog:
             if row["profile_key"] == key:
                 return
             tx.execute("UPDATE machines SET profile_key=? WHERE id=?", (key, machine_id))
-            audit.insert(tx, "profile_assign", admin, machine_id, name=display_name(load_identity(row["identity_json"]), row["host_name"]),
+            audit.insert(tx, "profile_assign", admin, machine_id, name=display_name(machine_identity(row), row["host_name"]),
                          key=key, profile=found["name"] if found else None)
         self.fleet.publish("machines")
         conn = self.fleet.online(machine_id)

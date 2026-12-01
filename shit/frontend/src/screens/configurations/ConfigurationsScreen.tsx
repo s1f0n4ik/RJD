@@ -503,9 +503,11 @@ export default function ConfigurationsScreen() {
             if (!alive.current) return false;
             setWorkspace((previous) => (previous ? { ...previous, machine_card: result.card } : previous));
             void refreshDeviceClock();
+            // Под сервером парка правка типа, номера или IMEI уходит запросом (ADR 0009)
+            const requested = result.card.remote?.request && (['series', 'serial', 'imei'] as const).some((key) => card[key] !== result.card[key]);
             toast(
-                result.application_error ? 'Карточка сохранена; пояс не применён' : 'Карточка машины сохранена',
-                result.application_error || 'Общая для всех профилей машины',
+                result.application_error ? 'Карточка сохранена; пояс не применён' : requested ? 'Правка отправлена на сервер парка' : 'Карточка машины сохранена',
+                result.application_error || (requested ? 'До ответа сервера действует прежнее значение' : 'Общая для всех профилей машины'),
                 result.application_error ? 'err' : 'ok',
             );
             return true;
