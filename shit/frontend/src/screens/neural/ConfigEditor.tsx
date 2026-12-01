@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '../../app/Icons';
 import { Switch, Seg } from '../../app/Modal';
 import { EASE_OUT, reducedMotion } from '../../app/motion';
@@ -13,18 +13,33 @@ interface TrackerField { key: string; label: string; digits: number; min?: numbe
 
 const F = (key: string, label: string, digits: number, min?: number, max?: number): TrackerField => ({ key, label, digits, min, max });
 
+// Раздел под раскрытием; toggle — логическое поле переключателем перед числовыми
+interface TrackerSection { label: string; fields: TrackerField[]; toggle?: { key: string; caption: string; label: string; tip: string } }
+
 // Поля по типу трекера: на виду и под раскрытием; значения по умолчанию приходят с сервера
-const TRACKER_FIELDS: Record<string, { matchBy?: boolean; main: TrackerField[]; more?: { label: string; fields: TrackerField[] } }> = {
+const TRACKER_FIELDS: Record<string, { matchBy?: boolean; main: TrackerField[]; more?: TrackerSection[] }> = {
     iou: {
         main: [F('iou_threshold', 'Порог IoU', 2, 0, 1), F('move_threshold', 'Порог сдвига', 2, 0, 1), F('min_hits', 'Мин. совпадений', 0, 1), F('max_lost', 'Макс. пропусков', 0, 0)],
     },
     kalman_iou: {
         matchBy: true,
         main: [F('iou_threshold', 'Порог IoU', 2, 0, 1), F('min_size_similarity', 'Похожесть размеров', 2, 0, 1), F('min_hits', 'Мин. совпадений', 0, 1), F('max_lost_s', 'Срок потери, с', 1, 0.1), F('class_window_s', 'Окно класса, с', 1, 0), F('class_switch_ratio', 'Порог смены класса', 2, 1), F('move_threshold', 'Порог сдвига', 2, 0, 1)],
-        more: {
-            label: 'Слабые детекции и фильтр',
-            fields: [F('low_confidence', 'Уверенность слабых', 2, 0, 1), F('low_iou_threshold', 'Порог IoU слабых', 2, 0, 1), F('std_position', 'Шум положения', 3, 0), F('std_velocity', 'Шум скорости', 5, 0)],
-        },
+        more: [
+            {
+                label: 'Слабые детекции и фильтр',
+                fields: [F('low_confidence', 'Уверенность слабых', 2, 0, 1), F('low_iou_threshold', 'Порог IoU слабых', 2, 0, 1), F('std_position', 'Шум положения', 3, 0), F('std_velocity', 'Шум скорости', 5, 0)],
+            },
+            {
+                label: 'Быстрые объекты',
+                toggle: {
+                    key: 'scene_motion',
+                    caption: 'Старт треков',
+                    label: 'по движению сцены',
+                    tip: 'Новый трек без своей скорости ищется с раздутыми рамками: сначала как сдвинувшийся вместе со всеми обнаружениями кадра, затем как движущийся сам. Спорную пару не сопоставляет. Для съёмки с движущейся машины, когда рамки соседних кадров не пересекаются',
+                },
+                fields: [F('start_inflate', 'Раздувание рамки', 1, 1), F('scene_min_pairs', 'Мин. согласных пар', 0, 1), F('scene_margin', 'Запас модели сцены', 1, 1), F('scene_radius', 'Радиус поиска', 2, 0, 1)],
+            },
+        ],
     },
 };
 
@@ -123,7 +138,7 @@ export function ConfigEditor({ value, onChange: emit, creating, id, onIdChange, 
     };
 
     const tracker = value.tracker ?? null;
-    const [moreOpen, setMoreOpen] = useState(false);
+    const [openMore, setOpenMore] = useState<string[]>([]);
     const defaultsOf = (type: string) => trackerTypes.find(t => t.type === type)?.defaults ?? {};
     // Выключенный трекер показывает поля первого типа приглушёнными
     const shownType = tracker?.type ?? trackerTypes[0]?.type ?? '';
@@ -132,7 +147,8 @@ export function ConfigEditor({ value, onChange: emit, creating, id, onIdChange, 
     const fieldValue = (key: string) => tracker?.[key] ?? shownDefaults[key];
     const differs = (key: string) => key in shownDefaults && fieldValue(key) !== shownDefaults[key];
     const canReset = !!tracker && Object.keys(shownDefaults).some(differs);
-    const moreChanged = !!tracker && !!fields?.more?.fields.some(f => differs(f.key));
+    const sectionKeys = (s: TrackerSection) => [...(s.toggle ? [s.toggle.key] : []), ...s.fields.map(f => f.key)];
+    const sectionChanged = (s: TrackerSection) => !!tracker && sectionKeys(s).some(differs);
 
     const setTrackerType = (type: string) => {
         if (type === tracker?.type) return;
@@ -250,16 +266,30 @@ export function ConfigEditor({ value, onChange: emit, creating, id, onIdChange, 
                                 </div>
                             )}
                             {fields && pairs(fields.main)}
-                            {fields?.more && (
-                                <>
-                                    <button className={`trk-more${moreOpen ? ' is-open' : ''}`} onClick={() => setMoreOpen(o => !o)}>
-                                        <Icon name="chev" size={12} />
-                                        {fields.more.label}
-                                        <span className={`tag${moreChanged ? ' is-acc' : ''}`}>{fields.more.fields.length}</span>
-                                    </button>
-                                    {moreOpen && pairs(fields.more.fields)}
-                                </>
-                            )}
+                            {fields?.more?.map(s => {
+                                const open = openMore.includes(s.label);
+                                return (
+                                    <Fragment key={s.label}>
+                                        <button className={`trk-more${open ? ' is-open' : ''}`}
+                                            onClick={() => setOpenMore(o => (open ? o.filter(x => x !== s.label) : [...o, s.label]))}>
+                                            <Icon name="chev" size={12} />
+                                            {s.label}
+                                            <span className={`tag${sectionChanged(s) ? ' is-acc' : ''}`}>{sectionKeys(s).length}</span>
+                                        </button>
+                                        {open && s.toggle && (
+                                            <div className="tf-row">
+                                                <div className="tf" data-tip={s.toggle.tip}>
+                                                    <span className="tf-cap">{s.toggle.caption}</span>
+                                                    <Switch on={!!fieldValue(s.toggle.key)} disabled={!tracker}
+                                                        onToggle={v => patchTracker({ [s.toggle!.key]: v })}>{s.toggle.label}</Switch>
+                                                </div>
+                                                <div className="tf" />
+                                            </div>
+                                        )}
+                                        {open && pairs(s.fields)}
+                                    </Fragment>
+                                );
+                            })}
                         </div>
                     </div>
                 </div>
