@@ -143,22 +143,33 @@ class IskraCamera(BaseModel):
     camera_id: str = ""
 
 
+# Места камер Искры по битам 1–4: состав постоянный, назначается только камера
+ISKRA_CAMERAS = ("Передняя дальняя", "Передняя ближняя", "Левая боковая", "Правая боковая")
+# Устройств Искры — два, номер устройства — порядок в списке
+ISKRA_DEVICES = 2
+
+
 class IskraTable(BaseModel):
     models: dict[str, ModelTable] = {}
-    # Камеры Искры: по умолчанию четыре, не больше восьми
-    cameras: list[IskraCamera] = [
-        IskraCamera(bit=1, name="Дальняя"), IskraCamera(bit=2, name="Ближняя"),
-        IskraCamera(bit=3, name="Левая"), IskraCamera(bit=4, name="Правая"),
-    ]
+    cameras: list[IskraCamera] = [IskraCamera(bit=i + 1, name=name) for i, name in enumerate(ISKRA_CAMERAS)]
+    # Места профиля устройств 1 и 2; пусто — не закреплено
+    devices: list[str] = [""] * ISKRA_DEVICES
 
     @model_validator(mode="after")
     def _valid_cameras(self) -> "IskraTable":
         bits = [c.bit for c in self.cameras]
         if len(set(bits)) != len(bits):
             raise ValueError("camera bits must be unique")
+        # Старые таблицы: камера остаётся за своим битом, названия и лишние биты — по составу Искры
+        by_bit = {c.bit: c.camera_id for c in self.cameras}
+        self.cameras = [IskraCamera(bit=i + 1, name=name, camera_id=by_bit.get(i + 1, "")) for i, name in enumerate(ISKRA_CAMERAS)]
         assigned = [c.camera_id for c in self.cameras if c.camera_id]
         if len(set(assigned)) != len(assigned):
             raise ValueError("a vision camera is assigned to more than one camera")
+        self.devices = (self.devices + [""] * ISKRA_DEVICES)[:ISKRA_DEVICES]
+        places = [p for p in self.devices if p]
+        if len(set(places)) != len(places):
+            raise ValueError("a place is assigned to more than one device")
         return self
 
 

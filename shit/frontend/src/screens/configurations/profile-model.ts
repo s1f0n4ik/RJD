@@ -180,6 +180,7 @@ function fieldLabel(field: string): string {
     if (field === 'preset') return 'Пресет проекции';
     if (field === 'place' || field === 'key') return 'Место';
     if (field === 'table.cameras') return 'Камера в таблице соответствий';
+    if (field === 'table.devices') return 'Место устройства Искры';
     if (field.startsWith('table.')) return 'Нейроконфигурация в таблице соответствий';
     if (field.startsWith('activeCells')) return `Ячейка ${field.split('.')[1] ?? ''} раскладки`.trim();
     if (field.startsWith('zones')) return 'Зона видеопотока';

@@ -32,7 +32,19 @@ namespace varan {
             std::vector<std::uint16_t> build(const FRecord& rec) const;
         };
 
-        // Modbus Искры: записи 28163 из сообщений мастера, регистр 0x1007 по техзрению, время и GPS ведущего в UTimeSource
+        // Регистры состояния Искры 0x1007–0x1011: общий флаг, устройства 1–2 (состояние, температура, диск), камеры битов 1–4
+        namespace iskra_state {
+            constexpr std::size_t DEVICES = 2;
+            constexpr std::size_t CAMERAS = 4;
+            constexpr std::size_t COUNT = 1 + DEVICES * 3 + CAMERAS;
+
+            // Из ответа GET /api/iskra/state мастера; false — ответ не разобран
+            bool parse(const boost::json::value& body, std::vector<FStateRegister>& out);
+            // Опроса не было или мастер не ответил: все регистры 0, error — причина
+            std::vector<FStateRegister> unpolled(const std::string& error);
+        }
+
+        // Modbus Искры: записи 28163 из сообщений мастера, регистры состояния от мастера, время и GPS ведущего в UTimeSource
         class UIskraModbusModule : public AKrspsModule {
         public:
             UIskraModbusModule(boost::asio::io_context& ioc, FModbusConfig config, UTimeSource& time_source,
@@ -41,8 +53,8 @@ namespace varan {
             // В очередь идут только сообщения с записью
             FSubmitResult handle_frame(const FFrameMessage& msg) override;
 
-            // Регистр 0x1007 и причина от опроса техзрения
-            void set_state(std::uint16_t value, boost::json::object reason);
+            // Регистры состояния от опроса мастера
+            void set_states(std::vector<FStateRegister> states);
 
         protected:
             std::vector<const AModbusPacket*> packets() const override { return { &m_packet }; }
@@ -55,12 +67,11 @@ namespace varan {
             UIskraPacket28163 m_packet;
 
             mutable std::mutex m_state_mutex;
-            std::uint16_t m_state_value = 0;
-            boost::json::object m_state_reason;
+            std::vector<FStateRegister> m_states;
         };
 
         // Интеграция Искры: записи обнаружений в АС КРСПС по Modbus RTU, время и GPS от АС КРСПС
-        // Регистр состояния 0x1007 — по /api/neural/status бэкенда раз в STATE_POLL_SEC
+        // Регистры состояния — по /api/iskra/state мастера раз в STATE_POLL_SEC
         class UIskraIntegration : public IIntegration {
         public:
             static constexpr int STATE_POLL_SEC = 5;

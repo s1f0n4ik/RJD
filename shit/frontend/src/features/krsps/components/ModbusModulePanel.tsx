@@ -568,7 +568,7 @@ const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dic
                 </div>
               ))}
               {state.registers.map((r) => (
-                <div key={r.addr} className={`mb-reg ${r.ok ? 'is-ok' : 'is-err'}`}>
+                <div key={r.addr} className={`mb-reg ${r.ok ? 'is-ok' : 'is-err'}`} title={[...r.reason, r.error].filter(Boolean).join(' · ')}>
                   <span className="a">0x{hex(r.addr)}</span>
                   <span className="v">{r.value}</span>
                   <span className="c">{r.label}</span>

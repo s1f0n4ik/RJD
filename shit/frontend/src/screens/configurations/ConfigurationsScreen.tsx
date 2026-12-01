@@ -1012,6 +1012,7 @@ export default function ConfigurationsScreen() {
                                     defaults={profileRules(workspace, workspace.base).settings ?? undefined}
                                     catalog={catalog}
                                     cameras={cameras}
+                                    places={Object.keys(draft.place ?? {}).map((id) => ({ id, name: String(draft.place?.[id]?.name || id) }))}
                                     changedIds={changedModels}
                                     save={saveState}
                                     blocked={editLock || error}

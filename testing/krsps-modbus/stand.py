@@ -181,30 +181,36 @@ class Master:
         return [decode_record(regs[i * 32:(i + 1) * 32]) for i in range(n)]
 
 
-def neural(devices: list) -> dict:
-    return {"data": {"devices": devices}}
+CAMERA_NAMES = ("Передняя дальняя", "Передняя ближняя", "Левая боковая", "Правая боковая")
 
 
-def device(name: str = "Борт 1", state: str = "ok", slots=None) -> dict:
-    return {"device_id": name, "device_name": name, "state": state,
-            "slots": [slot()] if slots is None and state == "ok" else slots}
+# Ответ мастера GET /api/iskra/state; по умолчанию всё в норме, общий флаг — по устройствам и камерам
+def iskra(devices: list = None, cameras: list = None) -> dict:
+    devices = devices or [dev(), dev(name="Борт 2")]
+    cameras = cameras or [cam(bit=i + 1) for i in range(4)]
+    ok = all(d["state"] == 1 for d in devices + cameras)
+    return {"data": {"overall": 1 if ok else 2, "devices": devices, "cameras": cameras}}
 
 
-def slot(running: bool = True, tiles: tuple = ("ok", "ok"), stream: str = "front") -> dict:
-    return {"stream_id": stream, "running": running, "error": "" if running else "loader stopped",
-            "tiles": [{"camera": f"camera_{i + 1}", "state": t} for i, t in enumerate(tiles)]}
+def dev(state: int = 1, temperature: int = 48, disk: int = 37, name: str = "Борт 1", code: str = "ok") -> dict:
+    return {"index": 1, "place": name, "name": name, "state": state, "code": code, "text": "норма" if state == 1 else code,
+            "temperature": temperature, "disk": disk}
+
+
+def cam(state: int = 1, bit: int = 1, code: str = "ok", text: str = "норма") -> dict:
+    return {"bit": bit, "name": CAMERA_NAMES[bit - 1], "camera_id": f"camera_{bit}", "state": state, "code": code, "text": text}
 
 
 class Stub:
-    # Заглушка GET /api/neural/status бэкенда
+    # Заглушка GET /api/iskra/state мастера
     def __init__(self, port: int):
-        self.body = neural([device()])
+        self.body = iskra()
         self.code = 200
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                if self.path != "/api/neural/status":
+                if self.path != "/api/iskra/state":
                     self.send_error(404)
                     return
                 data = json.dumps(stub.body).encode()
@@ -397,29 +403,40 @@ class Stand:
     def info(self):
         self.section("блок состояния")
         v = self.m.read(0x1000, 8)
-        self.check("0x1000–0x1005 = 20, 1, 32, 0x1000, 3, 1", v[:6] == [20, 1, 32, 0x1000, 3, 1], v)
+        self.check("0x1000–0x1005 = 20, 1, 32, 0x1000, 3, 11", v[:6] == [20, 1, 32, 0x1000, 3, 11], v)
         self.check("0x1002 = 32 — длина единственного пакета 28163", v[2] == 32 and module()["block"][2] == 32, v)
         self.check("0x1006 = 0", v[6] == 0, v)
         self.check("ведущий на связи", module()["master"]["online"], module()["master"])
 
     def state(self):
-        self.section("регистр состояния 0x1007")
+        self.section("регистры состояния 0x1007–0x1011")
+        offline = [dev(), dev(2, 0, 0, "Борт 2", "offline")]
+        board_down = [cam(bit=1), cam(bit=2), cam(0, 3, "board_offline", "плата камеры не в сети"), cam(0, 4, "board_offline", "плата камеры не в сети")]
+        password = [cam(bit=1), cam(bit=2), cam(4, 3, "rtsp_auth", "ошибка пароля"), cam(bit=4)]
         cases = [
-            ("все слоты и плитки в работе", neural([device(slots=[slot(), slot(tiles=("ok",), stream="rear")])]), 200, 1, "ok"),
-            ("плата не в сети", neural([device(), device("Борт 2", state="offline")]), 200, 0, "device_offline"),
-            ("на плате нет техзрения", neural([device(state="no_module")]), 200, 0, "no_module"),
-            ("слот остановлен", neural([device(slots=[slot(running=False)])]), 200, 0, "slot_stopped"),
-            ("плитка без камеры", neural([device(slots=[slot(tiles=("ok", "no_camera"))])]), 200, 0, "tile_fault"),
-            ("нет плат с техзрением", neural([]), 200, 0, "no_devices"),
-            ("бэкенд отвечает 503", {}, 503, 0, "backend_unavailable"),
-            ("снова в работе", neural([device()]), 200, 1, "ok"),
+            ("всё в норме", iskra(), 200, [1, 1, 48, 37, 1, 48, 37, 1, 1, 1, 1]),
+            ("устройство 2 не в сети", iskra(offline, board_down), 200, [2, 1, 48, 37, 2, 0, 0, 1, 1, 0, 0]),
+            ("мороз −5 °C, диск 100 %", iskra([dev(temperature=-5, disk=100), dev(name="Борт 2")]), 200, [1, 1, 0xFFFB, 100, 1, 48, 37, 1, 1, 1, 1]),
+            ("ошибка пароля камеры 3", iskra(cameras=password), 200, [2, 1, 48, 37, 1, 48, 37, 1, 1, 4, 1]),
+            ("не закреплено в профиле", iskra([dev(6, 0, 0, "", "unassigned"), dev(name="Борт 2")], [cam(7, i + 1, "unassigned", "") for i in range(4)]),
+             200, [2, 6, 0, 0, 1, 48, 37, 7, 7, 7, 7]),
+            ("мастер отвечает 503", {}, 503, [0] * 11),
+            ("ответ не той формы", {"data": {"overall": 1, "devices": [], "cameras": []}}, 200, [0] * 11),
+            ("снова в норме", iskra(), 200, [1, 1, 48, 37, 1, 48, 37, 1, 1, 1, 1]),
         ]
-        state = lambda: module()["state"]["registers"][0]
-        for name, body, code, value, reason in cases:
+        regs = lambda: module()["state"]["registers"]
+        for name, body, code, values in cases:
             self.stub.body, self.stub.code = body, code
-            ok = wait_until(lambda: self.m.read(0x1007, 1) == [value] and state()["code"] == reason, 9, 0.5)
-            self.check(f"{name}: {value}, {reason}", ok, state())
-        self.check("причина текстом: 1 плата, 1 слот, 2 камеры", state()["reason"] == ["1 плата", "1 слот", "2 камеры"], state())
+            ok = wait_until(lambda: self.m.read(0x1007, 11) == values and [r["value"] for r in regs()] == values, 9, 0.5)
+            self.check(f"{name}: {' '.join(map(str, values))}", ok, self.m.read(0x1007, 11))
+        r = regs()
+        self.check("адреса 0x1007–0x1011", [x["addr"] for x in r] == list(range(0x1007, 0x1012)), [x["addr"] for x in r])
+        self.check("подписи: общее, устройство 1 · температура, камера 1 · Передняя дальняя",
+                   (r[0]["label"], r[2]["label"], r[7]["label"]) == ("общее", "устройство 1 · температура, °C", "камера 1 · Передняя дальняя"),
+                   [x["label"] for x in r])
+        self.check("причина: плата и текст, у камеры — её id", r[1]["reason"] == ["Борт 1", "норма"] and r[9]["reason"] == ["camera_3", "норма"], r)
+        # Ведущий читает число записей и все регистры состояния одним запросом
+        self.check("0x1006 + 11 регистров одним чтением", len(self.m.read(0x1006, 12)) == 12)
 
     def plain(self):
         self.section("сообщение без записи")

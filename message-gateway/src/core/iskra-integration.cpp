@@ -3,6 +3,7 @@
 #include "gateway/utility/clock.h"
 #include "gateway/utility/log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 
@@ -72,9 +73,8 @@ namespace varan {
             UTimeSource& time_source, std::string queue_file)
             : AKrspsModule(ioc, std::move(config), std::move(queue_file))
             , m_time(time_source)
-        {
-            m_state_reason = json::object{ {"code", "unknown"} };
-        }
+            , m_states(iskra_state::unpolled(""))
+        {}
 
         FSubmitResult UIskraModbusModule::handle_frame(const FFrameMessage& msg) {
             FSubmitResult result;
@@ -107,26 +107,121 @@ namespace varan {
             return result;
         }
 
-        void UIskraModbusModule::set_state(std::uint16_t value, json::object reason) {
-            std::lock_guard<std::mutex> lock(m_state_mutex);
-            if (m_state_value != value || reason != m_state_reason) {
-                ULog::info(MODULE_TAG, "State register " + std::to_string(m_state_value) + " -> " + std::to_string(value) +
-                    ": " + json::serialize(reason));
+        namespace iskra_state {
+
+            namespace {
+
+                std::int64_t num(const json::object& o, const char* key) {
+                    const auto* v = o.if_contains(key);
+                    return v && v->is_number() ? v->to_number<std::int64_t>() : 0;
+                }
+
+                FStateRegister reg(std::int64_t value, std::string label, bool ok, std::string code, std::vector<std::string> reason) {
+                    FStateRegister s;
+                    // Температура уходит знаковой: −5 °C — 0xFFFB
+                    s.value = static_cast<std::uint16_t>(static_cast<std::int16_t>(std::clamp<std::int64_t>(value, -32768, 65535)));
+                    s.label = std::move(label);
+                    s.ok = ok;
+                    s.code = std::move(code);
+                    s.reason = std::move(reason);
+                    return s;
+                }
+
+                std::string or_dash(std::string s) {
+                    return s.empty() ? "—" : s;
+                }
+
+            } // namespace
+
+            bool parse(const json::value& body, std::vector<FStateRegister>& out) {
+                const auto* root = body.if_object();
+                const auto* data = root ? root->if_contains("data") : nullptr;
+                if (!data || !data->is_object()) {
+                    return false;
+                }
+                const auto& d = data->as_object();
+                const auto* devices = d.if_contains("devices");
+                const auto* cameras = d.if_contains("cameras");
+                if (!devices || !devices->is_array() || devices->as_array().size() != DEVICES ||
+                    !cameras || !cameras->is_array() || cameras->as_array().size() != CAMERAS) {
+                    return false;
+                }
+
+                const json::object empty;
+                std::vector<FStateRegister> regs;
+                const std::int64_t overall = num(d, "overall");
+                regs.push_back(reg(overall, "общее", overall == 1, overall == 1 ? "ok" : "problems",
+                    { overall == 1 ? "норма" : "есть проблемы" }));
+                for (std::size_t i = 0; i < DEVICES; ++i) {
+                    const auto& v = devices->as_array()[i];
+                    const json::object& o = v.is_object() ? v.as_object() : empty;
+                    const std::int64_t state = num(o, "state");
+                    const std::string n = "устройство " + std::to_string(i + 1);
+                    const std::string name = or_dash(neural_health::str(o, "name"));
+                    // Температура и диск есть, пока устройство в сети
+                    const bool known = state != 0 && state != 2 && state != 6;
+                    const std::int64_t temperature = num(o, "temperature");
+                    const std::int64_t disk = num(o, "disk");
+                    regs.push_back(reg(state, n + " · состояние", state == 1, neural_health::str(o, "code"),
+                        { name, or_dash(neural_health::str(o, "text")) }));
+                    regs.push_back(reg(temperature, n + " · температура, °C", known, "",
+                        { name, known ? std::to_string(temperature) + " °C" : "нет данных" }));
+                    regs.push_back(reg(disk, n + " · диск, %", known, "",
+                        { name, known ? std::to_string(disk) + " %" : "нет данных" }));
+                }
+                for (std::size_t i = 0; i < CAMERAS; ++i) {
+                    const auto& v = cameras->as_array()[i];
+                    const json::object& o = v.is_object() ? v.as_object() : empty;
+                    const std::int64_t state = num(o, "state");
+                    const std::string name = neural_health::str(o, "name");
+                    regs.push_back(reg(state, "камера " + std::to_string(i + 1) + (name.empty() ? "" : " · " + name), state == 1,
+                        neural_health::str(o, "code"), { or_dash(neural_health::str(o, "camera_id")), or_dash(neural_health::str(o, "text")) }));
+                }
+                out = std::move(regs);
+                return true;
             }
-            m_state_value = value;
-            m_state_reason = std::move(reason);
+
+            std::vector<FStateRegister> unpolled(const std::string& error) {
+                std::vector<FStateRegister> regs;
+                const std::vector<std::string> reason{ error.empty() ? "не опрошено" : "мастер недоступен" };
+                regs.push_back(reg(0, "общее", false, "unknown", reason));
+                for (std::size_t i = 0; i < DEVICES; ++i) {
+                    const std::string n = "устройство " + std::to_string(i + 1);
+                    regs.push_back(reg(0, n + " · состояние", false, "unknown", reason));
+                    regs.push_back(reg(0, n + " · температура, °C", false, "", reason));
+                    regs.push_back(reg(0, n + " · диск, %", false, "", reason));
+                }
+                for (std::size_t i = 0; i < CAMERAS; ++i) {
+                    regs.push_back(reg(0, "камера " + std::to_string(i + 1), false, "unknown", reason));
+                }
+                for (auto& r : regs) {
+                    r.error = error;
+                }
+                return regs;
+            }
+
+        } // namespace iskra_state
+
+        void UIskraModbusModule::set_states(std::vector<FStateRegister> states) {
+            std::lock_guard<std::mutex> lock(m_state_mutex);
+            // В лог — смена состояний; температура и диск (без кода) плавают и строку не вызывают
+            bool changed = states.size() != m_states.size();
+            for (std::size_t i = 0; !changed && i < states.size(); ++i) {
+                changed = !states[i].code.empty() && (states[i].value != m_states[i].value || states[i].code != m_states[i].code);
+            }
+            if (changed) {
+                std::string values;
+                for (const auto& s : states) {
+                    values += (values.empty() ? "" : " ") + std::to_string(s.value) + (s.code.empty() || s.code == "ok" ? "" : "(" + s.code + ")");
+                }
+                ULog::info(MODULE_TAG, "State registers 0x1007…: " + values + (states.empty() || states[0].error.empty() ? "" : ", " + states[0].error));
+            }
+            m_states = std::move(states);
         }
 
         std::vector<FStateRegister> UIskraModbusModule::state_registers() const {
             std::lock_guard<std::mutex> lock(m_state_mutex);
-            FStateRegister s;
-            s.value = m_state_value;
-            s.label = "состояние";
-            s.ok = m_state_value == 1;
-            s.code = neural_health::str(m_state_reason, "code");
-            s.reason = neural_health::reason_parts(m_state_reason);
-            s.error = neural_health::str(m_state_reason, "error");
-            return { s };
+            return m_states;
         }
 
         std::int64_t UIskraModbusModule::on_master_time(std::int64_t unix_s) {
@@ -164,7 +259,7 @@ namespace varan {
                 m_poller.join();
             }
             m_poller = std::thread([this] { poll_loop(); });
-            ULog::info(TAG, "Started, state from " + m_backend_url + "/api/neural/status");
+            ULog::info(TAG, "Started, state from " + m_backend_url + "/api/iskra/state");
         }
 
         void UIskraIntegration::stop() {
@@ -204,9 +299,19 @@ namespace varan {
             while (m_polling) {
                 lock.unlock();
                 const auto started = std::chrono::steady_clock::now();
-                json::object reason;
-                const std::uint16_t value = neural_health::poll(m_backend_url, "", reason);
-                m_modbus->set_state(value, std::move(reason));
+                std::string body;
+                std::string err;
+                std::vector<FStateRegister> states;
+                if (!neural_health::fetch(m_backend_url, "/api/iskra/state", body, err)) {
+                    states = iskra_state::unpolled(err.empty() ? "no answer" : err);
+                } else {
+                    boost::system::error_code ec;
+                    const json::value parsed = json::parse(body, ec);
+                    if (ec || !iskra_state::parse(parsed, states)) {
+                        states = iskra_state::unpolled("invalid /api/iskra/state");
+                    }
+                }
+                m_modbus->set_states(std::move(states));
 
                 lock.lock();
                 m_poll_cv.wait_until(lock, started + std::chrono::seconds(STATE_POLL_SEC),

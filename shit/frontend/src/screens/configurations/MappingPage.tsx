@@ -14,6 +14,7 @@ import {
     NumberSelect,
     RSM,
     IskraCamerasCard,
+    IskraDevicesCard,
     KztComposition,
     autoNo,
     dictMeta,
@@ -564,11 +565,13 @@ const SAVE_TEXT = (save: SaveState) =>
             : 'Изменения сохраняются сразу';
 
 // «Словари и соответствия», вариант М2: блоки слева, подробности справа; правка сохраняется сама
-export function MappingPage({ settings, defaults, catalog, cameras, changedIds, save, blocked, onRetry, onChange }: {
+export function MappingPage({ settings, defaults, catalog, cameras, places = [], changedIds, save, blocked, onRetry, onChange }: {
     settings: RulesSettings;
     defaults?: RulesSettings;
     catalog: NeuralModel[];
     cameras: CameraRef[];
+    // Места профиля для устройств Искры
+    places?: { id: string; name: string }[];
     changedIds: Set<string>;
     save: SaveState;
     // Причина, по которой правка не сохранится; пусто — сохранится
@@ -611,7 +614,13 @@ export function MappingPage({ settings, defaults, catalog, cameras, changedIds, 
         kind === 'rsm'
             ? { id: 'cams', icon: 'cam', title: 'Номера камер', big: Object.keys((table as RsmTable).cameras).length, unit: 'камер с номерами' }
             : kind === 'iskra'
-              ? { id: 'cams', icon: 'cam', title: 'Камеры Искры', big: (table as IskraTable).cameras.length, unit: 'из 8 бит маски записи' }
+              ? {
+                    id: 'cams',
+                    icon: 'cam',
+                    title: 'Камеры и устройства',
+                    big: (table as IskraTable).cameras.filter((c) => c.camera_id).length + ((table as IskraTable).devices ?? []).filter(Boolean).length,
+                    unit: `из ${(table as IskraTable).cameras.length} камер и 2 устройств закреплено`,
+                }
               : { id: 'kzt', icon: 'box', title: 'Состав КЖТ', big: (table as KztTable).cargo.filter(Boolean).length, unit: 'грузов в словах 18–20' },
         {
             id: 'dict',
@@ -655,6 +664,7 @@ export function MappingPage({ settings, defaults, catalog, cameras, changedIds, 
         body = (
             <div className="mp-d mp-d--plain">
                 <IskraCamerasCard value={(table as IskraTable).cameras} cameras={cameras} onChange={(value) => setTable({ ...(table as IskraTable), cameras: value })} />
+                <IskraDevicesCard value={(table as IskraTable).devices ?? []} places={places} onChange={(value) => setTable({ ...(table as IskraTable), devices: value })} />
             </div>
         );
     else if (selected === 'kzt')

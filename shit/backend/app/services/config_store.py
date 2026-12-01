@@ -114,6 +114,9 @@ def rename_places(entities: dict[tuple[str, str], Any], mapping: dict[str, str])
             body = place_body(body)
         elif kind in PLACED_KINDS and isinstance(body, dict) and body.get("place") in mapping:
             body = {**body, "place": mapping[body["place"]]}
+        elif kind == "rules" and isinstance(body, dict) and isinstance((body.get("table") or {}).get("devices"), list):
+            # Места устройств Искры
+            body = {**body, "table": {**body["table"], "devices": [mapping.get(p, p) for p in body["table"]["devices"]]}}
         out[(kind, key)] = body
     return out
 
@@ -687,6 +690,10 @@ def check_refs(bodies: dict[str, dict[str, Any]]) -> list[dict]:
         # Камера КЖТ
         if isinstance(table.get("camera_id"), str) and table["camera_id"]:
             need("rules", key, "camera", table["camera_id"], "table.camera_id")
+        # Места устройств Искры
+        for place in table.get("devices") or []:
+            if place:
+                need("rules", key, "place", place, "table.devices")
 
     return broken
 
