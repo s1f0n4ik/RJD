@@ -45,6 +45,15 @@ UPLOAD_RESPONSE_S = 1800
 SESSION_CHECK_S = 30
 EXPIRY_SLACK_S = 0.05
 STOP_S = 5
+# Ожидание ответа машины и тишины в теле ответа — не короче, чем у nginx машины на тех же путях (shit/frontend/nginx.conf,
+# proxy_read_timeout): иначе администратор на удалённом входе получил бы 504 там, где в ЛВС операция проходит.
+# Файл обновления проверяется службой обновлений до 900 с, импорт конфигурации и модели — до 600 с, записи и сигналинг
+# устройств — до 3600 с
+MACHINE_WAITS = (
+    (re.compile(rb"^/api/update/"), 900),
+    (re.compile(rb"^/api/(config/|neural/models|linker/|calibration/)"), 600),
+    (re.compile(rb"^/(d/|api/journal)"), 3600),
+)
 MACHINE_HOST = b"127.0.0.1:8090"
 SSH_HOST = b"127.0.0.1:1668"
 # Список ICE для видео в приложении машины на удалённом входе отвечает сам прокси: coturn сервера, только relay
@@ -656,9 +665,14 @@ class Front:
             await cancel(pump)
             await cancel(answer)
 
-    async def forward_body(self, client: Peer, upstream: Peer, early: bool) -> str:
+    @staticmethod
+    def machine_wait(target: bytes) -> float:
+        path = target.split(b"?", 1)[0]
+        return next((wait for pattern, wait in MACHINE_WAITS if pattern.match(path)), RESPONSE_IDLE_S)
+
+    async def forward_body(self, client: Peer, upstream: Peer, early: bool, idle: float = RESPONSE_IDLE_S) -> str:
         while True:
-            event = await upstream.event(idle=RESPONSE_IDLE_S)
+            event = await upstream.event(idle=idle)
             if isinstance(event, h11.Data):
                 await client.send(event)
             elif isinstance(event, h11.EndOfMessage):
@@ -698,6 +712,8 @@ class Front:
         head = request.method == b"HEAD"
         # Переход по ссылке на машину, которая не ответила, ведёт на её карточку портала
         card = route.card if navigation(request) else ""
+        # Долгие операции машины ждутся столько же, сколько их ждёт её nginx; SSH — по-прежнему
+        wait = self.machine_wait(request.target) if route.stream == "entrance" else RESPONSE_IDLE_S
         if client.conn.they_are_waiting_for_100_continue:
             await client.send(h11.InformationalResponse(status_code=100, headers=[]))
         try:
@@ -720,7 +736,7 @@ class Front:
                             return await self.fail(client, 502, "Machine closed the connection", head, card)
                     else:
                         # Ожидание без исключений: обрыв машины разбирается ниже как 502, а не уходит наружу как 400
-                        limit = RESPONSE_IDLE_S
+                        limit = wait
                         if route.expires_at:
                             limit = min(limit, max(0.0, route.expires_at / 1000 - time.time()) + EXPIRY_SLACK_S)
                         await asyncio.wait({answer}, timeout=limit)
@@ -762,7 +778,7 @@ class Front:
                 if early:
                     headers = [(k, v) for k, v in headers if k != b"connection"] + [(b"connection", b"close")]
                 await client.send(h11.Response(status_code=event.status_code, reason=event.reason, headers=headers))
-                return await self.forward_body(client, upstream, early)
+                return await self.forward_body(client, upstream, early, wait)
         finally:
             await cancel(pump)
             await cancel(answer)

@@ -71,6 +71,8 @@ class Conn:
     files: dict = field(default_factory=dict)
     # Карточка (C1): номер правки, уже отправленной в этом соединении
     card_sent: int = 0
+    # Автообновление (C2): sha256 релиза, установка которого уже запрошена в этом соединении
+    auto_sent: Optional[str] = None
 
     def __post_init__(self):
         self.last_beat_ms = self.saved_ms = self.connected_at
@@ -636,6 +638,7 @@ class Fleet:
             # Карточка (C1): правка ждёт машину, пока та не подтвердит номер правки; запрос на смену с машины
             "card": {"rev": row["card_rev"], "pending": row["card_rev"] > row["card_applied_rev"], "passport": passport,
                      "request": clean_request(load_object(row["card_request_json"]))},
+            "auto_update": bool(row["auto_update"]),
         }
 
     def machines(self) -> list[dict]:
@@ -719,6 +722,20 @@ class Fleet:
         conn = self.online(machine_id)
         if conn:
             conn.send({"t": "state", "state": "on", "card": self.card_of(machine_id)})
+        self.publish("machines")
+        return self.machine(machine_id)
+
+    def set_auto_update(self, machine_id: int, admin: dict, on: bool) -> dict:
+        # Автообновление (C2): установку отправляет плановая проверка сервера, как только релиз доставлен
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
+            if not row:
+                raise FleetError("Machine not found", 404)
+            if bool(row["auto_update"]) == on:
+                return self.machine(machine_id)
+            tx.execute("UPDATE machines SET auto_update=? WHERE id=?", (1 if on else 0, machine_id))
+            audit.insert(tx, "auto_update_on" if on else "auto_update_off", admin, machine_id,
+                         name=display_name(machine_identity(row), row["host_name"]))
         self.publish("machines")
         return self.machine(machine_id)
 

@@ -96,6 +96,9 @@ export interface UpLock {
     busy: boolean;
     phase: RolloutPhase | null;
     kind: 'update' | 'revert' | null;
+    // На какую версию идёт раскатка и запущена ли она сервером парка (служба обновлений прежней версии их не отдаёт)
+    target_label?: string | null;
+    remote?: boolean;
 }
 
 const errorText = (status: number, data: { detail?: string } | null) => data?.detail || `HTTP ${status}`;

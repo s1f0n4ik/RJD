@@ -550,7 +550,10 @@ def main() -> None:
             raise AssertionError("start with a board without updater")
         except HttpError as e:
             assert e.status == 409
-        assert call("GET", url + "/lock") == {"busy": False, "phase": "done", "kind": "update"}
+        lock = call("GET", url + "/lock")
+        assert {k: lock[k] for k in ("busy", "phase", "kind")} == {"busy": False, "phase": "done", "kind": "update"}, lock
+        # C2: полоса обновления на экранах машины — целевая версия и запуск сервером парка
+        assert lock["target_label"] and isinstance(lock["remote"], bool), lock
         fastapi["transition"] = None
         mc_online.clear()
         server.shutdown()

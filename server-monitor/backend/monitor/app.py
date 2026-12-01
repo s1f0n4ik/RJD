@@ -74,6 +74,10 @@ class CardBody(BaseModel):
     expected: Optional[dict[str, str]] = None
 
 
+class AutoUpdateBody(BaseModel):
+    on: bool
+
+
 class CardRequestBody(BaseModel):
     # Время запроса на смену карточки, который видел администратор: новая правка машины — конфликт
     at: int = Field(ge=1)
@@ -294,6 +298,10 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     @router.put("/machines/{machine_id}/card")
     async def put_card(machine_id: int, body: CardBody, admin: dict = Depends(current_admin)) -> dict:
         return {"machine": fleet_call(fleet.edit_card, machine_id, admin, body.card, body.expected)}
+
+    @router.put("/machines/{machine_id}/auto-update")
+    async def put_auto_update(machine_id: int, body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"machine": fleet_call(fleet.set_auto_update, machine_id, admin, body.on)}
 
     @router.post("/machines/{machine_id}/card-request")
     async def answer_card_request(machine_id: int, body: CardRequestBody, admin: dict = Depends(current_admin)) -> dict:

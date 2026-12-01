@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Icon } from '@rjd/app/Icons';
-import { Modal } from '@rjd/app/Modal';
+import { Modal, Switch } from '@rjd/app/Modal';
 import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
 import { API, api, ApiError } from '../api';
@@ -291,13 +291,36 @@ function SshModal({ m, onClose }: { m: Machine; onClose: () => void }) {
 
 // Обновления (B6): версия, доставка текущего релиза, установка с сервера, ход и последняя ошибка службы обновлений
 function UpdatesPanel({ m }: { m: Machine }) {
+    const { reload } = useFleet();
+    const toast = useToast();
+    const alive = useAlive();
     // Предмет подтверждения — на момент нажатия: сменившийся тем временем релиз не подменяет подтверждённый
     const [asking, setAsking] = useState<{ sha256: string; tag: string } | null>(null);
+    const [busy, setBusy] = useState(false);
     const s = m.api.snapshot;
     const d = m.api.delivery?.release;
+    const auto = !!m.api.auto_update;
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
+    // Автообновление (C2): по умолчанию выключено; ставит доставленный релиз без кнопки, если машина разрешает установку
+    const toggleAuto = async (on: boolean) => {
+        setBusy(true);
+        try {
+            await api(`/machines/${m.id}/auto-update`, { method: 'PUT', json: { on } });
+            void reload();
+        } catch (err) {
+            toast('Автообновление не изменено', err instanceof ApiError ? err.detail : 'Сервер не ответил', 'err');
+        }
+        if (alive.current) setBusy(false);
+    };
     return (
-        <Panel title="Обновления">
+        <Panel title="Обновления" end={<Switch on={auto} disabled={busy} onToggle={next => void toggleAuto(next)}>Автообновление</Switch>}>
+            {auto ? (
+                <div className={`banner${m.install === false ? ' is-err' : ' is-info'}`} style={{ marginBottom: 8 }}><Icon name={m.install === false ? 'warn' : 'clock'} size={15} />
+                    {m.install === false
+                        ? 'Автообновление включено, но на машине установка с сервера запрещена: релиз только доставляется.'
+                        : 'Доставленный релиз ставится сразу, без кнопки. Видео и обнаружения на машине прервутся на время установки.'}
+                </div>
+            ) : null}
             <Kv k="Версия" v={m.ver || '—'} />
             <Kv k="Доставка" v={d ? <><DeliveryCell what="release" d={d} /> <span className="muted">{d.tag}</span></> : <span className="muted">нет новых</span>} />
             {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Kv k="Установка" cls="sm-warn" v={d.error} /> : null}

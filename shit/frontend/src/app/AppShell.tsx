@@ -4,7 +4,7 @@ import { Icon, IconSprite } from './Icons';
 import { crumbsFor } from './nav';
 import { canOpen, needsProfile, useNav } from './role';
 import { DownloadsPill } from './DownloadsPill';
-import { UpdatePill } from './UpdatePill';
+import { UpdateBanner, UpdatePill, useUpdateLock } from './UpdatePill';
 import { RemotePill } from './RemotePill';
 import { useSystem } from './SystemContext';
 import { ToastProvider } from './Toast';
@@ -42,6 +42,8 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
     const indRef = useRef<HTMLElement>(null);
     const indPlaced = useRef(false);
     const stageRef = useRef<HTMLDivElement>(null);
+    // Ход обновления системы: плашка в верхней панели и полоса для всех ролей
+    const updateLock = useUpdateLock();
     const firstPath = useRef(true);
 
     // Планка раздела переезжает к активному пункту; первая расстановка без анимации
@@ -188,7 +190,7 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
 
                         <div className="top-right">
                             <RemotePill role={role} />
-                            <UpdatePill role={role} />
+                            <UpdatePill role={role} lock={updateLock} />
                             <DownloadsPill />
                             <span className={`pill ${connected ? 'ok' : 'err'}`}>
                                 <span className="dot" />
@@ -215,6 +217,7 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
                             </a>
                         </div>
                     </header>
+                    <UpdateBanner lock={updateLock} />
 
                     <div className="stage" ref={stageRef}>
                         <Outlet />

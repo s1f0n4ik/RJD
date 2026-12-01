@@ -29,6 +29,8 @@ export function auditText(a: AuditItem): string {
         case 'machine_change': return `изменена карточка${list(d.fields).length ? `: ${list(d.fields).join(', ')}` : ''}`;
         case 'machine_card_change': return `изменены вид, номер или IMEI${list(d.fields).length ? `: ${list(d.fields).join(', ')}` : ''}; машина получит при подключении`;
         case 'card_request_new': return 'машина просит изменить карточку';
+        case 'auto_update_on': return 'автообновление включено';
+        case 'auto_update_off': return 'автообновление выключено';
         case 'card_request_accept': return 'правка карточки с машины принята';
         case 'card_request_reject': return 'правка карточки с машины отклонена';
         case 'machine_disable': return 'карточка отключена';
@@ -39,7 +41,7 @@ export function auditText(a: AuditItem): string {
         case 'ssh_open': return 'подключение SSH через сервер';
         case 'release_upload': return `загружен релиз ${str(d.tag)}`;
         case 'release_delete': return `удалён релиз ${str(d.tag)}`;
-        case 'release_install': return `запрошена установка релиза ${str(d.tag)}`;
+        case 'release_install': return `запрошена установка релиза ${str(d.tag)}${d.auto ? ' (автообновление)' : ''}`;
         case 'profile_upload': return `загружен профиль «${str(d.name)}» r${Number(d.revision) || '?'}`;
         case 'profile_delete': return `удалена ревизия r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;
         case 'profile_assign': return d.key ? `назначен профиль «${str(d.profile)}»` : 'снято назначение профиля: действующий на машине';

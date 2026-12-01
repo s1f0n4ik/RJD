@@ -237,6 +237,11 @@ MIGRATIONS: list[str] = [
         'imei', COALESCE(json_extract(identity_json, '$.machine.imei'), ''))
     WHERE json_valid(identity_json);
     """,
+    # C2: автообновление машины — доставленный текущий релиз ставится без кнопки, если на машине разрешена установка
+    # с сервера; по умолчанию выключено
+    """
+    ALTER TABLE machines ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

@@ -90,6 +90,8 @@ export interface ApiMachine {
     // Карточка ведётся на сервере (ADR 0009): identity.machine — её значения; pending — правка ещё не дошла до машины,
     // passport — что сейчас в паспорте машины; request — запрос на смену карточки с машины
     card?: { rev: number; pending: boolean; passport: CardFields; request: (CardFields & { at: number }) | null };
+    // Автообновление (C2): доставленный текущий релиз ставится без кнопки
+    auto_update?: boolean;
 }
 export interface CardFields { series: string; serial: string; imei: string }
 export const CARD_LABELS: [keyof CardFields, string][] = [['series', 'Вид'], ['serial', 'Заводской номер'], ['imei', 'IMEI']];

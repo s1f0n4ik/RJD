@@ -473,6 +473,35 @@ class Catalog:
             self._drop_stream(conn, "profile", profile_item)
             conn.send({"t": "profile", "item": profile_item}, key="profile")
             conn.offered_profile = profile_item
+        self.auto_install(conn)
+
+    def auto_install(self, conn: Conn) -> None:
+        # Автообновление (C2): текущий релиз доставлен, на карточке включено автообновление, на машине разрешена установка
+        # с сервера — установка запрашивается без кнопки, один раз на соединение и релиз. Сбой установки повтором не
+        # запускается: доставка уходит из «доставлено» в «ошибка». Агент и служба обновлений проверяют разрешение ещё раз
+        if not conn.machine_id or not self.fleet.current(conn):
+            return
+        row = self.db.one("SELECT m.auto_update, m.state, m.identity_json, m.card_json, m.host_name, s.body_json AS snapshot, "
+                          "d.body_json AS delivery FROM machines m LEFT JOIN snapshots s ON s.machine_id = m.id "
+                          "LEFT JOIN deliveries d ON d.machine_id = m.id AND d.what = 'release' WHERE m.id=? AND m.key_fp=?",
+                          (conn.machine_id, conn.fp))
+        release = self.current_release()
+        if not row or not row["auto_update"] or row["state"] != "active" or not release or conn.auto_sent == release["sha256"]:
+            return
+        try:
+            allowed = json.loads(row["snapshot"] or "{}").get("install_allowed") is True
+            delivered = json.loads(row["delivery"] or "{}")
+        except (ValueError, AttributeError):
+            return
+        if not allowed or delivered.get("sha256") != release["sha256"] or delivered.get("state") != "delivered":
+            return
+        if not conn.send({"t": "install", "what": "release", "tag": release["tag"], "sha256": release["sha256"]}):
+            return
+        conn.auto_sent = release["sha256"]
+        logger.info("Auto update of machine %s to %s is requested", conn.machine_id, release["tag"])
+        with self.db.tx() as tx:
+            audit.insert(tx, "release_install", None, conn.machine_id, tag=release["tag"], auto=True,
+                         name=display_name(machine_identity(row), row["host_name"]))
 
     @staticmethod
     def _drop_stream(conn: Conn, what: str, item: Optional[dict]) -> None:
@@ -571,6 +600,8 @@ class Catalog:
                            (conn.machine_id, what, ref, body["state"], body.get("bytes"), body.get("size"), body.get("error", ""),
                             json.dumps(body, ensure_ascii=False), now))
         self.fleet.publish("machines")
+        if "release" in message:
+            self.auto_install(conn)
 
     # ── Команды администратора ──
 

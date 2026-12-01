@@ -87,7 +87,8 @@ class Master:
         # Для блокировок мастера и плашки в верхней панели: без опроса плат
         with self.lock:
             rollout = self.rollout or {}
-            return {"busy": self.busy(), "phase": rollout.get("phase"), "kind": rollout.get("kind")}
+            return {"busy": self.busy(), "phase": rollout.get("phase"), "kind": rollout.get("kind"),
+                    "target_label": rollout.get("target_label"), "remote": rollout.get("remote") is True}
 
     def busy(self) -> bool:
         # Поток раскатки ещё рассылает завершение платам после done: новый запуск подождёт его
@@ -346,11 +347,13 @@ class Master:
                 raise HttpError(409, "Confirmation required: the file is not newer than the system")
             # Команда сервера парка (агент удалённого доступа): «Разрешена» в разделе «Удалённый доступ» — в момент запуска,
             # после проверок плат; снятое за время проверок разрешение останавливает запуск
-            if request.headers.get("X-Remote-Install") == "1" and not self._remote_allowed():
+            remote = request.headers.get("X-Remote-Install") == "1"
+            if remote and not self._remote_allowed():
                 raise HttpError(409, "Installation from the server is not allowed on the machine")
             manifest = self.file["manifest"]
             roles = package.roles_of(manifest)
-            self._begin("update", manifest["tag"], boards, lambda b: {role: manifest["tag"] for role in b["roles"] if role in roles})
+            # Запущено сервером парка (вручную или автообновлением): видно в полосе обновления на экранах машины
+            self._begin("update", manifest["tag"], boards, lambda b: {role: manifest["tag"] for role in b["roles"] if role in roles}, remote)
         return self.state()
 
     def revert(self, request: Request) -> dict:
@@ -390,7 +393,7 @@ class Master:
         self._event("Отмена обновления по кнопке")
         return self.state()
 
-    def _begin(self, kind: str, target: Optional[str], boards: list[dict], targets: Callable[[dict], dict]) -> None:
+    def _begin(self, kind: str, target: Optional[str], boards: list[dict], targets: Callable[[dict], dict], remote: bool = False) -> None:
         system = self.system(boards)
         rows = []
         for b in boards:
@@ -403,7 +406,8 @@ class Master:
                          "progress": None, "error": None, "lost": False, "restore_error": None})
         self.rollout = {"id": uuid.uuid4().hex, "kind": kind, "phase": "delivery" if kind == "update" else "install",
                         "target": target, "target_label": release_label(target), "from": system["version"],
-                        "from_label": system["label"], "started": time.time(), "finished": None, "boards": rows, "events": []}
+                        "from_label": system["label"], "started": time.time(), "finished": None, "boards": rows, "events": [],
+                        "remote": remote}
         # Платы, на которых после раскатки служба обновления переходит на версию из файла
         manifest = self.file["manifest"] if kind == "update" else {}
         version = manifest.get("updater_version")

@@ -116,6 +116,16 @@
   isolation:isolate;backface-visibility:hidden;
 }
 
+/* Полоса «Идёт обновление системы» под планкой: для всех ролей, пока служба обновлений занята.
+   Без color-mix (Chromium 110 на плате): цвет предупреждения задан rgba */
+.update-banner{
+  flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 18px;
+  background:rgba(237,188,81,.12);border-bottom:1px solid rgba(237,188,81,.35);
+  font-size:13px;line-height:1.4;color:var(--fg-2);
+}
+.update-banner>svg{flex:none;color:var(--warn)}
+.update-banner b{font-weight:600;color:var(--fg)}
+
 .crumbs{display:flex;align-items:center;gap:8px;font-size:13.5px;white-space:nowrap;flex:0 0 auto}
 
 .crumbs .up{color:var(--fg-3)}
