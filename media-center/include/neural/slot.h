@@ -133,13 +133,17 @@ namespace neural {
         // Разнос детекций по камерам, трекеры, отправка, эфир
         void process_inferred(cv::Mat rgb_pixels, FInferred& inferred);
 
-        void send_detections(const std::string& camera, const std::vector<FDetection>& detections, const cv::Size& resolution, float lag_ms);
-        void send_tracks(const std::string& camera, const std::vector<FTrack>& tracks, const cv::Size& resolution, float lag_ms);
+        // zone_dets — детекции классов-зон камеры, уходят плееру массивом zones
+        void send_detections(const std::string& camera, const std::vector<FDetection>& detections, const std::vector<FDetection>& zone_dets, const cv::Size& resolution, float lag_ms);
+        void send_tracks(const std::string& camera, const std::vector<FTrack>& tracks, const std::vector<FDetection>& zone_dets, const cv::Size& resolution, float lag_ms);
 
         void log_events(const std::vector<FTrackEventRecord>& events);
 
-        // Растр зон камеры под размер её кадра; nullptr — у камеры нет зон
-        const UZoneMap* zone_map(const std::string& camera, const cv::Size& size);
+        // Растр зон камеры под размер её кадра; с зонами-классами — заново на каждом кадре. nullptr — у камеры нет зон
+        const UZoneMap* zone_map(const std::string& camera, const cv::Size& size, const std::vector<FDetection>& zone_dets);
+        // Забирает из детекций камеры классы-зоны: они дают зону кадра и не идут ни в трекер, ни мастеру.
+        // Возвращает уверенные с контуром — модель без масок зону не задаёт
+        std::vector<FDetection> take_zone_detections(std::vector<FDetection>& dets) const;
         // Шаг устойчивых зон подтверждённых треков; true — у кого-то зона поднялась
         bool update_zones(const std::vector<FTrack>& tracks, std::chrono::steady_clock::time_point at);
         // Устойчивая зона трека; у пробного — зона его детекции
@@ -172,6 +176,8 @@ namespace neural {
         uint32_t m_image_events = EVENT_NONE;
         // Снимок при подъёме устойчивой зоны трека
         bool m_image_zone_up = false;
+        // В каталоге есть зоны-классы
+        bool m_class_zones = false;
 
         birdview::UEGLContextManager* m_context;
         FFrameStorage<IFrame>* m_storage;

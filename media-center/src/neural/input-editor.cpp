@@ -278,10 +278,13 @@ namespace neural {
 		const auto cameras = stream.zones.find(config_id);
 		const auto cfg = cameras != stream.zones.end() ? m_loader->configuration(config_id) : std::optional<FConfigInfo>{};
 		if (cfg) {
-			for (auto z = cfg->zones.rbegin(); z != cfg->zones.rend(); ++z)
+			// Зоны-классы задаёт модель, их старые многоугольники не рисуются
+			for (auto z = cfg->zones.rbegin(); z != cfg->zones.rend(); ++z) {
+				if (is_class_zone(*z)) continue;
 				for (const auto& [camera, polygons] : cameras->second)
 					for (const auto& p : polygons)
 						if (p.zone == z->id) draw[camera].push_back({ p.points, hex_to_rgb(z->color) });
+			}
 		}
 		std::lock_guard<std::mutex> lk(m_zones_mutex);
 		m_zone_draw = std::move(draw);

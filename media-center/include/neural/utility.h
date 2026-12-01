@@ -49,7 +49,12 @@ namespace neural {
 		std::string color;
 		// Доля площади детекции в зоне 0..1; 0 — достаточно одного пикселя
 		float threshold = 0.f;
+		// Класс модели, маска которого и есть зона на каждом кадре; -1 — зона рисуется в видеопотоках
+		int class_id = -1;
 	};
+
+	// Зона из класса: многоугольники видеопотоков для неё не учитываются
+	inline bool is_class_zone(const FZoneInfo& z) { return z.class_id >= 0; }
 
 	struct FNeuralExports {
 		std::string id;
