@@ -9,7 +9,9 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <dirent.h>
+#include <unistd.h>
 #include <cstring>
+#include <fstream>
 #endif
 
 namespace varan {
@@ -64,10 +66,36 @@ namespace varan {
                 return out;
             }
 
-            // Serial-порты: ttyUSB* и ttyACM* — под ними приходят USB-адаптеры
-            // CAN. Голые ttyS* не показываем: их на машине десятки и почти все
-            // мертвы, список станет нечитаемым.
+            // Консоли ядра через пробелы с пробелами по краям: " ttyFIQ0 tty1 "
+            std::string active_console() {
+                std::ifstream f("/sys/class/tty/console/active");
+                std::string line;
+                std::getline(f, line);
+                return " " + line + " ";
+            }
+
+            // Настоящий UART платы (ttyS6 после оверлея uart6-m1): у порта есть
+            // драйвер, и это не serial8250 — на нём висят пустые места ttyS0–ttyS3
+            // и подобные, которые не открываются. Консоль ядра занята, её не даём.
+            bool is_real_uart(const std::string& name, const std::string& console) {
+                if (console.find(" " + name + " ") != std::string::npos) {
+                    return false;
+                }
+                char target[256];
+                const std::string link = "/sys/class/tty/" + name + "/device/driver";
+                const ssize_t len = ::readlink(link.c_str(), target, sizeof(target) - 1);
+                if (len <= 0) {
+                    return false;
+                }
+                target[len] = '\0';
+                const char* slash = std::strrchr(target, '/');
+                return std::strcmp(slash ? slash + 1 : target, "serial8250") != 0;
+            }
+
+            // Serial-порты: ttyUSB* и ttyACM* — USB-адаптеры CAN и RS-485,
+            // ttyS* — только настоящие UART платы, иначе список забьют мёртвые места.
             json::array scan_serial() {
+                const std::string console = active_console();
                 json::array out;
                 DIR* d = ::opendir("/dev");
                 if (!d) {
@@ -76,7 +104,8 @@ namespace varan {
                 std::vector<std::string> names;
                 while (dirent* e = ::readdir(d)) {
                     const std::string n = e->d_name;
-                    if (starts_with(n, "ttyUSB") || starts_with(n, "ttyACM")) {
+                    if (starts_with(n, "ttyUSB") || starts_with(n, "ttyACM") ||
+                        (starts_with(n, "ttyS") && is_real_uart(n, console))) {
                         names.push_back(n);
                     }
                 }
