@@ -13,6 +13,7 @@ ROOT="$WORK/root"
 
 mkdir -p "$ROOT/opt/varan-updater" "$ROOT/lib/systemd/system" "$ROOT/DEBIAN"
 cp -r "$SRC/app" "$ROOT/opt/varan-updater/app"
+install -D -m 755 "$SRC/../status-leds/status-leds.py" "$ROOT/opt/varan-updater/leds/status-leds.py"
 find "$ROOT" -name __pycache__ -prune -exec rm -rf {} +
 printf '%s\n' "$VERSION" > "$ROOT/opt/varan-updater/VERSION"
 

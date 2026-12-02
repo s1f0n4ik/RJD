@@ -9,4 +9,18 @@ if [ "$1" = "configure" ]; then
 	if systemctl is-enabled --quiet update-master.service; then
 		systemctl restart update-master.service
 	fi
+
+	# Ручная установка индикации держит те же линии XS5: её место занимает varan-leds
+	if systemctl cat status-leds.service >/dev/null 2>&1; then
+		systemctl disable --now status-leds.service || true
+	fi
+	# Индикация включается один раз; выключенную в интерфейсе обновление не включает
+	mkdir -p /var/lib/varan-updater
+	if [ ! -e /var/lib/varan-updater/leds-default ]; then
+		systemctl enable varan-leds.service
+		touch /var/lib/varan-updater/leds-default
+	fi
+	if systemctl is-enabled --quiet varan-leds.service; then
+		systemctl restart varan-leds.service
+	fi
 fi

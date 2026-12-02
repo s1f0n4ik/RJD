@@ -1,0 +1,14 @@
+[Unit]
+Description=VARAN status LEDs on the SPARK board (XS5), Orange Pi 5 Max only
+After=docker.service update-minion.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/varan-updater/leds/status-leds.py
+# На другой плате скрипт выходит с кодом 0 и не перезапускается
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=varan-leds
+
+[Install]
+WantedBy=multi-user.target

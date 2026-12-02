@@ -68,7 +68,35 @@ class Master:
             ("POST", "/cancel"): self.cancel_update,
             ("POST", "/revert"): self.revert,
             ("GET", "/board-log"): self.board_log,
+            ("GET", "/machine"): self.machine,
+            ("POST", "/machine/leds"): lambda request: self._machine_command("/hardware/leds", {"on": bool(request.json().get("on"))}),
+            ("POST", "/machine/leds/test"): lambda request: self._machine_command("/hardware/leds/test", {}),
+            ("POST", "/machine/uart6"): lambda request: self._machine_command("/hardware/uart6", {"on": bool(request.json().get("on"))}),
+            ("POST", "/machine/reboot"): self.reboot_machine,
         }
+
+    # ── Машина мастера: железо отдаёт служба на этой же машине ──
+
+    def _local(self, method: str, path: str, body: Optional[dict] = None, timeout: float = 10) -> dict:
+        try:
+            return call(method, self.cfg.board_url("127.0.0.1", True) + path, body, timeout=timeout)
+        except Unreachable as e:
+            raise HttpError(502, f"Update service on this machine does not answer: {e}") from None
+
+    def machine(self, request: Optional[Request] = None) -> dict:
+        hardware = self._local("GET", "/hardware")
+        roles = self._local("GET", "/status").get("roles") or []
+        board = next((b for b in self.poll() if b["master"]), None)
+        return {**hardware, "roles": roles, "name": board["name"] if board else None, "ip": board["ip"] if board else None}
+
+    def _machine_command(self, path: str, body: dict) -> dict:
+        self._local("POST", path, body, timeout=30)
+        return self.machine()
+
+    def reboot_machine(self, request: Optional[Request] = None) -> dict:
+        if self.busy():
+            raise HttpError(409, "System update is running, reboot later")
+        return self._local("POST", "/hardware/reboot", {})
 
     def lock_state(self, request: Optional[Request] = None) -> dict:
         # Для блокировок мастера и плашки в верхней панели: без опроса плат

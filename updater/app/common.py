@@ -35,6 +35,15 @@ class Config:
     lost_after: float = 30
     poll_every: float = 1
     version: str = "dev"
+    # Железо машины: в проверках подменяются каталогами во временной папке
+    dt_dir: Path = Path("/proc/device-tree")
+    dev_dir: Path = Path("/dev")
+    proc_dir: Path = Path("/proc")
+    meminfo: Path = Path("/proc/meminfo")
+    boot_env: Path = Path("/boot/orangepiEnv.txt")
+    overlay_dir: Path = Path("/boot/dtb/rockchip/overlay")
+    leds_state: Path = Path("/run/varan-leds/state.json")
+    leds_script: Path = Path("/opt/varan-updater/leds/status-leds.py")
     # Подмена адресов плат для проверок: (ip, своя плата) -> базовый URL службы
     board_url_override: Optional[Callable[[str, bool], str]] = None
 

@@ -76,7 +76,9 @@ def main() -> None:
     mc_dir, updater_dir = Path(args.mc_dir), Path(args.updater_dir)
     contents = {
         "media-center": content_hash(mc_dir, [mc_dir / "media-center", *(mc_dir / "shaders").rglob("*")]),
-        "varan-updater": content_hash(updater_dir, list((updater_dir / "app").rglob("*.py"))),
+        # Пакет службы несёт и юниты debian/, и скрипт индикации из соседнего status-leds/
+        "varan-updater": content_hash(updater_dir.parent, [*(updater_dir / "app").rglob("*.py"), *(updater_dir / "debian").glob("*"),
+                                                           updater_dir.parent / "status-leds" / "status-leds.py"]),
     }
     before = {c["name"]: c.get("content") for c in (base or {}).get("components") or []}
     components = [{"name": image["name"].split("/", 1)[-1].rsplit(":", 1)[0], "role": role, "changed": not base or bool(image["shipped"])}

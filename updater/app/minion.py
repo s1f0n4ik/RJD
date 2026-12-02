@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 from app import package
 from app.common import ROLES, Config, OpLog, Runner, StepError, fmt_size, read_env, read_json, read_text, release_label, write_json
+from app.hardware import Hardware
 from app.web import HttpError, Request, Routes
 
 logger = logging.getLogger(__name__)
@@ -25,9 +26,10 @@ def _healthy(status: str) -> bool:
 
 # Служба на плате: приём файла, установка и откат по командам мастера
 class Minion:
-    def __init__(self, cfg: Config, run: Optional[Runner] = None):
+    def __init__(self, cfg: Config, run: Optional[Runner] = None, hardware: Optional[Hardware] = None):
         self.cfg = cfg
         self.run = run or Runner()
+        self.hardware = hardware or Hardware(cfg, self.run)
         self.lock = threading.Lock()
         self.package_dir = cfg.state_dir / "package"
         self.state_file = cfg.state_dir / "minion.json"
@@ -50,7 +52,26 @@ class Minion:
             ("POST", "/install"): self.install,
             ("POST", "/restore"): self.restore,
             ("POST", "/finish"): self.finish,
+            ("GET", "/hardware"): lambda request: self.hardware.info(),
+            ("POST", "/hardware/leds"): lambda request: self._hw(request, lambda body: self.hardware.set_leds(bool(body.get("on")))),
+            ("POST", "/hardware/leds/test"): lambda request: self._hw(request, lambda body: self.hardware.test_leds()),
+            ("POST", "/hardware/uart6"): lambda request: self._hw(request, lambda body: self.hardware.set_uart6(bool(body.get("on")))),
+            ("POST", "/hardware/reboot"): self.reboot,
         }
+
+    # ── Железо машины: команды только от мастера ──
+
+    def _hw(self, request: Request, action) -> dict:
+        self._allow(request)
+        return action(request.json())
+
+    def reboot(self, request: Request) -> dict:
+        self._allow(request)
+        with self.lock:
+            if self.op.get("state") == "running" or self.receiving:
+                raise HttpError(409, f"Operation {self.op.get('op') or 'receive'} is running, reboot later")
+        self.log.write("перезагрузка машины по команде мастера")
+        return self.hardware.reboot()
 
     # ── Сведения о плате ──
 

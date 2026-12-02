@@ -2,5 +2,5 @@
 set -e
 
 if [ "$1" = "remove" ]; then
-	systemctl disable --now update-master.service update-minion.service || true
+	systemctl disable --now update-master.service update-minion.service varan-leds.service || true
 fi
