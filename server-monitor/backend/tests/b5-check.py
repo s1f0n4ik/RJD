@@ -43,6 +43,30 @@ def check_render(root: Path) -> None:
     assert allowed(turn_external_ip="198.51.100.7") == (["allowed-peer-ip=198.51.100.7"], ["external-ip=198.51.100.7"])
     # Без relay- и внешнего адреса исключений нет: адрес управления 10.9.9.9 не открывается ретранслятору
     assert allowed() == ([], [])
+    # Порт и UDP-диапазон relay — из настроек (coturn рядом с другим coturn на том же хосте); по умолчанию прежние
+    def ports(**fields) -> list[str]:
+        settings = Settings(data_dir=root, static_dir=root, bind="", agents_port=1, portal_port=2, internal_port=3, **fields)
+        return [line for line in turn.render(settings).read_text(encoding="utf-8").splitlines()
+                if line.startswith(("listening-port=", "min-port=", "max-port="))]
+    assert ports() == ["listening-port=3478", "min-port=49160", "max-port=49200"]
+    assert ports(turn_port=3479, turn_relay_ports=(49400, 49440)) == ["listening-port=3479", "min-port=49400", "max-port=49440"]
+    saved = {name: os.environ.pop(name, None) for name in ("MONITOR_TURN_PORT", "MONITOR_TURN_RELAY_PORTS", "MONITOR_TURN_UPSTREAM", "MONITOR_DATA")}
+    try:
+        os.environ.update(MONITOR_DATA=str(root), MONITOR_TURN_PORT="3479", MONITOR_TURN_RELAY_PORTS="49400-49440")
+        loaded = config.load()
+        assert (loaded.turn_relay_ports, loaded.turn_upstream) == ((49400, 49440), ("127.0.0.1", 3479)), loaded
+        for bad in ("49440-49400", "49400", "a-b", "0-10"):
+            os.environ["MONITOR_TURN_RELAY_PORTS"] = bad
+            try:
+                config.load()
+                raise AssertionError(f"relay ports {bad!r} accepted")
+            except SystemExit:
+                pass
+    finally:
+        for name, value in saved.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
     settings = Settings(data_dir=root, static_dir=root, bind="", agents_port=1, portal_port=2, internal_port=3, ips=["192.0.2.10"])
     # Учётные данные машины по недельным окнам и ключу: в одном окне с тем же ключом — та же подпись (переподключение не
     # меняет ревизию пакетов плат), другой ключ — другая; срок 28–35 суток, новые — с началом следующего окна

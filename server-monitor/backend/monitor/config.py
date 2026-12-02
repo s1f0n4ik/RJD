@@ -28,13 +28,14 @@ class Settings:
     machine_url: str = ""
     # Офлайн-карта портала: файлы журнала машины (map/, tiles/russia.mbtiles)
     map_dir: Path = Path("/var/lib/monitor/journal")
-    # coturn: адрес и порт, которые видят платы и браузеры (пусто — домен или первый адрес сервера); внешний адрес
-    # для конфига; адрес relay самого coturn, если он не совпадает с внешним (coturn за NAT, стенд в Docker);
-    # куда сервер ведёт ретранслятор мастера (TCP)
+    # coturn: адрес и порт, которые видят платы и браузеры (пусто — домен или первый адрес сервера; на этом же порту
+    # слушает coturn); внешний адрес для конфига; адрес relay самого coturn, если он не совпадает с внешним (coturn за NAT,
+    # стенд в Docker); диапазон UDP-портов relay; куда сервер ведёт ретранслятор мастера (TCP)
     turn_host: str = ""
     turn_port: int = 3478
     turn_external_ip: str = ""
     turn_relay_ip: str = ""
+    turn_relay_ports: tuple[int, int] = (49160, 49200)
     turn_upstream: tuple[str, int] = ("127.0.0.1", 3478)
     # Наибольший файл релиза или профиля, который принимает портал
     upload_max: int = 8 << 30
@@ -59,6 +60,17 @@ def _port(name: str, default: int) -> int:
     if not 1 <= value <= 65535:
         raise SystemExit(f"{name}={value} is not a port")
     return value
+
+
+def _ports(name: str, default: tuple[int, int]) -> tuple[int, int]:
+    # «начало-конец», пусто — по умолчанию
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    low, _, high = value.partition("-")
+    if not (low.strip().isdigit() and high.strip().isdigit() and 1 <= int(low) <= int(high) <= 65535):
+        raise SystemExit(f"{name}={value} is not a port range")
+    return int(low), int(high)
 
 
 def _host(value: str) -> str:
@@ -91,6 +103,7 @@ def _endpoint(value: str, default: tuple[str, int]) -> tuple[str, int]:
 
 def load() -> Settings:
     data_dir = Path(os.environ.get("MONITOR_DATA", "/var/lib/monitor"))
+    turn_port = _port("MONITOR_TURN_PORT", 3478)
     settings = Settings(
         data_dir=data_dir,
         static_dir=Path(os.environ.get("MONITOR_STATIC", str(Path(__file__).resolve().parent.parent / "static"))),
@@ -100,10 +113,11 @@ def load() -> Settings:
         internal_port=_int("MONITOR_INTERNAL_PORT", 8444),
         map_dir=Path(os.environ.get("MONITOR_MAP_DIR", "/var/lib/monitor/journal")),
         turn_host=_host(os.environ.get("MONITOR_TURN_HOST", "")),
-        turn_port=_port("MONITOR_TURN_PORT", 3478),
+        turn_port=turn_port,
         turn_external_ip=os.environ.get("MONITOR_TURN_EXTERNAL_IP", "").strip(),
         turn_relay_ip=os.environ.get("MONITOR_TURN_RELAY_IP", "").strip(),
-        turn_upstream=_endpoint(os.environ.get("MONITOR_TURN_UPSTREAM", ""), ("127.0.0.1", 3478)),
+        turn_relay_ports=_ports("MONITOR_TURN_RELAY_PORTS", (49160, 49200)),
+        turn_upstream=_endpoint(os.environ.get("MONITOR_TURN_UPSTREAM", ""), ("127.0.0.1", turn_port)),
         upload_max=_int("MONITOR_UPLOAD_MAX", 8 << 30),
         journal_days=max(1, _int("MONITOR_JOURNAL_DAYS", 365)),
     )

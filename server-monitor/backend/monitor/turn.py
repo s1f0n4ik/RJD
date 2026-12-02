@@ -64,6 +64,9 @@ def render(settings: Settings) -> Path:
     text = (TEMPLATE.read_text(encoding="utf-8")
             .replace("@SECRET@", secret(settings.data_dir))
             .replace("@REALM@", realm(settings))
+            .replace("@PORT@", str(settings.turn_port))
+            .replace("@MIN_PORT@", str(settings.turn_relay_ports[0]))
+            .replace("@MAX_PORT@", str(settings.turn_relay_ports[1]))
             .replace("@ALLOWED@", allowed)
             .replace("@EXTERNAL@", "\n".join(addresses)))
     path = conf_dir / "turnserver.conf"

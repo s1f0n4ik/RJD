@@ -1,5 +1,6 @@
 # Сервер парка машин: приложение и coturn в сети хоста; данные, сертификаты и релизы — /var/lib/monitor
-# Наружу: 443/TCP (туннели агентов), 8443/TCP (портал), 3478/UDP+TCP и 49160-49200/UDP (coturn)
+# Наружу: 443/TCP (туннели агентов), 8443/TCP (портал), 3478/UDP+TCP и 49160-49200/UDP (coturn; меняются
+# MONITOR_TURN_PORT и MONITOR_TURN_RELAY_PORTS, если на хосте уже есть другой coturn)
 services:
   monitor:
     image: varan/server-monitor:${TAG:-latest}
@@ -12,11 +13,13 @@ services:
       - ${MONITOR_HOST_DATA:-/var/lib/monitor}:/var/lib/monitor
     environment:
       MONITOR_TURN_EXTERNAL_IP: ${MONITOR_TURN_EXTERNAL_IP:-}
-      # coturn для плат и браузеров: адрес (пусто — домен или первый адрес сервера) и порт, который они видят;
-      # relay-адрес coturn за NAT (пусто — внешний адрес); куда сервер ведёт ретранслятор мастера (пусто — 127.0.0.1:3478)
+      # coturn для плат и браузеров: адрес (пусто — домен или первый адрес сервера) и порт, который они видят (на нём же
+      # слушает coturn); relay-адрес coturn за NAT (пусто — внешний адрес); UDP-порты relay; куда сервер ведёт
+      # ретранслятор мастера (пусто — 127.0.0.1:<порт coturn>)
       MONITOR_TURN_HOST: ${MONITOR_TURN_HOST:-}
       MONITOR_TURN_PORT: ${MONITOR_TURN_PORT:-3478}
       MONITOR_TURN_RELAY_IP: ${MONITOR_TURN_RELAY_IP:-}
+      MONITOR_TURN_RELAY_PORTS: ${MONITOR_TURN_RELAY_PORTS:-49160-49200}
       MONITOR_TURN_UPSTREAM: ${MONITOR_TURN_UPSTREAM:-}
       # Журнал парка: сколько дней хранятся обнаружения машин
       MONITOR_JOURNAL_DAYS: ${MONITOR_JOURNAL_DAYS:-365}
@@ -46,7 +49,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "turnutils_stunclient -p 3478 127.0.0.1 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "turnutils_stunclient -p ${MONITOR_TURN_PORT:-3478} 127.0.0.1 >/dev/null 2>&1"]
       interval: 30s
       timeout: 5s
       retries: 3
