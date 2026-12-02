@@ -4,7 +4,7 @@ FROM python:3.12 AS compile
 RUN pip install --no-cache-dir "cython>=3.0" setuptools
 WORKDIR /compile
 COPY app/ ./app/
-RUN find app -name '*.py' -print0 | xargs -0 cythonize -i -3 \
+RUN find app -name '*.py' -print0 | xargs -0 cythonize -i -3 -X annotation_typing=False \
     && find app -name '*.py' -delete \
     && find app -name '*.c' -delete \
     && find app -name '*.pyc' -delete \

@@ -3,7 +3,7 @@ FROM python:3.12 AS compile
 RUN pip install --no-cache-dir "cython>=3.0" setuptools
 WORKDIR /compile
 COPY server.py .
-RUN cythonize -i -3 server.py \
+RUN cythonize -i -3 -X annotation_typing=False server.py \
     && rm server.py \
     && find . -name '*.c' -delete \
     && find . -name '*.so' -exec strip {} +
