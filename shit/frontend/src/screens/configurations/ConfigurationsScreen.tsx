@@ -1014,6 +1014,8 @@ export default function ConfigurationsScreen() {
                                     cameras={cameras}
                                     places={Object.keys(draft.place ?? {}).map((id) => ({ id, name: String(draft.place?.[id]?.name || id) }))}
                                     changedIds={changedModels}
+                                    profile={workspace.profile}
+                                    version={workspace.version.number}
                                     save={saveState}
                                     blocked={editLock || error}
                                     onRetry={() => {
