@@ -1,3 +1,15 @@
+# Наш код компилируется Cython в .so: в образ едет только скомпилированное
+FROM python:3.12 AS compile
+RUN pip install --no-cache-dir "cython>=3.0" setuptools
+WORKDIR /compile
+COPY app/ ./app/
+RUN find app -name '*.py' -print0 | xargs -0 cythonize -i -3 \
+    && find app -name '*.py' -delete \
+    && find app -name '*.c' -delete \
+    && find app -name '*.pyc' -delete \
+    && find app -type d -name __pycache__ -exec rm -rf {} + \
+    && find app -name '*.so' -exec strip {} +
+
 # Версия питона общая с остальными сервисами, чтобы слои базы переиспользовались
 FROM python:3.12-slim
 
@@ -22,11 +34,11 @@ COPY app/requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements.txt
 
-# Копируем весь код приложения
-COPY app/ ./app/
+# Скомпилированный код приложения
+COPY --from=compile /compile/app/ ./app/
 
 # Порт для FastAPI
 EXPOSE 8000
 
 # Запуск FastAPI с uvicorn
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--no-proxy-headers"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

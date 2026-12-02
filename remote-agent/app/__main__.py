@@ -12,6 +12,7 @@ from app.settings import DATA
 
 
 async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     key = MachineKey(DATA / "remote-key.pem")
     key.load_or_create()
     link = Link(DATA, key)
@@ -32,5 +33,6 @@ async def main() -> None:
         await asyncio.gather(link.run(), Relay(link).run(), delivery.run())
 
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-asyncio.run(main())
+if __name__ == "__main__":
+    # Запуск модулем (python -m app); в контейнере со скомпилированным кодом main() зовёт тонкий лаунчер в CMD
+    asyncio.run(main())

@@ -1,3 +1,15 @@
+# Наш код компилируется Cython в .so: в образ едет только скомпилированное
+FROM python:3.12 AS compile
+RUN pip install --no-cache-dir "cython>=3.0" setuptools
+WORKDIR /compile
+COPY app/ ./app/
+RUN find app -name '*.py' -print0 | xargs -0 cythonize -i -3 \
+    && find app -name '*.py' -delete \
+    && find app -name '*.c' -delete \
+    && find app -name '*.pyc' -delete \
+    && find app -type d -name __pycache__ -exec rm -rf {} + \
+    && find app -name '*.so' -exec strip {} +
+
 # Версия питона общая с остальными сервисами, чтобы слои базы переиспользовались
 FROM python:3.12-slim
 
@@ -8,6 +20,7 @@ COPY fetch-wstunnel.py /tmp/
 RUN python /tmp/fetch-wstunnel.py "$WSTUNNEL_VERSION" "$TARGETARCH" /usr/local/bin/wstunnel && rm /tmp/fetch-wstunnel.py
 
 WORKDIR /app
-COPY app/ ./app/
+COPY --from=compile /compile/app/ ./app/
 
-CMD ["python", "-m", "app"]
+# Точка входа дёргается явно: импорт скомпилированного app.__main__ и вызов main()
+CMD ["python", "-c", "from app.__main__ import main; main()"]

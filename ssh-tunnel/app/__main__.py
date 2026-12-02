@@ -154,6 +154,7 @@ class Watcher:
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     watcher = Watcher()
 
     def finish(*_) -> None:
@@ -167,5 +168,6 @@ def main() -> None:
         time.sleep(POLL_S)
 
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-main()
+if __name__ == "__main__":
+    # Запуск модулем (python -m app); в контейнере со скомпилированным кодом main() зовёт тонкий лаунчер в CMD
+    main()
