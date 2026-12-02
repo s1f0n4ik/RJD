@@ -129,6 +129,8 @@ def sync_page(conn: sqlite3.Connection, after: int, since: int, limit: int) -> d
         "started_at": r["started_at"], "ended_at": r["ended_at"],
         "gps": {"lat": r["lat"], "lon": r["lon"]} if r["gps_valid"] and r["lat"] is not None and r["lon"] is not None else None,
         "verdict": r["verdict"], "verdict_note": r["verdict_note"], "verdict_at": r["verdict_at"],
+        # Картинки журнала парка (C6): главный кадр есть — агент пришлёт его серверу по запросу
+        "frame": r["image_id"] is not None,
     } for r in rows]
     # Пачка неполная — всё после неё либо раньше since, либо ещё открыто: продолжать можно с наибольшего номера
     nxt = items[-1]["seq"] if len(items) == limit else max(top, after)

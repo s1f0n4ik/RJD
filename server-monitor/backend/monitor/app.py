@@ -16,6 +16,7 @@ from monitor import audit, auth, ca, maps, ssh
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
+from monitor.frames import FramesError
 from monitor.releases import Catalog, CatalogError
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,12 @@ class AcceptBody(BaseModel):
     host_name: str = Field(max_length=63)
     # Журнал парка (C3): сколько дней прошлого журнала машины прислать
     journal_days: int = Field(default=7, ge=0, le=365)
+
+
+class FramesBody(BaseModel):
+    # Картинки журнала (C6): папка на сервере и предел объёма, ГБ (0 — без предела)
+    dir: str = Field(max_length=500)
+    limit_gb: int
 
 
 class RequestBody(BaseModel):
@@ -337,6 +344,25 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
         # Журнал парка (C3): новые сверху; before_* — последняя показанная запись, следующая страница после неё
         before = (before_at, before_machine, before_id) if None not in (before_at, before_machine, before_id) else None
         return fleet.journal(machine, start, end, cls or None, zone or None, before, limit)
+
+    @router.get("/detections/{machine_id}/{det_id}/{started_at}.jpg")
+    async def detection_frame(machine_id: int, det_id: int, started_at: int, admin: dict = Depends(current_admin)):
+        # Картинка записи журнала (C6): содержимое по записи не меняется — браузер держит её у себя
+        path = fleet.frame_path(machine_id, det_id, started_at)
+        if not path or not Path(path).is_file():
+            raise HTTPException(404, "Frame not found")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    @router.get("/frames")
+    async def frames_storage(admin: dict = Depends(current_admin)) -> dict:
+        return fleet.frames.view()
+
+    @router.put("/frames")
+    async def put_frames_storage(body: FramesBody, admin: dict = Depends(current_admin)) -> dict:
+        try:
+            return fleet.frames.configure(admin, body.dir, body.limit_gb)
+        except FramesError as error:
+            raise HTTPException(400, str(error))
 
     @router.put("/machines/{machine_id}/auto-update")
     async def put_auto_update(machine_id: int, body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:

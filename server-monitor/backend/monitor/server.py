@@ -17,6 +17,7 @@ from monitor.app import create_app
 from monitor.config import Settings
 from monitor.db import Database, now_ms
 from monitor.fleet import Fleet
+from monitor.frames import Frames
 from monitor.front import Front, MachineUnavailable
 from monitor.releases import Catalog
 
@@ -155,7 +156,8 @@ class Monitor:
         ca.renew_if_needed(settings.data_dir, settings.domain, settings.ips)
         turn.render(settings)
         self.load_certs()
-        fleet = Fleet(self.db, settings.advertise, settings.machine_url, settings.journal_days)
+        fleet = Fleet(self.db, settings.advertise, settings.machine_url, settings.journal_days,
+                      Frames(self.db, settings.data_dir, settings.frames_roots))
         catalog = Catalog(settings, self.db, fleet)
         app = create_app(settings, self.db, fleet, own_ca=lambda: self.portal_own_ca, catalog=catalog)
         server = uvicorn.Server(uvicorn.Config(

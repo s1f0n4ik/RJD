@@ -61,6 +61,11 @@ def main() -> None:
     assert len(limited["items"]) == 2 and limited["next"] == limited["items"][-1]["seq"]
     late = page(journal, 0, since=t0 + 2000)
     assert sorted(i["id"] for i in late["items"]) == [ids[2], ids[3]] and late["next"] == late["max"], late
+    # Картинки журнала парка (C6): у записи с главным кадром — признак кадра
+    assert all(i["frame"] is False for i in late["items"])
+    journal.conn.execute("UPDATE detections SET image_id = 1 WHERE id = ?", [ids[3]])
+    journal.commit()
+    assert {i["id"]: i["frame"] for i in page(journal, 0, since=t0 + 2000)["items"]} == {ids[2]: False, ids[3]: True}
     journal.close()
 
     # Закрытые до появления номера изменения нумеруются при открытии, после выданных, по порядку id

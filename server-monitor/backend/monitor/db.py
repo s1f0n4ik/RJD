@@ -325,6 +325,16 @@ MIGRATIONS: list[str] = [
     ALTER TABLE profiles ADD COLUMN machine_id INTEGER;
     ALTER TABLE profiles ADD COLUMN direct_done INTEGER NOT NULL DEFAULT 0;
     """,
+    # C6: картинки журнала парка. frame: '' — у машины кадра нет, wait — есть, ещё не прислан, have — лежит в frame_path,
+    # gone — машина его уже удалила, dropped — удалён сервером сверх предела объёма. Записи, принятые до картинок, ждут
+    # кадр: у кого его нет, агент ответит gone
+    """
+    ALTER TABLE fleet_detections ADD COLUMN frame TEXT NOT NULL DEFAULT '';
+    ALTER TABLE fleet_detections ADD COLUMN frame_path TEXT NOT NULL DEFAULT '';
+    ALTER TABLE fleet_detections ADD COLUMN frame_bytes INTEGER NOT NULL DEFAULT 0;
+    UPDATE fleet_detections SET frame = 'wait';
+    CREATE INDEX fleet_detections_frame ON fleet_detections(machine_id, frame, started_at);
+    """,
 ]
 
 

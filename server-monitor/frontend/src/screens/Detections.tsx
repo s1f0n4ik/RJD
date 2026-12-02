@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Icon } from '@rjd/app/Icons';
+import { Modal } from '@rjd/app/Modal';
 import { Select } from '@rjd/app/Select';
-import { api } from '../api';
+import { useToast } from '@rjd/app/Toast';
+import { api, ApiError } from '../api';
 import { useFleet } from '../fleet';
-import { crd, date, type FleetDetection } from '../model';
+import { crd, date, frameUrl, sizeText, type FleetDetection, type FramesStorage } from '../model';
+import { useAlive } from './parts';
 
-// Журнал парка (C3, ADR 0010): закрытые обнаружения всех машин, новые сверху. Снимки кадров остаются на машинах —
-// по строке открывается карточка машины
+// Журнал парка (C3, ADR 0010): закрытые обнаружения всех машин, новые сверху. Картинка записи (C6) — главный кадр с рамкой,
+// его присылает машина; по миниатюре — крупно, по строке — карточка машины
 const PAGE = 100;
 const REFRESH_MS = 30_000;
 const DAY = 86_400_000;
@@ -34,9 +37,96 @@ export function ZoneTag({ d }: { d: FleetDetection }) {
     return <span className="tag"><i className="sw-col" style={{ background: d.zone.color || 'var(--fg-3)' }} />{d.zone.name || `зона ${d.zone.id}`}</span>;
 }
 
+// Картинка записи (C6): миниатюра открывает крупную, а не карточку машины; без картинки — место пустое
+export function FrameThumb({ d, onOpen }: { d: FleetDetection; onOpen: (d: FleetDetection) => void }) {
+    const [missing, setMissing] = useState(false);
+    if (!d.frame || missing) return <span className="sm-thumb is-empty" aria-hidden="true"><Icon name="img" size={14} /></span>;
+    return (
+        <button type="button" className="sm-thumb" aria-label="Открыть картинку" onClick={e => { e.stopPropagation(); onOpen(d); }}>
+            <img src={frameUrl(d)} alt="" loading="lazy" onError={() => setMissing(true)} />
+        </button>
+    );
+}
+
+export function FrameModal({ d, onClose }: { d: FleetDetection; onClose: () => void }) {
+    return (
+        <Modal title={`${d.class || 'Обнаружение'} · ${d.machine}`} onClose={onClose} size="mid" className="sm-frame-modal">
+            <div className="modal-b">
+                <img className="sm-frame" src={frameUrl(d)} alt="" />
+                <div className="sm-frame-meta"><span className="src">{detectionTime(d)}</span><ClassTag d={d} /><ZoneTag d={d} />
+                    <span>{d.camera || '—'}</span>
+                    {d.lat != null && d.lon != null ? <span className="mono">{crd(d.lat)}, {crd(d.lon)}</span> : null}</div>
+            </div>
+        </Modal>
+    );
+}
+
+// Где сервер хранит картинки журнала и сколько: папка на сервере или на подключённом диске, предел объёма
+function StorageModal({ storage, onClose, onDone }: { storage: FramesStorage; onClose: () => void; onDone: (s: FramesStorage) => void }) {
+    const toast = useToast();
+    const alive = useAlive();
+    const [dir, setDir] = useState(storage.dir);
+    const [limit, setLimit] = useState(String(storage.limit_gb));
+    const [busy, setBusy] = useState(false);
+    const limitOk = /^\d{1,6}$/.test(limit.trim());
+    const submit = async () => {
+        setBusy(true);
+        try {
+            onDone(await api<FramesStorage>('/frames', { method: 'PUT', json: { dir: dir.trim(), limit_gb: Number(limit.trim()) } }));
+        } catch (err) {
+            toast('Не сохранено', err instanceof ApiError ? err.detail : 'Сервер не ответил', 'err');
+            if (alive.current) setBusy(false);
+        }
+    };
+    return (
+        <Modal title="Хранилище картинок" onClose={onClose} className="sm-storage-modal"
+            footer={<><button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button>
+                <button className="btn btn--acc" disabled={busy || !dir.trim() || !limitOk} onClick={() => void submit()}>Сохранить</button></>}>
+            <form className="modal-b sm-form" onSubmit={e => { e.preventDefault(); if (dir.trim() && limitOk) void submit(); }}>
+                <div className="sm-f"><label htmlFor="fr-dir">Папка на сервере</label>
+                    <input id="fr-dir" className="inp mono" value={dir} maxLength={500} autoFocus onChange={e => setDir(e.target.value)} /></div>
+                <div className="sm-disks">
+                    {storage.disks.map(disk => {
+                        const path = disk.path === storage.roots[0] ? storage.default : `${disk.path}/rjd-frames`;
+                        return (
+                            <button key={disk.path} type="button" className={`sm-disk${dir.trim() === path ? ' is-on' : ''}`} onClick={() => setDir(path)}>
+                                <span className="mono">{disk.path}</span><span className="muted">свободно {sizeText(disk.free)} из {sizeText(disk.total)}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+                <div className="sm-f"><label htmlFor="fr-limit">Предел, ГБ</label>
+                    <input id="fr-limit" className="inp num" inputMode="numeric" value={limit} onChange={e => setLimit(e.target.value)} />
+                    <span className="hint">Сверх предела удаляются самые старые картинки; 0 — без предела</span></div>
+                <p className="hint">Уже сохранённые картинки остаются в прежней папке.</p>
+            </form>
+        </Modal>
+    );
+}
+
+function StorageLine({ storage, onEdit }: { storage: FramesStorage | null; onEdit: () => void }) {
+    if (!storage) return null;
+    return (
+        <span className="sm-storage">
+            {storage.problem ? <span className="sm-warn" title={storage.dir}><Icon name="warn" size={14} />Картинки не принимаются: {storage.problem}</span>
+                : <span className="muted" title={storage.dir}>Картинки: {sizeText(storage.used)}{storage.limit_gb ? ` из ${storage.limit_gb} ГБ` : ''}</span>}
+            <button className="btn btn--sm btn--ghost" onClick={onEdit}>Хранилище</button>
+        </span>
+    );
+}
+
 export function Detections() {
     const { machines } = useFleet();
     const navigate = useNavigate();
+    const [open, setOpen] = useState<FleetDetection | null>(null);
+    const [storage, setStorage] = useState<FramesStorage | null>(null);
+    const [editing, setEditing] = useState(false);
+    const loadStorage = useCallback(() => { api<FramesStorage>('/frames').then(setStorage, () => undefined); }, []);
+    useEffect(() => {
+        loadStorage();
+        const timer = window.setInterval(() => { if (!document.hidden) loadStorage(); }, REFRESH_MS);
+        return () => window.clearInterval(timer);
+    }, [loadStorage]);
     const [machine, setMachine] = useState('');
     const [period, setPeriod] = useState('7');
     const [cls, setCls] = useState('');
@@ -83,6 +173,7 @@ export function Detections() {
                     <div className="sm-panel-h sm-journal-h">
                         <h3>Обнаружения парка</h3>
                         {page ? <span className="muted num">{page.total}</span> : null}
+                        <StorageLine storage={storage} onEdit={() => setEditing(true)} />
                         <span className="spacer" />
                         {failed ? <button className="btn btn--sm btn--ghost sm-warn" onClick={() => void load()}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
                         <Select value={machine} onChange={setMachine} className="sm-audit-sel"
@@ -92,17 +183,18 @@ export function Detections() {
                         <Select value={zone} onChange={setZone} className="sm-audit-sel" options={option(page?.zones, 'все зоны')} />
                     </div>
                     <table className="tab">
-                        <thead><tr><th>Время</th><th>Машина</th><th>Класс</th><th>Зона</th><th className="c-hide">Камера</th><th className="c-hide">Координаты</th><th>Оценка</th></tr></thead>
+                        <thead><tr><th className="sm-thumb-col">Кадр</th><th>Время</th><th>Машина</th><th>Класс</th><th>Зона</th><th className="c-hide">Камера</th><th className="c-hide">Координаты</th><th>Оценка</th></tr></thead>
                         <tbody>
-                            {items === null ? <tr><td colSpan={7}>{failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />}</td></tr>
+                            {items === null ? <tr><td colSpan={8}>{failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />}</td></tr>
                                 : !items.length ? (
-                                    <tr><td colSpan={7} className="muted">
+                                    <tr><td colSpan={8} className="muted">
                                         Обнаружений нет. Машины присылают закрытые обнаружения сами; сервер хранит их {page?.days ?? 365} дней.
                                     </td></tr>
                                 ) : items.map(d => {
                                     const verdict = VERDICT[d.verdict] ?? VERDICT.unverified;
                                     return (
                                         <tr key={`${d.machine_id}:${d.id}:${d.started_at}`} className="sm-click" onClick={() => navigate(`/machines/${d.machine_id}`)}>
+                                            <td className="sm-thumb-col"><FrameThumb d={d} onOpen={setOpen} /></td>
                                             <td className="src">{detectionTime(d)}</td>
                                             <td className="nm">{d.machine}</td>
                                             <td><ClassTag d={d} /></td>
@@ -122,6 +214,9 @@ export function Detections() {
                     ) : null}
                 </section>
             </div>
+            {open ? <FrameModal d={open} onClose={() => setOpen(null)} /> : null}
+            {editing && storage ? <StorageModal storage={storage} onClose={() => setEditing(false)}
+                onDone={next => { setStorage(next); setEditing(false); }} /> : null}
         </section>
     );
 }

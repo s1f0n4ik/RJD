@@ -75,6 +75,7 @@ def entry(item: dict, cameras: dict, palette: dict) -> Optional[dict]:
         "lat": lat if lat is not None and lon is not None else None, "lon": lon if lat is not None and lon is not None else None,
         "verdict": _text(item.get("verdict"), TEXT["verdict"]), "verdict_note": _text(item.get("verdict_note"), TEXT["verdict_note"]),
         "verdict_at": _int(item.get("verdict_at")),
+        "frame": item.get("frame") is True,
     }
 
 
@@ -100,7 +101,8 @@ class JournalSync:
             self.acked = seq
             self.ack.set()
 
-    async def _palette(self, items: list) -> dict:
+    async def palette(self, items: list) -> dict:
+        # Цвета классов и зон конфигураций, на которых сделаны записи; нужны и картинкам (C6)
         found = {}
         for device, config in {(i.get("device_id"), i.get("config_id")) for i in items}:
             if not isinstance(device, str) or not isinstance(config, str) or not device or not config:
@@ -133,7 +135,7 @@ class JournalSync:
             raw = [i for i in report._list(answer.get("items")) if isinstance(i, dict)]
             items = []
             if raw:
-                palette, cameras = await self._palette(raw), self._cameras()
+                palette, cameras = await self.palette(raw), self._cameras()
                 items = [e for e in (entry(i, cameras, palette) for i in raw) if e]
             if not items and nxt == after:
                 await asyncio.sleep(IDLE_S)

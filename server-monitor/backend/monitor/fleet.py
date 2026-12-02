@@ -1,6 +1,8 @@
 # Парк машин: живые соединения агентов по ключу, заявки, карточки, снимки состояния и неполадки, события для портала
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import math
@@ -11,6 +13,7 @@ from typing import Optional
 
 from monitor import audit
 from monitor.db import Database, now_ms
+from monitor.frames import FRAME_MAX, Frames
 from monitor.release_files import current_files, offer_view, release_key, versions
 
 logger = logging.getLogger(__name__)
@@ -169,6 +172,9 @@ def clean_request(value) -> Optional[dict]:
 
 
 JOURNAL_BATCH_MAX = 500
+# Картинки журнала (C6): сколько записей выдаётся агенту за раз; base64 картинки не больше её предела
+FRAMES_BATCH = 20
+FRAME_B64_MAX = (FRAME_MAX + 2) // 3 * 4
 COLOR_RE = re.compile(r"#[0-9a-fA-F]{3,8}")
 
 
@@ -188,7 +194,9 @@ def clean_detection(item) -> Optional[tuple]:
             color(item.get("color")), _text(item.get("camera"), 80), zone_id, _text(zone.get("name"), 80) if zone_id else "",
             _int(zone.get("priority"), 0, 2 ** 31) if zone_id else None, color(zone.get("color")) if zone_id else "",
             place["lat"] if place else None, place["lon"] if place else None, _text(item.get("verdict"), 20),
-            _text(item.get("verdict_note"), 500), _int(item.get("verdict_at"), 0, TIME_MAX))
+            _text(item.get("verdict_note"), 500), _int(item.get("verdict_at"), 0, TIME_MAX),
+            # C6: у машины есть кадр обнаружения — сервер попросит картинку
+            "wait" if item.get("frame") is True else "")
 
 
 def load_object(text) -> Optional[dict]:
@@ -347,11 +355,14 @@ def view_rank(view: dict) -> int:
 
 
 class Fleet:
-    def __init__(self, db: Database, advertised: list[str], machine_url: str = "", journal_days: int = 365):
+    def __init__(self, db: Database, advertised: list[str], machine_url: str = "", journal_days: int = 365,
+                 frames: Optional[Frames] = None):
         self.db = db
         # Журнал парка (C3): срок хранения обнаружений и время последней чистки
         self.journal_days = journal_days
         self._journal_cleaned = 0
+        # Картинки журнала (C6); без своих настроек — папка frames рядом с базой
+        self.frames = frames or Frames(db, db.path.parent)
         # Адрес машины на портале с подстановкой {host}; пусто — без домена
         self.machine_url = machine_url
         # Адреса сервера для пула агентов: «host:port» по домену и IP
@@ -645,24 +656,80 @@ class Fleet:
                 return
             tx.executemany(
                 "INSERT INTO fleet_detections(machine_id, det_id, started_at, ended_at, class, superclass, color, camera, zone_id, "
-                "zone_name, zone_priority, zone_color, lat, lon, verdict, verdict_note, verdict_at, received_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(machine_id, det_id, started_at) DO UPDATE SET "
+                "zone_name, zone_priority, zone_color, lat, lon, verdict, verdict_note, verdict_at, frame, received_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(machine_id, det_id, started_at) DO UPDATE SET "
                 "ended_at=excluded.ended_at, class=excluded.class, superclass=excluded.superclass, color=excluded.color, "
                 "camera=excluded.camera, zone_id=excluded.zone_id, zone_name=excluded.zone_name, zone_priority=excluded.zone_priority, "
                 "zone_color=excluded.zone_color, lat=excluded.lat, lon=excluded.lon, verdict=excluded.verdict, "
-                "verdict_note=excluded.verdict_note, verdict_at=excluded.verdict_at, received_at=excluded.received_at", rows)
+                "verdict_note=excluded.verdict_note, verdict_at=excluded.verdict_at, received_at=excluded.received_at, "
+                # Поздняя оценка не трогает уже решённую судьбу картинки
+                "frame=CASE WHEN fleet_detections.frame IN ('have', 'gone', 'dropped') THEN fleet_detections.frame ELSE excluded.frame END",
+                rows)
             tx.execute("UPDATE machines SET journal_seq=? WHERE id=?", (seq, conn.machine_id))
         conn.send({"t": "detections_ack", "seq": seq})
         if rows:
             self.publish("detections")
 
+    # ── Картинки журнала (C6): агент просит очередь, когда ему не мешают обновления и удалённый доступ; сервер выдаёт
+    # записи этой машины без картинки, новые первыми, пока папка доступна ──
+
+    def frames_next(self, conn: Conn) -> None:
+        if not conn.machine_id or not self.current(conn):
+            return
+        trouble = self.frames.problem()
+        rows = [] if trouble else self.db.query(
+            "SELECT det_id, started_at FROM fleet_detections WHERE machine_id=? AND frame='wait' ORDER BY started_at DESC LIMIT ?",
+            (conn.machine_id, FRAMES_BATCH))
+        conn.send({"t": "frames_want", "items": [{"id": r["det_id"], "started_at": r["started_at"]} for r in rows],
+                   **({"reason": trouble} if trouble else {})}, key="frames_want")
+
+    def frame(self, conn: Conn, message: dict) -> None:
+        # Картинка записи или «у машины её больше нет»; ответ агенту — принята ли, чтобы он не слал её снова
+        det_id, started = _int(message.get("id"), 0, 2 ** 62), _int(message.get("started_at"), 0, TIME_MAX)
+        if not conn.machine_id or det_id is None or started is None or not self.current(conn):
+            return
+        key = (conn.machine_id, det_id, started)
+        row = self.db.one("SELECT frame FROM fleet_detections WHERE machine_id=? AND det_id=? AND started_at=?", key)
+        ok = False
+        if row is None or row["frame"] != "wait":
+            ok = True
+        elif message.get("gone") is True:
+            with self.db.tx() as tx:
+                tx.execute("UPDATE fleet_detections SET frame='gone' WHERE machine_id=? AND det_id=? AND started_at=? AND frame='wait'", key)
+            ok = True
+        elif isinstance(message.get("jpeg"), str) and len(message["jpeg"]) <= FRAME_B64_MAX:
+            try:
+                path, size = self.frames.store(*key, base64.b64decode(message["jpeg"], validate=True))
+            except (ValueError, binascii.Error, OSError) as error:
+                logger.warning("Frame %s of machine %s is not stored: %s", det_id, conn.machine_id, error)
+            else:
+                with self.db.tx() as tx:
+                    stored = tx.execute("UPDATE fleet_detections SET frame='have', frame_path=?, frame_bytes=? "
+                                        "WHERE machine_id=? AND det_id=? AND started_at=? AND frame='wait'", (path, size, *key)).rowcount
+                if stored:
+                    self.frames.added(size)
+                    self.frames.enforce()
+                    self.publish("detections")
+                ok = True
+        conn.send({"t": "frame_ack", "id": det_id, "started_at": started, "ok": ok})
+
+    def frame_path(self, machine_id: int, det_id: int, started_at: int) -> Optional[str]:
+        row = self.db.one("SELECT frame_path FROM fleet_detections WHERE machine_id=? AND det_id=? AND started_at=? AND frame='have'",
+                          (machine_id, det_id, started_at))
+        return row["frame_path"] if row else None
+
     def clean_journal(self) -> None:
-        # Раз в час: обнаружения старше срока хранения удаляются
+        # Раз в час: обнаружения старше срока хранения удаляются вместе с картинками; объём картинок пересчитывается
         if time.monotonic() - self._journal_cleaned < 3600 and self._journal_cleaned:
             return
         self._journal_cleaned = time.monotonic()
+        edge = now_ms() - self.journal_days * 86_400_000
         with self.db.tx() as tx:
-            gone = tx.execute("DELETE FROM fleet_detections WHERE started_at < ?", (now_ms() - self.journal_days * 86_400_000,)).rowcount
+            files = tx.execute("SELECT frame_path, frame_bytes FROM fleet_detections WHERE started_at < ? AND frame='have'", (edge,)).fetchall()
+            gone = tx.execute("DELETE FROM fleet_detections WHERE started_at < ?", (edge,)).rowcount
+        self.frames.remove(files)
+        self.frames.recount()
+        self.frames.enforce()
         if gone:
             logger.info("Fleet journal: %s detections older than %s days removed", gone, self.journal_days)
 
@@ -696,7 +763,7 @@ class Fleet:
                 "zone": {"id": row["zone_id"], "name": row["zone_name"], "priority": row["zone_priority"], "color": row["zone_color"] or None}
                 if row["zone_id"] else None,
                 "lat": row["lat"], "lon": row["lon"], "verdict": row["verdict"], "verdict_note": row["verdict_note"],
-                "verdict_at": row["verdict_at"],
+                "verdict_at": row["verdict_at"], "frame": row["frame"] == "have",
             })
         base = f"WHERE {' AND '.join(filters)}" if filters else ""
         filter_args = args[:len(filters)]
@@ -904,9 +971,12 @@ class Fleet:
             row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
             if not row:
                 raise FleetError("Machine not found", 404)
+            # Журнал карточки уходит каскадом, картинки — файлами после записи
+            files = tx.execute("SELECT frame_path, frame_bytes FROM fleet_detections WHERE machine_id=? AND frame='have'", (machine_id,)).fetchall()
             tx.execute("DELETE FROM machines WHERE id=?", (machine_id,))
             audit.insert(tx, "machine_delete", admin, machine_id, name=display_name(machine_identity(row), row["host_name"]),
                          host_name=row["host_name"])
+        self.frames.remove(files)
         # Ключ удалённой карточки при следующем подключении станет новой заявкой
         self._drop(row["key_fp"])
         self.publish("machines")

@@ -41,6 +41,8 @@ class Settings:
     upload_max: int = 8 << 30
     # Журнал парка (C3): сколько дней сервер хранит обнаружения машин
     journal_days: int = 365
+    # Картинки журнала (C6): где ещё, кроме каталога данных, администратор может выбрать папку — диски хоста
+    frames_roots: tuple[Path, ...] = ()
 
     @property
     def db_path(self) -> Path:
@@ -120,6 +122,7 @@ def load() -> Settings:
         turn_upstream=_endpoint(os.environ.get("MONITOR_TURN_UPSTREAM", ""), ("127.0.0.1", turn_port)),
         upload_max=_int("MONITOR_UPLOAD_MAX", 8 << 30),
         journal_days=max(1, _int("MONITOR_JOURNAL_DAYS", 365)),
+        frames_roots=tuple(Path(p.strip()) for p in os.environ.get("MONITOR_FRAMES_ROOTS", "/mnt").split(",") if p.strip().startswith("/")),
     )
     server = read_server(data_dir)
     settings.domain = str(server.get("domain") or "").strip().lower().rstrip(".")

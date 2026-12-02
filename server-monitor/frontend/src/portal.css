@@ -331,3 +331,22 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 .tab tr.sm-click{cursor:pointer}
 .tab tr.sm-click:hover td{background:var(--panel-2)}
 .tab td .tag{white-space:nowrap}
+/* Картинки журнала (C6): миниатюра 16:9 открывает крупную; пустое место — у записи без картинки */
+.sm-thumb{display:inline-flex;align-items:center;justify-content:center;width:64px;aspect-ratio:16/9;flex:0 0 64px;padding:0;
+  border:1px solid var(--line);border-radius:4px;background:var(--panel-2);overflow:hidden;color:var(--fg-3);cursor:zoom-in}
+.sm-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.sm-thumb.is-empty{cursor:default;opacity:.5}
+button.sm-thumb:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tab .sm-thumb-col{width:80px}
+.tab td.sm-thumb-col{padding-top:4px;padding-bottom:4px}
+.sm-li.sm-li-det{align-items:center}
+.sm-frame{display:block;max-width:min(640px,100%);max-height:70vh;margin:0 auto;border-radius:6px}
+.sm-frame-meta{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding-top:10px;font-size:12.5px;color:var(--fg-2)}
+.sm-storage{display:inline-flex;align-items:center;gap:8px;font-size:12.5px}
+.sm-storage .sm-warn{display:inline-flex;align-items:center;gap:6px}
+.modal.sm-storage-modal{--modal-w:520px}
+.sm-disks{display:flex;flex-direction:column;gap:4px}
+.sm-disk{display:flex;justify-content:space-between;gap:12px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;
+  background:none;font:inherit;font-size:12.5px;color:var(--fg);text-align:left;cursor:pointer}
+.sm-disk:hover{background:var(--panel-2)}
+.sm-disk.is-on{border-color:var(--acc)}

@@ -57,6 +57,7 @@ export function auditText(a: AuditItem): string {
         case 'profile_ceiling': return d.ceiling ? `потолок версии системы r${Number(d.revision) || '?'} профиля «${str(d.name)}»: ${str(d.ceiling)}`
             : `снят потолок версии системы r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;
         case 'profile_weights': return `заменены веса: профиль «${str(d.name)}» r${Number(d.revision) || '?'} из r${Number(d.source) || '?'} (${str(d.note)})`;
+        case 'frames_storage': return `хранилище картинок журнала: ${str(d.dir)}, предел ${Number(d.limit_gb) ? `${Number(d.limit_gb)} ГБ` : 'не задан'}`;
         default: return a.action;
     }
 }

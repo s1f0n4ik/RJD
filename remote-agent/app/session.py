@@ -8,7 +8,7 @@ import logging
 import time
 from typing import Optional
 
-from app import entrance, ice, journal, report, tunnel
+from app import entrance, frames, ice, journal, report, tunnel
 from app.settings import signature, split_server
 
 logger = logging.getLogger(__name__)
@@ -104,6 +104,8 @@ class Session:
         self._card_new = asyncio.Event()
         # Досылка журнала парка (C3): ждёт курсора от сервера
         self.journal = journal.JournalSync(self)
+        # Картинки журнала (C6): после курсора журнала, с паузой на удалённый доступ и обновления
+        self.frames = frames.FrameSync(self)
         # Фаза: hello → auth (подпись отправлена) → open (welcome принят) → ended (сервер завершил сеанс)
         self.phase = "hello"
         self.state = "connecting"
@@ -201,6 +203,10 @@ class Session:
                 self.journal.on_start(message)
         elif kind == "detections_ack":
             self.journal.on_ack(message)
+        elif kind == "frames_want":
+            self.frames.on_want(message)
+        elif kind == "frame_ack":
+            self.frames.on_ack(message)
         elif kind == "ice":
             # Учётные данные coturn сервера для плат — только принятой машине
             parsed = ice.parse(message)
@@ -297,7 +303,7 @@ class Session:
             tasks = [asyncio.create_task(self._dispatch()), asyncio.create_task(self._heartbeat()),
                      asyncio.create_task(self._report()), asyncio.create_task(self._watch_settings()),
                      asyncio.create_task(self._apply_servers()), asyncio.create_task(self._apply_card()),
-                     asyncio.create_task(self.journal.run())]
+                     asyncio.create_task(self.journal.run()), asyncio.create_task(self.frames.run())]
             if self.state == "wait":
                 # Ключ машины не привязан ни к одной карточке сервера: карточка снова правится на месте
                 tasks.append(asyncio.create_task(self._forget_card()))

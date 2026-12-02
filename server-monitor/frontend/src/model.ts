@@ -108,6 +108,14 @@ export interface FleetDetection {
     class: string; superclass: string; color: string; camera: string;
     zone: { id: number; name: string; priority: number | null; color: string | null } | null;
     lat: number | null; lon: number | null; verdict: string; verdict_note: string; verdict_at: number | null;
+    // C6: на сервере лежит картинка записи — главный кадр с рамкой, до 640 px
+    frame?: boolean;
+}
+export const frameUrl = (d: FleetDetection) => `/_monitor/api/detections/${d.machine_id}/${d.id}/${d.started_at}.jpg`;
+// Хранилище картинок журнала на сервере (C6)
+export interface FramesStorage {
+    dir: string; default: string; limit_gb: number; used: number; total: number | null; free: number | null;
+    problem: string | null; roots: string[]; disks: { path: string; total: number; free: number }[];
 }
 export const CARD_LABELS: [keyof CardFields, string][] = [['series', 'Вид'], ['serial', 'Заводской номер'], ['imei', 'IMEI']];
 

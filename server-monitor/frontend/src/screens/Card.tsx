@@ -10,7 +10,7 @@ import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
 import { CARD_LABELS, compareReleases, crd, date, dotTone, dur, fileText, profileText, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, versionText, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
-import { ClassTag, ZoneTag } from './Detections';
+import { ClassTag, FrameModal, FrameThumb, ZoneTag } from './Detections';
 import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
 
 // Мини-карта тянет MapLibre: отдельный кусок сборки, грузится с первой карточкой с координатами
@@ -583,13 +583,15 @@ function DetectionsPanel({ m, day }: { m: Machine; day: number | null }) {
     const { updatedAt } = useFleet();
     const loaded = useSerialLoad(`det:${m.id}`, () => api<{ items: FleetDetection[] }>(`/detections?machine=${m.id}&limit=8`).then(body => body.items), updatedAt);
     const items = loaded.data;
+    const [open, setOpen] = useState<FleetDetection | null>(null);
     return (
         <Panel title="Обнаружения" end={`за сутки: ${day ?? 'нет данных'}`}>
             <div className="sm-list">
                 {items === null ? <div className="sm-li muted">{loaded.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>
                     : !items.length ? <div className="sm-li muted">Машина ещё не прислала обнаружений</div>
                         : items.map(d => (
-                            <div key={`${d.id}:${d.started_at}`} className="sm-li">
+                            <div key={`${d.id}:${d.started_at}`} className="sm-li sm-li-det">
+                                <FrameThumb d={d} onOpen={setOpen} />
                                 <span className="tm">{when(d.started_at)}</span>
                                 <span className="w"><span><ClassTag d={d} /> {d.zone ? <ZoneTag d={d} /> : null}</span>
                                     <small>{d.camera}{d.lat != null && d.lon != null ? ` · ${crd(d.lat)}, ${crd(d.lon)}` : ''}</small></span>
@@ -597,6 +599,7 @@ function DetectionsPanel({ m, day }: { m: Machine; day: number | null }) {
                         ))}
             </div>
             <div style={{ paddingTop: 8 }}><button className="btn btn--sm btn--ghost" onClick={() => navigate('/detections')}>Все обнаружения парка</button></div>
+            {open ? <FrameModal d={open} onClose={() => setOpen(null)} /> : null}
         </Panel>
     );
 }

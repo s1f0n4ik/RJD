@@ -7,6 +7,8 @@ COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements.txt
 
+# Шрифт подписи на картинках журнала парка (C6): кириллица в именах классов
+COPY fonts/ ./fonts/
 COPY app/ ./app/
 
 CMD ["python", "-m", "app"]

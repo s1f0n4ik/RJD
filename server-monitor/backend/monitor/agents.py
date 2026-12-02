@@ -96,6 +96,10 @@ class Agents:
                 self.fleet.card_applied(conn, message)
             elif kind == "detections":
                 self.fleet.detections(conn, message)
+            elif kind == "frames_next":
+                self.fleet.frames_next(conn)
+            elif kind == "frame":
+                self.fleet.frame(conn, message)
             elif self.on_ctl:
                 self.on_ctl(conn, message)
             else:
