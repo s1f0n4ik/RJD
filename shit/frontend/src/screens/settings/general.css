@@ -30,6 +30,10 @@
 .gs-kv .kv .k{flex-basis:150px}
 .gs-kv .kv .v{display:flex;align-items:center;gap:8px;min-width:0}
 .gs-kv .kv .v .tag{font-family:var(--ui)}
+.gs-kv .kv .v small{font-family:var(--ui);font-size:12px;color:var(--fg-3);line-height:1.4}
+.gs-seg{flex:none;padding:2px}
+.gs-seg button{min-height:24px;padding:0 10px;font-size:12px}
+.gs-seg button[disabled]{cursor:not-allowed}
 .gs-screen .banner{line-height:1.5}
 .gs-screen .banner.is-warn{border-color:var(--warn-edge);background:var(--surface);box-shadow:inset 3px 0 0 var(--warn);color:var(--warn)}
 .gs-screen .banner .bt{display:flex;flex-direction:column;gap:2px;min-width:0}

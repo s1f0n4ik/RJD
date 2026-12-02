@@ -55,6 +55,7 @@ class Minion:
             ("GET", "/hardware"): lambda request: self.hardware.info(),
             ("POST", "/hardware/leds"): lambda request: self._hw(request, lambda body: self.hardware.set_leds(bool(body.get("on")))),
             ("POST", "/hardware/leds/test"): lambda request: self._hw(request, lambda body: self.hardware.test_leds()),
+            ("POST", "/hardware/leds/level"): lambda request: self._hw(request, lambda body: self.hardware.set_level(bool(body.get("active_low")))),
             ("POST", "/hardware/uart6"): lambda request: self._hw(request, lambda body: self.hardware.set_uart6(bool(body.get("on")))),
             ("POST", "/hardware/reboot"): self.reboot,
         }

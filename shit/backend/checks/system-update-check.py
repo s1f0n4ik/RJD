@@ -109,10 +109,11 @@ async def run() -> None:
         assert (await api.get("/api/update/machine", headers=viewer)).status_code == 403
         assert (await api.post("/api/update/machine/reboot", headers=viewer)).status_code == 403
         assert (await api.get("/api/update/machine", headers=admin)).json()["path"] == "/machine"
-        for path, body in (("/machine/leds", {"on": False}), ("/machine/uart6", {"on": True})):
+        for path, body in (("/machine/leds", {"on": False}), ("/machine/uart6", {"on": True}), ("/machine/leds/level", {"active_low": True})):
             assert (await api.post(f"/api/update{path}", json=body, headers=admin)).status_code == 200
             assert fake.requests[-1]["path"] == path and fake.requests[-1]["size"] == len(json.dumps(body).encode()), fake.requests[-1]
         assert (await api.post("/api/update/machine/uart6", json={}, headers=admin)).status_code == 422
+        assert (await api.post("/api/update/machine/leds/level", json={}, headers=admin)).status_code == 422
         for path in ("/machine/leds/test", "/machine/reboot"):
             assert (await api.post(f"/api/update{path}", headers=admin)).status_code == 200 and fake.requests[-1]["path"] == path
 

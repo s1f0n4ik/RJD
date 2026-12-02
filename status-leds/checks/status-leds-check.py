@@ -33,7 +33,8 @@ def check_patterns() -> None:
     assert [at("camera_lost", t) for t in (0.1, 0.4, 0.7, 1.1, 1.7)] == [(True, True), (False, True), (False, False), (False, True), (False, False)]
     assert [at("slots", t) for t in (0.1, 0.3, 0.6, 0.8)] == [(True, True), (False, False), (False, True), (False, False)]
     assert [at("cameras_up", t) for t in (0.1, 0.3, 0.6, 0.8)] == [(True, False), (False, False), (True, False), (False, False)]
-    assert [at("ok", t) for t in (0.1, 0.5, 1.5, 2.1)] == [(False, False), (True, False), (True, False), (False, False)]
+    # Норма: LED_0 вспыхивает на 0,2 с раз в 2 с, LED_1 не горит
+    assert [at("ok", t) for t in (0.1, 0.5, 1.5, 2.1)] == [(True, False), (False, False), (False, False), (True, False)]
     assert set(leds.PATTERNS) == {"update", "boot", "mc_down", "containers", "camera_lost", "cameras_up", "slots", "ok"}
 
 
@@ -194,6 +195,22 @@ def check_gpio_abi() -> None:
     fields = leds.HANDLE_REQUEST.unpack(leds.handle_request((7, 30)))
     assert fields[:3] == (7, 30, 0) and fields[64] == leds.GPIOHANDLE_REQUEST_OUTPUT, fields[:3]
     assert fields[129].rstrip(b"\0") == b"varan-leds" and fields[130] == 2 and fields[131] == 0
+    # Низкий уровень: ядро переворачивает значения, флаги OUTPUT | ACTIVE_LOW
+    fields = leds.HANDLE_REQUEST.unpack(leds.handle_request((7, 30), True))
+    assert fields[64] == 0b110 and fields[65:129] == (0,) * 64, fields[64]
+
+
+def check_active_low(root: Path) -> None:
+    cfg = leds.Config(settings_file=root / "leds.json")
+    assert not leds.active_low(cfg)
+    cfg.settings_file.write_text('{"active_low": true}', encoding="utf-8")
+    assert leds.active_low(cfg)
+    cfg.settings_file.write_text('{"active_low": false}', encoding="utf-8")
+    assert not leds.active_low(cfg)
+    # Испорченный файл — высокий уровень, как на SPARK
+    for broken in ("{", "[1]", '"x"'):
+        cfg.settings_file.write_text(broken, encoding="utf-8")
+        assert not leds.active_low(cfg), broken
 
 
 def check_master_only() -> None:
@@ -241,6 +258,8 @@ def main() -> None:
         check_collect(Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         check_supported_and_state(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        check_active_low(Path(tmp))
     check_fake_leds()
     print("status-leds check: ok")
 

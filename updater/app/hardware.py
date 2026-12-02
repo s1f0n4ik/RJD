@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from app.common import Config, Runner, read_json, read_text
+from app.common import Config, Runner, read_json, read_text, write_json
 from app.web import HttpError
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,8 @@ SUPPORTED_MODEL = "Orange Pi 5 Max"
 MODEL_NAMES = ("Orange Pi 5 Max", "OPi 5 Max")
 LEDS_UNIT = "varan-leds"
 LEDS_CONSUMER = "varan-leds"
+# Уровень выходов XS5 {"active_low": bool} в каталоге службы; status-leds.py читает его при запуске
+LEDS_SETTINGS = "leds.json"
 LED_CHIP = "gpiochip1"
 LED_LINES = (("LED_0", "GPIO1_A7", 7), ("LED_1", "GPIO1_D6", 30))
 UART6_OVERLAY = "uart6-m1"
@@ -116,7 +118,11 @@ class Hardware:
         else:
             mode = "on" if unit["active"] else "off"
         return {"mode": mode, "enabled": unit["enabled"], "state": saved.get("state") if fresh else None,
-                "testing": bool(fresh and saved.get("testing")) or time.time() < self.test_until, "lines": lines}
+                "testing": bool(fresh and saved.get("testing")) or time.time() < self.test_until, "lines": lines,
+                "active_low": self.active_low()}
+
+    def active_low(self) -> bool:
+        return bool((read_json(self.cfg.state_dir / LEDS_SETTINGS) or {}).get("active_low"))
 
     def overlays(self) -> list[str]:
         items: list[str] = []
@@ -172,6 +178,18 @@ class Hardware:
         if code != 0:
             raise HttpError(500, f"systemctl {'enable' if on else 'disable'} {LEDS_UNIT} failed: {out.strip()[:200]}")
         logger.info(f"status LEDs turned {'on' if on else 'off'}")
+        return self.info()
+
+    def set_level(self, active_low: bool) -> dict:
+        self._need_board()
+        with self.lock:
+            write_json(self.cfg.state_dir / LEDS_SETTINGS, {"active_low": active_low})
+        # Уровень задаётся при захвате линий: работающая индикация перезапускается, выключенная подхватит его при включении
+        if self.unit()["active"]:
+            code, out = self.run.capture(["systemctl", "restart", LEDS_UNIT], timeout=30)
+            if code != 0:
+                raise HttpError(500, f"systemctl restart {LEDS_UNIT} failed: {out.strip()[:200]}")
+        logger.info(f"status LEDs lit on the {'low' if active_low else 'high'} level")
         return self.info()
 
     def test_leds(self) -> dict:

@@ -43,6 +43,8 @@ HANDLE_REQUEST = struct.Struct("<64I I 64B 32s I i")
 GPIO_GET_LINEHANDLE_IOCTL = _iowr(0x03, HANDLE_REQUEST.size)
 GPIOHANDLE_SET_LINE_VALUES_IOCTL = _iowr(0x09, 64)
 GPIOHANDLE_REQUEST_OUTPUT = 1 << 1
+# Ядро само переворачивает значения: логическая 1 — низкий уровень на ножке
+GPIOHANDLE_REQUEST_ACTIVE_LOW = 1 << 2
 
 # Свечение светодиода: (период, время горения, сдвиг) в секундах; None — не горит
 ON = (1.0, 1.0, 0.0)
@@ -50,8 +52,6 @@ SLOW = (2.0, 1.0, 0.0)
 EVERY_2S = (2.0, 0.2, 0.0)
 EVERY_1S = (1.0, 0.5, 0.0)
 TWICE_1S = (0.5, 0.25, 0.0)
-# Норма: горит, раз в 2 с гаснет на 0,2 с (первые 0,2 с каждого периода)
-DIP_2S = (2.0, 1.8, 0.2)
 
 # Состояние системы -> (LED_0, LED_1)
 PATTERNS = {
@@ -62,7 +62,8 @@ PATTERNS = {
     "camera_lost": (EVERY_2S, EVERY_1S),
     "cameras_up": (TWICE_1S, None),
     "slots": (EVERY_2S, TWICE_1S),
-    "ok": (DIP_2S, None),
+    # Норма: LED_0 вспыхивает на 0,2 с раз в 2 с, как при ошибках камер и слотов, но LED_1 не горит
+    "ok": (EVERY_2S, None),
 }
 
 
@@ -75,6 +76,8 @@ class Config:
     model_file: Path = Path("/proc/device-tree/model")
     # Текущее состояние для службы обновления: что показывают светодиоды
     state_file: Path = Path("/run/varan-leds/state.json")
+    # Уровень выходов из «Общих настроек»: пишет служба обновления, читается при запуске
+    settings_file: Path = Path("/var/lib/varan-updater/leds.json")
     chip: str = "/dev/gpiochip1"
     # GPIO1_A7 -> XS5.3 (LED_0), GPIO1_D6 -> XS5.4 (LED_1)
     lines: tuple = (7, 30)
@@ -252,20 +255,29 @@ def lit(blink: Optional[tuple], t: float) -> bool:
     return (t - shift) % period < on
 
 
-def handle_request(lines: tuple) -> bytearray:
+def handle_request(lines: tuple, active_low: bool = False) -> bytearray:
     pad = 64 - len(lines)
-    return bytearray(HANDLE_REQUEST.pack(*lines, *[0] * pad, GPIOHANDLE_REQUEST_OUTPUT, *[0] * 64,
+    flags = GPIOHANDLE_REQUEST_OUTPUT | (GPIOHANDLE_REQUEST_ACTIVE_LOW if active_low else 0)
+    return bytearray(HANDLE_REQUEST.pack(*lines, *[0] * pad, flags, *[0] * 64,
                                          CONSUMER.encode(), len(lines), 0))
+
+
+def active_low(cfg: Config) -> bool:
+    # На SPARK светодиод горит при высоком уровне; низкий — для обвязки, где он висит между питанием и ножкой
+    try:
+        return bool(as_dict(json.loads(read_text(cfg.settings_file) or "{}")).get("active_low"))
+    except ValueError:
+        return False
 
 
 # Выходы XS5 через ioctl /dev/gpiochip: без libgpiod, её на платах без интернета не поставить
 class Gpio:
-    def __init__(self, chip: str, lines: tuple):
+    def __init__(self, chip: str, lines: tuple, active_low: bool = False):
         import fcntl
 
         self.fcntl = fcntl
         self.count = len(lines)
-        request = handle_request(lines)
+        request = handle_request(lines, active_low)
         chip_fd = os.open(chip, os.O_RDWR | os.O_CLOEXEC)
         try:
             fcntl.ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, request)
@@ -324,6 +336,7 @@ def main() -> None:
     parser.add_argument("--led1", type=int, default=Config.lines[1], help="line offset of LED_1 (GPIO1_D6)")
     parser.add_argument("--mc-url", default=Config.mc_url, help="media-center REST address")
     parser.add_argument("--updater-url", default=Config.updater_url, help="update service address on this board")
+    parser.add_argument("--active-low", action="store_true", help="LEDs are lit on the low level (default: from the settings file)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
@@ -332,7 +345,8 @@ def main() -> None:
         # Чистый выход: юнит с Restart=on-failure не перезапускает, линии чужой платы не трогаются
         logger.info("not %s, LED lines are not touched", SUPPORTED_MODEL)
         return
-    leds = FakeLeds() if args.fake else Gpio(cfg.chip, cfg.lines)
+    low = args.active_low or active_low(cfg)
+    leds = FakeLeds() if args.fake else Gpio(cfg.chip, cfg.lines, low)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -366,7 +380,7 @@ def main() -> None:
             stop.wait(cfg.poll_every)
 
     threading.Thread(target=poll, daemon=True).start()
-    logger.info("status-leds started, state %s", status.state)
+    logger.info("status-leds started, state %s, LEDs lit on the %s level", status.state, "low" if low else "high")
     try:
         while not stop.is_set():
             now = time.monotonic()

@@ -21,6 +21,8 @@ export interface MachineLeds {
     state: LedSignal | null;
     testing: boolean;
     lines: LedLine[];
+    // Светодиод горит при низком уровне на ножке; на SPARK — при высоком (ключ BSS138)
+    active_low: boolean;
 }
 
 export interface MachineUart {
@@ -77,6 +79,7 @@ export const machineApi = {
     get: () => call<Machine>('/machine'),
     leds: (on: boolean) => call<Machine>('/machine/leds', 'POST', { on }),
     test: () => call<Machine>('/machine/leds/test', 'POST'),
+    level: (activeLow: boolean) => call<Machine>('/machine/leds/level', 'POST', { active_low: activeLow }),
     uart6: (on: boolean) => call<Machine>('/machine/uart6', 'POST', { on }),
     reboot: () => call<{ ok: boolean }>('/machine/reboot', 'POST'),
 };

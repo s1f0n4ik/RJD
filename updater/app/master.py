@@ -71,6 +71,7 @@ class Master:
             ("GET", "/machine"): self.machine,
             ("POST", "/machine/leds"): lambda request: self._machine_command("/hardware/leds", {"on": bool(request.json().get("on"))}),
             ("POST", "/machine/leds/test"): lambda request: self._machine_command("/hardware/leds/test", {}),
+            ("POST", "/machine/leds/level"): lambda request: self._machine_command("/hardware/leds/level", {"active_low": bool(request.json().get("active_low"))}),
             ("POST", "/machine/uart6"): lambda request: self._machine_command("/hardware/uart6", {"on": bool(request.json().get("on"))}),
             ("POST", "/machine/reboot"): self.reboot_machine,
         }

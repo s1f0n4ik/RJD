@@ -16,9 +16,9 @@ type Blink = [number, number, number] | null;
 
 // Рисунки мигания — как в status-leds/status-leds.py: (период, горит, сдвиг) в секундах
 const ON: Blink = [1, 1, 0], SLOW: Blink = [2, 1, 0], EVERY_2S: Blink = [2, 0.2, 0], EVERY_1S: Blink = [1, 0.5, 0];
-const TWICE_1S: Blink = [0.5, 0.25, 0], DIP_2S: Blink = [2, 1.8, 0.2];
+const TWICE_1S: Blink = [0.5, 0.25, 0];
 const PATTERNS: Record<LedSignal, [Blink, Blink]> = {
-    ok: [DIP_2S, null],
+    ok: [EVERY_2S, null],
     cameras_up: [TWICE_1S, null],
     camera_lost: [EVERY_2S, EVERY_1S],
     slots: [EVERY_2S, TWICE_1S],
@@ -37,7 +37,7 @@ const SIGNALS: Array<{ id: LedSignal; label: string; rhythm: string; tm: string 
     { id: 'slots', label: 'Ошибка слотов нейросети', rhythm: 'Кадры не уходят в соты или слот остановлен. LED_1 мигает 2 раза в секунду', tm: '10 с' },
     { id: 'camera_lost', label: 'Нет связи с камерой', rhythm: 'Дольше 30 с. LED_1 мигает раз в секунду', tm: '30 с' },
     { id: 'cameras_up', label: 'Камеры поднимаются', rhythm: 'LED_0 мигает 2 раза в секунду', tm: '< 30 с' },
-    { id: 'ok', label: 'Всё в норме', rhythm: 'LED_0 горит, раз в 2 с гаснет на 0,2 с', tm: '0,2 с / 2 с' },
+    { id: 'ok', label: 'Всё в норме', rhythm: 'LED_0 вспыхивает на 0,2 с раз в 2 с, LED_1 не горит', tm: '0,2 с / 2 с' },
 ];
 const signalOf = (id: LedSignal) => SIGNALS.find(s => s.id === id);
 
@@ -158,6 +158,7 @@ export default function GeneralSection() {
                             pending={pending}
                             onToggle={on => void act('leds', () => machineApi.leds(on), 'Индикация не переключена', 'Служба индикации не установлена')}
                             onTest={() => void startTest()}
+                            onLevel={low => void act('level', () => machineApi.level(low), 'Уровень выходов не изменён', 'Плата не поддерживает светодиоды SPARK')}
                         />
                         <UartCard
                             uart={machine.uart6}
@@ -304,9 +305,16 @@ interface LedsProps {
     pending: string | null;
     onToggle: (on: boolean) => void;
     onTest: () => void;
+    onLevel: (activeLow: boolean) => void;
 }
 
-function LedsCard({ leds, testAt, pending, onToggle, onTest }: LedsProps) {
+// Уровень на ножке, при котором светодиод горит: на SPARK ключ BSS138 открывается высоким
+const LEVELS: Array<[boolean, string, string]> = [
+    [false, 'высоком', 'как на плате SPARK: ножка открывает ключ BSS138'],
+    [true, 'низком', 'светодиод включён между питанием и ножкой'],
+];
+
+function LedsCard({ leds, testAt, pending, onToggle, onTest, onLevel }: LedsProps) {
     const root = useRef<HTMLDivElement>(null);
     const testing = testAt !== null;
     const [second, setSecond] = useState(false);
@@ -377,6 +385,26 @@ function LedsCard({ leds, testAt, pending, onToggle, onTest }: LedsProps) {
                             <span className="v">{line.gpio} · {line.chip}:{line.line} <LineTag line={line} /></span>
                         </div>
                     ))}
+                    <div className="kv">
+                        <span className="k">Горит при уровне</span>
+                        <span className="v">
+                            <span className="seg gs-seg" role="group" aria-label="Уровень на ножке, при котором горит светодиод">
+                                {LEVELS.map(([low, label]) => (
+                                    <button
+                                        key={label}
+                                        type="button"
+                                        className={!!leds.active_low === low ? 'is-on' : ''}
+                                        aria-pressed={!!leds.active_low === low}
+                                        disabled={pending !== null || testing}
+                                        onClick={() => !!leds.active_low !== low && onLevel(low)}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </span>
+                            <small>{LEVELS.find(([low]) => low === !!leds.active_low)?.[2]}</small>
+                        </span>
+                    </div>
                 </div>
 
                 <details className="gs-leg">

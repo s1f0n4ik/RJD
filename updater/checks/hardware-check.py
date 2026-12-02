@@ -99,6 +99,18 @@ def check_info_and_leds(root: Path) -> None:
         raise AssertionError("test on busy lines accepted")
     except HttpError as e:
         assert e.status == 409
+    # Уровень выходов: по умолчанию высокий; смена пишет файл и перезапускает работающую индикацию
+    assert hw.leds()["active_low"] is False
+    runner.unit.update(ActiveState="active")
+    runner.calls.clear()
+    assert hw.set_level(True)["leds"]["active_low"] is True
+    assert json.loads((cfg.state_dir / hardware.LEDS_SETTINGS).read_text(encoding="utf-8")) == {"active_low": True}
+    assert ["systemctl", "restart", "varan-leds"] in runner.calls, runner.calls
+    runner.unit.update(ActiveState="inactive")
+    runner.calls.clear()
+    assert hw.set_level(False)["leds"]["active_low"] is False
+    assert not any(c[:2] == ["systemctl", "restart"] for c in runner.calls), runner.calls
+
     runner.unit["LoadState"] = "not-found"
     assert hw.leds()["mode"] == "none"
     try:
@@ -162,7 +174,7 @@ def check_other_board(root: Path) -> None:
     assert info["soc"] == "RK3588S", info["soc"]
     (cfg.dt_dir / "model").write_bytes(b"RK3588 OPi 5 Pro\0")
     assert not hw.supported()
-    for action in (lambda: hw.set_leds(True), hw.test_leds, lambda: hw.set_uart6(True)):
+    for action in (lambda: hw.set_leds(True), hw.test_leds, lambda: hw.set_uart6(True), lambda: hw.set_level(True)):
         try:
             action()
             raise AssertionError("command on another board accepted")
@@ -192,6 +204,7 @@ def check_routes(root: Path) -> None:
         assert info["name"] == "Передний пост" and info["ip"] == "10.0.0.3" and info["roles"] == ["minion", "master"], info
         assert master._machine_command("/hardware/uart6", {"on": True})["uart6"]["state"] == "pending_on"
         assert master._machine_command("/hardware/leds", {"on": False})["leds"]["mode"] == "off"
+        assert master._machine_command("/hardware/leds/level", {"active_low": True})["leds"]["active_low"] is True
 
         # Перезагрузка: отказ во время операции на плате, иначе systemctl reboot чуть позже ответа
         minion.op = {"op": "install", "state": "running"}
