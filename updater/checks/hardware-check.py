@@ -109,7 +109,8 @@ def check_info_and_leds(root: Path) -> None:
 
 
 def check_uart6(root: Path) -> None:
-    cfg, runner, consumers, started = machine(root)
+    # Так модель пишет ядро Orange Pi на 192.168.1.166
+    cfg, runner, consumers, started = machine(root, "RK3588 OPi 5 Max")
     hw = make(cfg, runner, consumers, started)
     env = cfg.boot_env
 
@@ -159,6 +160,8 @@ def check_other_board(root: Path) -> None:
     info = hw.info()
     assert not info["supported"] and info["leds"] is None and info["uart6"] is None, info
     assert info["soc"] == "RK3588S", info["soc"]
+    (cfg.dt_dir / "model").write_bytes(b"RK3588 OPi 5 Pro\0")
+    assert not hw.supported()
     for action in (lambda: hw.set_leds(True), hw.test_leds, lambda: hw.set_uart6(True)):
         try:
             action()

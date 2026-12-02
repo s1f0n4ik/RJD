@@ -221,6 +221,11 @@ def check_supported_and_state(root: Path) -> None:
     assert not leds.supported(cfg)
     (root / "model").write_bytes(b"Orange Pi 5 Max\0")
     assert leds.supported(cfg)
+    # Так модель пишет ядро Orange Pi на 192.168.1.166
+    (root / "model").write_bytes(b"RK3588 OPi 5 Max\0")
+    assert leds.supported(cfg)
+    (root / "model").write_bytes(b"RK3588 OPi 5 Pro\0")
+    assert not leds.supported(cfg)
     assert [leds.test_values(t) for t in (0.1, 1.9, 2.1, 3.9, 4.0)] == [(True, False), (True, False), (False, True), (False, True), (False, False)]
     leds.write_state(cfg, "camera_lost", True)
     saved = json.loads(cfg.state_file.read_text(encoding="utf-8"))

@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 # Линии XS5 и UART6 на XS7 есть только у платы SPARK поверх Orange Pi 5 Max
 SUPPORTED_MODEL = "Orange Pi 5 Max"
+# Так плата называется в /proc/device-tree/model: у ядра Orange Pi — «RK3588 OPi 5 Max»
+MODEL_NAMES = ("Orange Pi 5 Max", "OPi 5 Max")
 LEDS_UNIT = "varan-leds"
 LEDS_CONSUMER = "varan-leds"
 LED_CHIP = "gpiochip1"
@@ -77,7 +79,8 @@ class Hardware:
         return read_text(self.cfg.dt_dir / "model").replace("\0", "").strip()
 
     def supported(self) -> bool:
-        return SUPPORTED_MODEL in self.model()
+        model = self.model()
+        return any(name in model for name in MODEL_NAMES)
 
     def soc(self) -> Optional[str]:
         # Точная модель бывает только в строке платы: Orange Pi 5 — rockchip,rk3588s-orangepi-5 и общая rockchip,rk3588

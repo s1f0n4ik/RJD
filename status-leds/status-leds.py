@@ -27,6 +27,8 @@ TILE_FAULTS = ("stalled", "no_camera")
 SCRIPTS = {"install.sh", "rollback.sh", "upgrade.sh"}
 # XS5 с этими линиями есть только на плате SPARK поверх Orange Pi 5 Max
 SUPPORTED_MODEL = "Orange Pi 5 Max"
+# Так плата называется в /proc/device-tree/model: у ядра Orange Pi — «RK3588 OPi 5 Max»
+MODEL_NAMES = ("Orange Pi 5 Max", "OPi 5 Max")
 CONSUMER = "varan-leds"
 # Проверка светодиодов: LED_0 горит первые 2 с, LED_1 — следующие 2 с
 TEST_SECONDS = 4.0
@@ -295,7 +297,8 @@ class FakeLeds:
 
 
 def supported(cfg: Config) -> bool:
-    return SUPPORTED_MODEL in read_text(cfg.model_file).replace("\0", "")
+    model = read_text(cfg.model_file).replace("\0", "")
+    return any(name in model for name in MODEL_NAMES)
 
 
 def test_values(elapsed: float) -> tuple:
