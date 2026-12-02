@@ -96,7 +96,9 @@ async def public_websocket(websocket: WebSocket):
         return
     await websocket_endpoint(websocket)
 
-app.add_websocket_route("/ws", public_websocket)
+# FastAPI-обёртка (add_api_websocket_route), а не Starlette add_websocket_route: Starlette решает оборачивать
+# эндпойнт или звать как ASGI через inspect.isfunction, и скомпилированную Cython-функцию зовёт с 3 аргументами
+app.add_api_websocket_route("/ws", public_websocket)
 
 @app.get("/", tags=["Health"])
 async def root():
