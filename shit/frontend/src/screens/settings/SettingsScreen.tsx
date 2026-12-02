@@ -11,6 +11,7 @@ import {
     MAX_HIGH, MIN_GAP, MIN_HIGH, MIN_LOW, STOP_PERCENT, disksLabel, poolApi, usePools,
     type Pool, type PoolVolume, type UnsuitableDisk, type VolumePatch,
 } from './pool';
+import GeneralSection from './GeneralSection';
 import { isSettingsSection } from './sections';
 import UpdateSection from './UpdateSection';
 import './settings.css';
@@ -75,6 +76,7 @@ function moveMark(edit: ThresholdEdit, mark: Mark, percent: number): ThresholdEd
 export default function SettingsScreen() {
     const { section = '' } = useParams();
     if (!isSettingsSection(section)) return <Navigate to="/settings/storage" replace />;
+    if (section === 'general') return <GeneralSection />;
     return section === 'update' ? <UpdateSection /> : <StorageSection />;
 }
 

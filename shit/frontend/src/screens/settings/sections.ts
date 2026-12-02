@@ -2,6 +2,7 @@
 export const SETTINGS_SECTIONS = [
     { id: 'storage', label: 'Хранилище' },
     { id: 'update', label: 'Обновление системы' },
+    { id: 'general', label: 'Общие настройки' },
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]['id'];
