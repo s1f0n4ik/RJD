@@ -181,13 +181,13 @@ function Places(shared: Shared) {
             mods={moved}
             summary={
                 places.length
-                    ? `${counted(places.length, 'место', 'места', 'мест')}: ${places.map(([, place]) => `${place.name} · ${placeModules(place.modules) || 'без модулей'}`).join('; ')}`
-                    : 'мест нет: в системе нет устройств'
+                    ? `${counted(places.length, 'устройство', 'устройства', 'устройств')}: ${places.map(([, place]) => `${place.name} · ${place.missing ? 'нет в машине' : placeModules(place.modules) || 'без модулей'}`).join('; ')}`
+                    : 'профиль не использует устройства'
             }
         >
             <div className="lb-row pf-place is-head">
-                <span>Место</span>
                 <span>Устройство</span>
+                <span>Связь</span>
                 <span />
             </div>
             {places.map(([key, place]) => {
@@ -204,7 +204,7 @@ function Places(shared: Shared) {
                         <span className="pf-place-to">
                             <span className={`dot${device?.status === 'online' ? ' ok' : ''}`} />
                             <span className="num">{device?.ip ?? key}</span>
-                            <span>{device?.status === 'online' ? 'в сети' : 'не в сети'}</span>
+                            <span>{place.missing ? 'нет в машине' : device?.status === 'online' ? 'в сети' : 'не в сети'}</span>
                         </span>
                         {changed ? (
                             <span className="pf-mod-act">
@@ -225,7 +225,7 @@ function Places(shared: Shared) {
                     </div>
                 );
             })}
-            {!places.length && <div className="lb-empty">В системе нет устройств — места появятся, когда их добавят в разделе «Устройства»</div>}
+            {!places.length && <div className="lb-empty">Профиль не использует устройства: их добавляют в разделе «Устройства»</div>}
         </Section>
     );
 }
@@ -292,7 +292,7 @@ function Cameras(shared: Shared) {
             <div className="lb-row lb-cam is-head">
                 <span>Камера</span>
                 <span>Адрес</span>
-                <span>Место</span>
+                <span>Устройство</span>
                 <span>Назначение</span>
                 <span />
             </div>

@@ -16,7 +16,7 @@ export function reasonText(item: { kind: string; code: string | null; detail: st
         case 'revision':
             return 'Плата применяет конфигурацию';
         case 'missing':
-            return 'Нет на плате';
+            return item.kind === 'device' ? 'Устройства нет в машине' : 'Нет на плате';
         case 'unreadable':
             return 'Не удалось прочитать состояние';
         case 'slot_error':
@@ -64,7 +64,7 @@ export function runtimeHealth(
         case 'unknown':
             return ['warn', 'Нет состояния модулей', lead(1)];
         case 'empty':
-            return ['', 'Нет устройств', 'У профиля нет привязанных устройств'];
+            return ['', 'Нет устройств', 'Профиль не использует ни одного устройства'];
         default:
             return ['', 'Идёт загрузка профиля', 'Рабочие модули остановлены на время загрузки'];
     }

@@ -5,7 +5,7 @@ import { effectiveDefinition, type CameraSource, type Definition, type NeuralSou
 export type SectionId = 'places' | 'cameras' | 'neural' | 'surround' | 'master' | 'gateway' | 'display';
 
 export const PROFILE_SECTIONS: { id: SectionId; name: string; icon: IconName }[] = [
-    { id: 'places', name: 'Места и устройства', icon: 'dev' },
+    { id: 'places', name: 'Устройства', icon: 'dev' },
     { id: 'cameras', name: 'Камеры', icon: 'cam' },
     { id: 'neural', name: 'Техническое зрение', icon: 'eye' },
     { id: 'surround', name: 'Система 360', icon: '360' },
@@ -99,7 +99,7 @@ export const KIND_LABELS: Record<string, string> = {
     calibration: 'Калибровка',
     correction_link: 'Связь калибровки',
     preset: 'Пресет 360',
-    place: 'Место',
+    place: 'Устройство',
 };
 
 export function entityName(definition: Definition, kind: string, key: string): string {
@@ -176,7 +176,7 @@ function fieldLabel(field: string): string {
     if (field === 'stream_id') return 'Видеопоток слота';
     if (field === 'config_id') return 'Нейроконфигурация слота';
     if (field === 'preset') return 'Пресет проекции';
-    if (field === 'place' || field === 'key') return 'Место';
+    if (field === 'place' || field === 'key') return 'Устройство';
     if (field === 'table.cameras') return 'Камера в таблице соответствий';
     if (field.startsWith('table.')) return 'Нейроконфигурация в таблице соответствий';
     if (field.startsWith('activeCells')) return `Ячейка ${field.split('.')[1] ?? ''} раскладки`.trim();

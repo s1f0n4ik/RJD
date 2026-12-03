@@ -1,20 +1,28 @@
 import { useState } from 'react';
 import { Modal } from '../../app/Modal';
 import { Icon } from '../../app/Icons';
-import { devicesApi, type DevicePassport, type ScanResult } from '../../services/devices';
+import { devicesApi, type DevicePassport, type ScanResult, type UseResult } from '../../services/devices';
 import { MODULE_LABEL, ownerLabel } from './model';
+import { UseChoice, type UseValue } from './UseChoice';
+import { useSystem } from '../../app/SystemContext';
 
 interface AddDeviceModalProps {
     onClose: () => void;
-    onAdded: (name: string) => void;
+    onAdded: (name: string, result: UseResult) => void;
+    // «Заменить…» с карточки отсутствующего устройства: окно сразу ставит плату вместо него
+    replace?: { id: string; name: string } | null;
 }
+
+// Без чтения и удержания конфигурации машина платой не управляет
+const REQUIRED = ['config.read', 'config.hold'];
 
 const IP_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 
 const passportName = (passport: DevicePassport): string =>
     passport.hostname?.trim() || passport.ip;
 
-export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
+export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProps) {
+    const { profileDevices } = useSystem();
     const [ip, setIp] = useState('');
     const [passport, setPassport] = useState<DevicePassport | null>(null);
     const [name, setName] = useState('');
@@ -25,9 +33,19 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
     const [saving, setSaving] = useState(false);
     // Камеры устройства с id, занятыми на других устройствах, и уже добавленные на других
     const [taken, setTaken] = useState<{ ids: string[]; added: string[] }>({ ids: [], added: [] });
+    const [use, setUse] = useState<UseValue>(replace ? { mode: 'replace', replace: replace.id } : { mode: 'new', replace: '' });
 
     const ipValid = IP_RE.test(ip.trim());
     const busy = probing || scanning || saving;
+    // Старая плата без списка возможностей проверена мастером запросами; null — не известно
+    const caps = passport?.capabilities ?? null;
+    const outdated = !!caps && !REQUIRED.every(name => caps.includes(name));
+    const unbound = !!caps && !outdated && !caps.includes('owner');
+    // Добавлять нечего: устройство уже в загруженном профиле (без профиля — уже в машине). Плату машины, которую помнят
+    // только другие профили, можно добавить в этот
+    const present = (id: string, known: boolean) => known && (!profileDevices || id in profileDevices);
+    const already = !!passport && present(passport.id, passport.known);
+    const presentLabel = profileDevices ? 'уже в профиле' : 'уже в машине';
 
     const take = (device: DevicePassport) => {
         setPassport(device);
@@ -72,31 +90,33 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
         setSaving(true);
         setError(null);
         try {
-            await devicesApi.add({
+            const result = await devicesApi.add({
                 id: passport.id,
                 ip: passport.ip,
                 name: finalName,
                 modules: passport.modules,
                 force,
+                use: use.mode,
+                replace: use.mode === 'replace' ? use.replace : null,
             });
-            onAdded(finalName);
+            onAdded(finalName, result);
         } catch (e) {
             setError(e instanceof Error ? e.message : 'Не удалось добавить');
             setSaving(false);
         }
     };
 
-    const canAdd = !!passport && !passport.known && !!name.trim() && !busy;
+    const canAdd = !!passport && !already && !!name.trim() && !busy && !outdated && (use.mode !== 'replace' || !!use.replace);
 
     return (
         <Modal
-            title="Добавить устройство"
+            title={replace ? `Заменить «${replace.name}»` : 'Добавить устройство'}
             className="add-dev-modal"
             onClose={onClose}
             footer={
                 <>
                     <button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button>
-                    {passport?.owner && !passport.known
+                    {passport?.owner && !already
                         ? <button className="btn btn--err" disabled={!canAdd} onClick={() => void add(true)}>Забрать плату и добавить</button>
                         : <button className="btn btn--acc" disabled={!canAdd} onClick={() => void add()}>Добавить</button>}
                 </>
@@ -144,17 +164,29 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
 
                 {passport && !probing && (
                     <div className="pass">
-                        {passport.owner && !passport.known && (
+                        {passport.owner && !already && (
                             <div className="banner is-err">
                                 <Icon name="warn" size={15} />
                                 <span>{ownerLabel(passport.owner)}. Тот мастер потеряет управление платой, если забрать её сюда.</span>
                             </div>
                         )}
+                        {outdated && !already && (
+                            <div className="banner is-err">
+                                <Icon name="warn" size={15} />
+                                <span>Плата устаревшей версии: машина не сможет ею управлять. Обновите плату.</span>
+                            </div>
+                        )}
+                        {unbound && !already && (
+                            <div className="banner">
+                                <Icon name="warn" size={15} />
+                                <span>Плата без привязки к мастеру: другой мастер сможет её перехватить. Обновите плату.</span>
+                            </div>
+                        )}
                         <div className="pass-h">
                             <span className={`dot ${passport.owner ? 'err' : 'ok'}`} />
                             <b>{passportName(passport)}</b>
-                            {passport.known
-                                ? <span className="tag is-warn spacer">уже в реестре</span>
+                            {already
+                                ? <span className="tag is-warn spacer">{presentLabel}</span>
                                 : <span className="mono spacer">{passport.version ?? '—'}</span>}
                         </div>
                         <div className="pass-g">
@@ -171,7 +203,7 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                             {taken.ids.length > 0 && (
                                 <>
                                     <span className="k">Совпадают id</span>
-                                    <span className="dup-ids">
+                                    <span className="dup-ids" data-tip="В профиле эти камеры получат свободные id">
                                         {taken.ids.map(id => <span key={id} className="tag is-warn tag--xs">{id}</span>)}
                                     </span>
                                 </>
@@ -185,7 +217,7 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                                 </>
                             )}
                         </div>
-                        {!passport.known && (
+                        {!already && (
                             <div className="pass-name">
                                 <div className="fcell">
                                     <span className="fcap">Имя</span>
@@ -196,6 +228,9 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                                         onKeyDown={e => { if (e.key === 'Enter' && canAdd && !passport.owner) void add(); }}
                                     />
                                 </div>
+                                {!outdated && (
+                                    <UseChoice value={use} onChange={setUse} renumbered={taken.ids.length > 0} />
+                                )}
                             </div>
                         )}
                     </div>
@@ -233,14 +268,14 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                             return (
                                 <button
                                     key={item.id}
-                                    className={`fnd-row${selected ? ' is-sel' : ''}${item.known ? ' is-known' : ''}`}
-                                    disabled={item.known || busy}
+                                    className={`fnd-row${selected ? ' is-sel' : ''}${present(item.id, item.known) ? ' is-known' : ''}`}
+                                    disabled={present(item.id, item.known) || busy}
                                     onClick={() => void probe(item.ip)}
                                 >
                                     <span className="fnd-main">
                                         <span className="nm">
                                             {item.hostname || item.ip}
-                                            {item.known && <span className="tag tag--xs">в реестре</span>}
+                                            {present(item.id, item.known) && <span className="tag tag--xs">{presentLabel}</span>}
                                         </span>
                                         <span className="sub">
                                             <span className="seps">
@@ -253,7 +288,7 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                                     </span>
                                     <span className="fnd-right">
                                         <span className="tag">{item.version ?? '—'}</span>
-                                        {!item.known && (item.owner
+                                        {!present(item.id, item.known) && (item.owner
                                             ? <span className="tag is-err">у другого мастера</span>
                                             : <span className="tag is-ok">новое</span>)}
                                     </span>

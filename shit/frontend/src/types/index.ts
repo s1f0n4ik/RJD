@@ -1,4 +1,4 @@
-import type { Device, RoutingTable } from '../services/devices';
+import type { Device, ProfileDevice, RoutingTable } from '../services/devices';
 import type { GatewaySummary, NeuralSummary } from '../screens/home/useHomeData';
 
 // Назначение потока: имена совпадают с именами модулей устройства
@@ -186,6 +186,8 @@ export interface SystemState {
   active_modules?: Record<string, string[]> | null;
   // Действующий профиль; null — профиль не выбран, поля нет у старого бэкенда
   active_profile?: { id: string; name: string } | null;
+  // Устройства действующего профиля: id → имя и отсутствие в машине; null — профиля нет
+  profile_devices?: Record<string, ProfileDevice> | null;
 }
 
 // Сводка вывода 360 как её шлёт бэкенд

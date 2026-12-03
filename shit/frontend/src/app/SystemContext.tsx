@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { wsService } from '../services/websocket';
-import { applyDevices, getDevices, loadDevices, type Device } from '../services/devices';
+import { applyDevices, getDevices, getProfileDevices, loadDevices, type Device, type ProfileDevice } from '../services/devices';
 import type { GatewaySummary, NeuralSummary } from '../screens/home/useHomeData';
 import type { CPPCamera, LinkerSnapshot, SystemState } from '../types';
 
@@ -23,6 +23,8 @@ interface SystemContextValue {
     activeModules: Record<string, string[]> | null | undefined;
     // Действующий профиль; null — профиль не выбран, undefined — неизвестно
     activeProfile: { id: string; name: string } | null | undefined;
+    // Устройства действующего профиля: id → имя и отсутствие в машине; null — профиля нет, undefined — неизвестно
+    profileDevices: Record<string, ProfileDevice> | null | undefined;
     // Внеочередное чтение реестра: после правки устройства ждать следующего сообщения незачем
     refreshDevices: () => Promise<void>;
 }
@@ -37,6 +39,7 @@ const SystemContext = createContext<SystemContextValue>({
     linker: undefined,
     activeModules: undefined,
     activeProfile: undefined,
+    profileDevices: undefined,
     refreshDevices: async () => {},
 });
 
@@ -48,6 +51,7 @@ export function SystemProvider({ children }: { children: React.ReactNode }) {
     const everConnected = useRef(false);
     const [state, setState] = useState<SystemState>({ cameras: [], loaders: [] });
     const [devices, setDevices] = useState<Device[]>(getDevices());
+    const [profileDevices, setProfileDevices] = useState(getProfileDevices());
 
     const onConnection = useCallback((up: boolean) => {
         setConnected(up);
@@ -61,8 +65,9 @@ export function SystemProvider({ children }: { children: React.ReactNode }) {
 
     const onState = useCallback((next: SystemState) => {
         if (next.devices) {
-            applyDevices(next.devices, next.routing);
+            applyDevices(next.devices, next.routing, next.profile_devices);
             setDevices(getDevices());
+            setProfileDevices(getProfileDevices());
         }
         setState(next);
     }, []);
@@ -75,6 +80,7 @@ export function SystemProvider({ children }: { children: React.ReactNode }) {
     const refreshDevices = useCallback(async () => {
         await loadDevices().catch(() => {});
         setDevices(getDevices());
+        setProfileDevices(getProfileDevices());
     }, []);
 
     // Первое чтение до первого сообщения сокета
@@ -93,9 +99,10 @@ export function SystemProvider({ children }: { children: React.ReactNode }) {
             linker: state.linker,
             activeModules: state.active_modules,
             activeProfile: state.active_profile,
+            profileDevices,
             refreshDevices,
         }),
-        [connected, lost, state.cameras, state.neural, state.gateway, state.linker, state.active_modules, state.active_profile, devices, refreshDevices],
+        [connected, lost, state.cameras, state.neural, state.gateway, state.linker, state.active_modules, state.active_profile, devices, profileDevices, refreshDevices],
     );
 
     return <SystemContext.Provider value={value}>{children}</SystemContext.Provider>;

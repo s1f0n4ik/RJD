@@ -45,7 +45,7 @@ function Note({ icon, warn, children }: { icon: IconName; warn?: boolean; childr
     );
 }
 
-// Места — устройства системы: строки только для чтения, модули включены по умолчанию
+// Устройства машины: строки только для чтения, модули включены по умолчанию
 function PlaceRows({ places }: { places: HeroPlace[] }) {
     return (
         <div className="pf-devs">
@@ -263,16 +263,16 @@ export function ImportDialog({
                         </div>
                         <div className="pf-sect">
                             <div className="pf-sect-h">
-                                <b>Места файла → устройства этой машины</b>
-                                {!auto && inspect.places.length > 1 && <span>выберите, на какое устройство встаёт каждое место</span>}
+                                <b>Устройства файла → устройства этой машины</b>
+                                {!auto && inspect.places.length > 1 && <span>выберите, какое устройство машины встаёт вместо каждого</span>}
                             </div>
                             <div className="pf-devs">
                                 {!places.length ? (
                                     <Note icon="warn" warn>
-                                        В системе нет устройств — сначала добавьте их в разделе «Устройства», иначе местам профиля не на что встать.
+                                        В машине нет устройств: сначала добавьте их в разделе «Устройства», иначе профилю не на что встать.
                                     </Note>
                                 ) : !inspect.places.length ? (
-                                    <Note icon="check">Мест в файле нет: профиль не ставит ничего на устройства.</Note>
+                                    <Note icon="check">Устройств в файле нет: профиль не ставит ничего на устройства.</Note>
                                 ) : (
                                     inspect.places.map((place) => {
                                         const hint = `в файле: ${place.name}${place.modules.length ? ` · ${placeModules(place.modules)}` : ''}`;
@@ -302,11 +302,11 @@ export function ImportDialog({
                                                             ...places.map((item) => ({
                                                                 value: item.key,
                                                                 label: item.name,
-                                                                hint: taken(place.key).has(item.key) ? 'занято другим местом' : item.ip,
+                                                                hint: taken(place.key).has(item.key) ? 'занято другим устройством файла' : item.ip,
                                                                 disabled: taken(place.key).has(item.key),
                                                                 dot: item.online ? ('ok' as const) : undefined,
                                                             })),
-                                                            { value: '', label: 'Без устройства', hint: 'камеры места станут ошибками', muted: true },
+                                                            { value: '', label: 'Без устройства', hint: 'станет отсутствующим', muted: true },
                                                         ]}
                                                         onChange={(value) => setMapping((previous) => ({ ...previous, [place.key]: value }))}
                                                     />
@@ -542,7 +542,7 @@ function FreeMachine() {
     );
 }
 
-// Новый профиль: ядро задаёт правила АС КРСПС и не меняется; места — все устройства системы; после создания сразу загружается
+// Новый профиль: ядро задаёт правила АС КРСПС и не меняется; пустой использует все устройства машины; после создания сразу загружается
 export function NewProfileDialog({
     current,
     places,
@@ -630,7 +630,7 @@ export function NewProfileDialog({
                             <span className="pf-radio" />
                             <span>
                                 <b>Пустой профиль</b>
-                                <span>Места из устройств и умолчания ядра. Камеры, тех. зрение, 360 и отображения настраиваются в модулях.</span>
+                                <span>Все устройства машины и умолчания ядра. Камеры, тех. зрение, 360 и отображения настраиваются в модулях.</span>
                             </span>
                         </button>
                         <button className={`pf-start${copy ? ' is-on' : ''}`} disabled={busy || !current} onClick={() => setCopy(true)}>
@@ -650,14 +650,14 @@ export function NewProfileDialog({
                 </div>
                 <div className="pf-sect">
                     <div className="pf-sect-h">
-                        <b>Места</b>
-                        <span>все устройства системы; модули можно выключить позже в карточке</span>
+                        <b>Устройства</b>
+                        <span>пустой профиль использует все устройства машины; модули можно выключить позже в карточке</span>
                     </div>
                     {places.length ? (
                         <PlaceRows places={places} />
                     ) : (
                         <Note icon="warn" warn>
-                            Устройств нет. Сначала добавьте устройства в разделе «Устройства» — профилю нужны места.
+                            Устройств нет. Сначала добавьте устройства в разделе «Устройства»: профилю нужны устройства.
                         </Note>
                     )}
                 </div>

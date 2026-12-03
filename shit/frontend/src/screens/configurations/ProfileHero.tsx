@@ -18,6 +18,8 @@ export interface HeroPlace {
     online: boolean;
     available: string[];
     modules: string[];
+    // Профиль помнит устройство, а в машине его нет
+    missing?: boolean;
 }
 
 export interface HeroModule {
@@ -194,7 +196,7 @@ function MachineCardBlock({ card, lock, onSave }: { card: MachineCard; lock: str
 const cardText = (card: { series: string; serial: string; imei: string }) =>
     [card.series, card.serial && `№ ${card.serial}`, card.imei && `IMEI ${card.imei}`].filter(Boolean).join(', ') || 'пусто';
 
-// Места — устройства системы: модули мест включаются и выключаются здесь, устройства добавляются в «Устройствах»
+// Устройства профиля: их модули включаются и выключаются здесь, в профиль устройства входят в «Устройствах»
 function PlacesBlock({ places, lock, onSave }: {
     places: HeroPlace[];
     lock: string;
@@ -229,7 +231,7 @@ function PlacesBlock({ places, lock, onSave }: {
     return (
         <div className={`pf-h-sec pf-pl${editing ? ' is-edit' : ''}`}>
             <div className="pf-h-sec-row">
-                <span className="pf-h-sec-t">Места — устройства системы</span>
+                <span className="pf-h-sec-t">Устройства профиля</span>
                 {!!places.length && (
                     <button
                         className="btn btn--sm btn--ghost pf-mc-edit"
@@ -242,7 +244,7 @@ function PlacesBlock({ places, lock, onSave }: {
                         }}
                     >
                         <Icon name={editing ? 'check' : 'pen'} size={14} />
-                        {saving ? 'Сохранение…' : editing ? 'Готово' : 'Модули мест'}
+                        {saving ? 'Сохранение…' : editing ? 'Готово' : 'Модули'}
                     </button>
                 )}
             </div>
@@ -257,7 +259,7 @@ function PlacesBlock({ places, lock, onSave }: {
                                     {place.name}
                                 </b>
                                 <span>
-                                    <span className="num">{place.ip}</span> · {place.online ? 'в сети' : 'не в сети'}
+                                    {place.missing ? 'нет в машине' : <><span className="num">{place.ip}</span> · {place.online ? 'в сети' : 'не в сети'}</>}
                                 </span>
                             </div>
                             <div className="pf-pl-m">
@@ -280,12 +282,12 @@ function PlacesBlock({ places, lock, onSave }: {
                 {!places.length && (
                     <div className="pf-pl-none">
                         <Icon name="warn" size={15} />
-                        <span>В системе нет устройств — места появятся, когда их добавят</span>
+                        <span>Профиль не использует ни одного устройства</span>
                         <Link to="/devices">Устройства</Link>
                     </div>
                 )}
             </div>
-            <span className="pf-pl-hint">Устройства добавляются в разделе «Устройства» и сами появляются местами во всех профилях</span>
+            <span className="pf-pl-hint">Устройства добавляются в профиль в разделе «Устройства»</span>
         </div>
     );
 }
@@ -354,7 +356,7 @@ function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
                     <button className="pf-pop-i is-new" role="menuitem" disabled={!admin || !!lock} onClick={() => pick(actions.onNew)}>
                         <Icon name="plus" size={15} />
                         <b>Новый профиль…</b>
-                        <span className="pf-pop-note">ядро и места из устройств</span>
+                        <span className="pf-pop-note">ядро и устройства машины</span>
                     </button>
                     <button className="pf-pop-i" role="menuitem" disabled={!admin} onClick={() => pick(actions.onImport)}>
                         <Icon name="down" size={15} />

@@ -83,6 +83,8 @@ export interface Place {
     name: string;
     available: string[];
     modules: string[];
+    // Профиль помнит устройство, а в машине его нет
+    missing?: boolean;
 }
 export interface CameraSource {
     place: string;

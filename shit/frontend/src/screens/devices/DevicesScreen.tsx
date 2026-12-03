@@ -7,6 +7,7 @@ import { Select } from '../../app/Select';
 import { elementAnchor, usePopover, type Anchor } from '../../app/popover';
 import { useSystem } from '../../app/SystemContext';
 import { AddDeviceModal } from './AddDeviceModal';
+import { resultText, useMissing } from './UseChoice';
 import { api } from '../../services/api';
 import {
     devicesApi,
@@ -44,8 +45,14 @@ interface CameraCount {
 }
 
 export function DevicesScreen() {
-    const { devices, refreshDevices } = useSystem();
+    const { devices, refreshDevices, profileDevices, activeProfile } = useSystem();
+    const missing = useMissing();
     const navigate = useNavigate();
+    // «Заменить…» отсутствующее устройство: окно добавления сразу ставит плату вместо него
+    const [replacing, setReplacing] = useState<{ id: string; name: string } | null>(null);
+    const [confirmMissing, setConfirmMissing] = useState<{ id: string; name: string } | null>(null);
+    // Экран показывает устройства загруженного профиля; без профиля — все устройства машины
+    const shown = profileDevices ? devices.filter(device => device.id in profileDevices) : devices;
 
     const [routing, setRouting] = useState<RoutingTable>(getRouting());
     const [dirty, setDirty] = useState(false);
@@ -120,9 +127,9 @@ export function DevicesScreen() {
         };
     }, [menu, menuRef]);
 
-    const sorted = useMemo(() => sortDevices(devices), [devices]);
+    const sorted = useMemo(() => sortDevices(shown), [shown]);
     const online = sorted.filter(isOnline).length;
-    const cameraTotal = devices.reduce((sum, device) => sum + (counts[device.id]?.total ?? 0), 0);
+    const cameraTotal = shown.reduce((sum, device) => sum + (counts[device.id]?.total ?? 0), 0);
 
     const setSlot = (slot: RoutingSlot, deviceId: string) => {
         setRouting(prev => ({ ...prev, [slot]: deviceId || null }));
@@ -180,17 +187,31 @@ export function DevicesScreen() {
         }
     };
 
+    // Устройство уходит из загруженного профиля; не остановившаяся плата удалению не мешает, оператор видит предупреждение
+    const removeDevice = async (id: string, name: string) => {
+        try {
+            const warning = await devicesApi.remove(id);
+            await refreshDevices();
+            showToast(warning
+                ? `«${name}» удалено из профиля, но плата не остановилась: ${warning}`
+                : `Устройство «${name}» удалено из профиля`, warning ? 'err' : 'ok');
+        } catch (e) {
+            showToast(e instanceof Error ? e.message : 'Не удалось удалить', 'err');
+        }
+    };
+
     const applyDelete = async () => {
         if (!confirmDelete) return;
         const device = confirmDelete;
         setConfirmDelete(null);
-        try {
-            await devicesApi.remove(device.id);
-            await refreshDevices();
-            showToast(`Устройство «${device.name}» удалено из реестра`);
-        } catch (e) {
-            showToast(e instanceof Error ? e.message : 'Не удалось удалить', 'err');
-        }
+        await removeDevice(device.id, device.name);
+    };
+
+    const applyMissing = async () => {
+        if (!confirmMissing) return;
+        const item = confirmMissing;
+        setConfirmMissing(null);
+        await removeDevice(item.id, item.name);
     };
 
     const applyClaim = async () => {
@@ -210,7 +231,7 @@ export function DevicesScreen() {
 
     const routingRow = (row: RoutingRow) => {
         const value = routing[row.slot] ?? '';
-        const candidates = routingCandidates(devices, row, value);
+        const candidates = routingCandidates(shown, row, value);
         const missing = candidates.length === 0;
 
         return (
@@ -241,17 +262,17 @@ export function DevicesScreen() {
         );
     };
 
-    const flashDevices = useFlash<HTMLSpanElement>(devices.length);
-    const flashOnline = useFlash<HTMLSpanElement>(online, online !== devices.length ? 'warn' : '');
+    const flashDevices = useFlash<HTMLSpanElement>(shown.length);
+    const flashOnline = useFlash<HTMLSpanElement>(online, online !== shown.length ? 'warn' : '');
     const flashCameras = useFlash<HTMLSpanElement>(cameraTotal);
 
     return (
         <section className="screen dev-screen">
             <div className="filters">
-                <span className="fld" ref={flashDevices}><span className="k">Устройств</span><span className="v st-acc">{devices.length}</span></span>
+                <span className="fld" ref={flashDevices}><span className="k">Устройств</span><span className="v st-acc">{shown.length}</span></span>
                 <span className="fld" ref={flashOnline}>
                     <span className="k">В сети</span>
-                    <span className={`v ${online === devices.length ? 'st-ok' : 'st-warn'}`}>{online}</span>
+                    <span className={`v ${online === shown.length ? 'st-ok' : 'st-warn'}`}>{online}</span>
                 </span>
                 <span className="fld" ref={flashCameras}><span className="k">Камер</span><span className="v">{cameraTotal}</span></span>
                 <span className="fld"><span className="k">Порт опроса</span><span className="v">7777</span></span>
@@ -270,7 +291,7 @@ export function DevicesScreen() {
                             Не удалось обновить число камер
                         </div>
                     )}
-                    {devices.length === 0 ? (
+                    {shown.length === 0 && !missing.length ? (
                         <div className="dev-empty">
                             <Icon name="dev" size={34} />
                             <b>Устройства не добавлены</b>
@@ -410,6 +431,31 @@ export function DevicesScreen() {
                                     </article>
                                 );
                             })}
+                            {missing.map(item => (
+                                <article key={item.id} className="dev is-missing">
+                                    <div className="dev-h">
+                                        <span className="dot err" />
+                                        <div className="dev-name">
+                                            <b>{item.name}</b>
+                                            <div className="host">нет в машине</div>
+                                        </div>
+                                    </div>
+                                    <div className="dev-b">
+                                        <div className="banner is-err">
+                                            <Icon name="warn" size={15} />
+                                            <span>Профиль «{activeProfile?.name}» помнит это устройство, но его нет в машине: его камеры не работают</span>
+                                        </div>
+                                        <div className="mods-line">
+                                            <button className="btn btn--sm" onClick={() => setReplacing(item)}>
+                                                <Icon name="swap" size={15} />Заменить…
+                                            </button>
+                                            <button className="btn btn--sm btn--ghost" onClick={() => setConfirmMissing(item)}>
+                                                Удалить
+                                            </button>
+                                        </div>
+                                    </div>
+                                </article>
+                            ))}
                         </div>
                     )}
                 </div>
@@ -482,15 +528,39 @@ export function DevicesScreen() {
                 </div>
             )}
 
-            {addOpen && (
+            {(addOpen || replacing) && (
                 <AddDeviceModal
-                    onClose={() => setAddOpen(false)}
-                    onAdded={async name => {
+                    replace={replacing}
+                    onClose={() => {
                         setAddOpen(false);
+                        setReplacing(null);
+                    }}
+                    onAdded={async (name, result) => {
+                        setAddOpen(false);
+                        setReplacing(null);
                         await refreshDevices();
-                        showToast(`Устройство «${name}» добавлено`);
+                        const { text, tone } = resultText(name, result);
+                        showToast(text, tone);
                     }}
                 />
+            )}
+
+            {confirmMissing && (
+                <Modal
+                    title={`Удалить «${confirmMissing.name}» из профиля?`}
+                    className="del-dev-modal"
+                    onClose={() => setConfirmMissing(null)}
+                    footer={
+                        <>
+                            <button className="btn btn--ghost spacer" onClick={() => setConfirmMissing(null)}>Отмена</button>
+                            <button className="btn btn--err" onClick={applyMissing}>Удалить</button>
+                        </>
+                    }
+                >
+                    <div className="modal-b">
+                        <p>Устройство и всё, что с ним связано (камеры, потоки, 360), уйдёт из профиля «{activeProfile?.name}». Другие профили не меняются.</p>
+                    </div>
+                </Modal>
             )}
 
             {renaming && (
@@ -556,6 +626,9 @@ export function DevicesScreen() {
                     }
                 >
                     <div className="modal-b del-dev">
+                        {activeProfile && (
+                            <p>Устройство и всё, что с ним связано (камеры, потоки, 360), уйдёт из профиля «{activeProfile.name}», плата остановится. Другие профили не меняются.</p>
+                        )}
                         <div className="del-row">
                             <label>Адрес</label>
                             <span className="mono">{confirmDelete.ip}</span>

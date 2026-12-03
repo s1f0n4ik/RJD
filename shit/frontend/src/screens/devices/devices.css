@@ -131,3 +131,12 @@
 @media (prefers-reduced-motion:reduce){
     .dev-side,.dev-grip,.dev-grip svg{transition:none}
 }
+
+/* Как устройство входит в профиль: режим, отсутствующее устройство и пояснение */
+.use-box{display:flex;flex-direction:column;gap:8px}
+.pass-name .use-box{margin-top:12px}
+.use-box .seg{align-self:flex-start;flex-wrap:wrap}
+.use-note{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.45;color:var(--fg-3)}
+.use-note svg{flex:none;margin-top:1px}
+.dev.is-missing{border-style:dashed;box-shadow:none}
+.dev.is-missing .dev-b .btn{align-self:flex-start}

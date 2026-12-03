@@ -74,6 +74,27 @@ export interface DevicePassport {
     known: boolean;
     // Под другим мастером: добавить можно только «Забрать плату»
     owner?: BoardOwner | null;
+    // Что плата умеет для мастера: config.read, config.hold, owner
+    capabilities?: string[] | null;
+}
+
+// Устройство активного профиля: missing — профиль его помнит, а в машине его нет
+export interface ProfileDevice {
+    name: string;
+    missing: boolean;
+}
+
+// Переименования при взятии платы в профиль: занятые id камер и ключи получили свободные
+export interface Renamed {
+    kind: string;
+    from: string;
+    to: string;
+}
+
+// Итог добавления: ошибка загрузки профиля и переименования
+export interface UseResult {
+    error: string | null;
+    renamed: Renamed[];
 }
 
 export interface ScanResult {
@@ -90,6 +111,8 @@ export interface ScanResult {
 
 let devicesCache: Device[] = [];
 let routingCache: RoutingTable = { ...EMPTY_ROUTING };
+// null — профиль не загружен, undefined — бэкенд о них не сообщает
+let profileDevicesCache: Record<string, ProfileDevice> | null | undefined;
 let devicesRequest = 0;
 let appliedDevicesRequest = 0;
 
@@ -107,28 +130,40 @@ async function json<T>(res: Response): Promise<T> {
     return res.json() as Promise<T>;
 }
 
+const applyProfileDevices = (next: Record<string, ProfileDevice> | null | undefined) => {
+    if (next !== undefined && !sameJson(profileDevicesCache, next)) profileDevicesCache = next;
+};
+
 export async function loadDevices(signal?: AbortSignal): Promise<{ devices: Device[]; routing: RoutingTable }> {
     const request = ++devicesRequest;
-    const data = await fetch('/api/devices', { signal }).then(json<{ devices: Device[]; routing: RoutingTable }>);
+    const data = await fetch('/api/devices', { signal })
+        .then(json<{ devices: Device[]; routing: RoutingTable; profile_devices?: Record<string, ProfileDevice> | null }>);
     if (request > appliedDevicesRequest) {
         appliedDevicesRequest = request;
         const devices = data.devices ?? [];
         const routing = pickRouting(data.routing);
         if (!sameJson(devicesCache, devices)) devicesCache = devices;
         if (!sameJson(routingCache, routing)) routingCache = routing;
+        applyProfileDevices(data.profile_devices);
     }
     return { devices: devicesCache, routing: routingCache };
 }
 
 // Реестр из WebSocket-состояния: счётчики запросов не трогаем, ответ правки по REST остаётся новее
-export function applyDevices(devices: Device[], routing?: Partial<RoutingTable> | null): void {
+export function applyDevices(
+    devices: Device[],
+    routing?: Partial<RoutingTable> | null,
+    profileDevices?: Record<string, ProfileDevice> | null,
+): void {
     const nextRouting = pickRouting(routing);
     if (!sameJson(devicesCache, devices)) devicesCache = devices;
     if (!sameJson(routingCache, nextRouting)) routingCache = nextRouting;
+    applyProfileDevices(profileDevices);
 }
 
 export const getDevices = (): Device[] => devicesCache;
 export const getRouting = (): RoutingTable => routingCache;
+export const getProfileDevices = (): Record<string, ProfileDevice> | null | undefined => profileDevicesCache;
 
 // ── Построение путей ──
 
@@ -194,14 +229,18 @@ export const devicesApi = {
         return data.device;
     },
 
-    // force — забрать плату у другого мастера после подтверждения оператора
-    async add(device: { id: string; ip: string; name: string; modules: string[]; force?: boolean }): Promise<void> {
-        await fetch('/api/devices', {
+    // force — забрать плату у другого мастера после подтверждения оператора; use — новое устройство профиля или вместо отсутствующего
+    async add(device: {
+        id: string; ip: string; name: string; modules: string[]; force?: boolean;
+        use: 'new' | 'replace'; replace?: string | null;
+    }): Promise<UseResult> {
+        const data = await fetch('/api/devices', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(device),
-        }).then(json);
+        }).then(json<{ transition_error?: string | null; renamed?: Renamed[] }>);
         await loadDevices();
+        return { error: data.transition_error ?? null, renamed: data.renamed ?? [] };
     },
 
     // «Забрать плату»: добавленная плата под другим мастером переходит к этому; ответ — ошибка загрузки профиля или null
@@ -221,9 +260,12 @@ export const devicesApi = {
         await loadDevices();
     },
 
-    async remove(deviceId: string): Promise<void> {
-        await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }).then(json);
+    // «Удалить»: устройство уходит из загруженного профиля и останавливается; ответ — предупреждение об остановке или null
+    async remove(deviceId: string): Promise<string | null> {
+        const data = await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' })
+            .then(json<{ transition_error?: string | null }>);
         await loadDevices();
+        return data.transition_error ?? null;
     },
 
     async saveRouting(routing: RoutingTable): Promise<void> {

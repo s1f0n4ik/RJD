@@ -685,9 +685,10 @@ export default function ConfigurationsScreen() {
         online: isOnline(key),
         available: place.available ?? [],
         modules: place.modules ?? [],
+        missing: !!place.missing,
     }));
-    // Все устройства системы: места нового профиля и сопоставление мест файла
-    const systemPlaces: HeroPlace[] = devices.map((device) => {
+    // Все устройства машины: устройства нового профиля и сопоставление устройств файла
+    const systemPlaces: HeroPlace[] = devices.filter((device) => device.status !== 'foreign').map((device) => {
         const available = PLACE_MODULES.filter((module) => device.modules.includes(module));
         return { key: device.id, name: device.name || device.id, ip: device.ip, online: device.status === 'online', available, modules: available };
     });
@@ -697,11 +698,11 @@ export default function ConfigurationsScreen() {
         isActive && runtime?.devices.length
             ? new Set(runtime.devices.flatMap((device) => device.items).filter((item) => item.kind === 'camera' && item.state === 'running').map((item) => item.id)).size
             : null;
-    // Модули мест: у загруженного профиля их смена проводится переходом
+    // Модули устройств: у загруженного профиля их смена проводится переходом
     const savePlaces = (off: Record<string, string[]>) =>
         commit(
             Object.entries(off).map(([key, modules]) => ({ kind: 'place', key, body: { off: modules } })),
-            'Модули мест сохранены',
+            'Модули устройств сохранены',
             isActive ? 'Профиль загружается заново' : '',
         );
 
