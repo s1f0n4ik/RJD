@@ -41,16 +41,10 @@ interface SweepOptions {
     onFound?: (stream: FoundStream) => void;
     /** Камера остановила обход: auth — не приняла логин или пароль; один раз за серию */
     onFatal?: (reason: ProbeReason) => void;
-    /** Спрашивается перед каждым субпотоком: true — обход ждёт, например пока на той же камере поднимается превью */
-    paused?: () => boolean;
 }
 
-const PAUSE_POLL_MS = 250;
-// Дольше пауза не держит: превью успевает подняться или сдаться
-const MAX_PAUSE_MS = 25_000;
-
 /** Последовательный опрос свободных субпотоков камеры: молчащие пропускаются, отказ доступа останавливает обход. */
-export function useStreamSweep({ deviceId, connection, skip, runKey, onFound, onFatal, paused }: SweepOptions) {
+export function useStreamSweep({ deviceId, connection, skip, runKey, onFound, onFatal }: SweepOptions) {
     const [found, setFound] = useState<FoundStream[]>([]);
     const [current, setCurrent] = useState<number | null>(null);
     const [targets, setTargets] = useState<number[]>([]);
@@ -64,8 +58,8 @@ export function useStreamSweep({ deviceId, connection, skip, runKey, onFound, on
     // Номер серии опроса; по нему чужая серия себя опознаёт
     const runRef = useRef(0);
     // Параметры берутся на старте серии: их смена без смены ключа серию не трогает
-    const latest = useRef({ deviceId, connection, skip, onFound, onFatal, paused });
-    latest.current = { deviceId, connection, skip, onFound, onFatal, paused };
+    const latest = useRef({ deviceId, connection, skip, onFound, onFatal });
+    latest.current = { deviceId, connection, skip, onFound, onFatal };
 
     useEffect(() => {
         const run = ++runRef.current;
@@ -84,12 +78,6 @@ export function useStreamSweep({ deviceId, connection, skip, runKey, onFound, on
 
         const sweep = async () => {
             for (const substream of list) {
-                const holdUntil = Date.now() + MAX_PAUSE_MS;
-                while (latest.current.paused?.() && Date.now() < holdUntil) {
-                    await new Promise(resolve => window.setTimeout(resolve, PAUSE_POLL_MS));
-                    if (!alive()) return;
-                }
-                if (!alive()) return;
                 setCurrent(substream);
                 try {
                     const result: ProbeResult = await api.probeStream(device, { ...conn, substream, timeout: PROBE_TIMEOUT });

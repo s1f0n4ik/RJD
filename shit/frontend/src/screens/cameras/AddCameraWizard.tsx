@@ -178,16 +178,12 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
     const sweepKey = connectionKey && `${connectionKey}|${retry}`;
     // Субпотоки, найденные текущим поиском: только с них превью идёт само
     const foundKeyRef = useRef('');
-    // Превью открывается по первому найденному потоку; пока оно поднимается, остальные субпотоки ждут:
-    // параллельные подключения к той же камере рвут поток превью, и оно мигает
-    const previewHoldRef = useRef(false);
     // Новое подключение — новая камера: прежние потоки к ней не относятся
     useEffect(() => {
         if (form.source !== 'rtsp') return;
         // Новый поиск — новая попытка автопревью, даже если ключ подключения прежний
         autoPreviewRef.current = '';
         foundKeyRef.current = '';
-        previewHoldRef.current = false;
         setProbed({});
         setForm(prev => (prev.streams.length ? { ...prev, streams: [] } : prev));
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -198,13 +194,10 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
         connection: { ...creds, production: form.production },
         skip: [],
         runKey: sweepKey,
-        paused: () => previewHoldRef.current,
         onFatal: reason => {
             if (reason === 'auth') loginFailures.set(creds.ip_adress, (loginFailures.get(creds.ip_adress) ?? 0) + 1);
         },
         onFound: found => {
-            // Первый поток текущего поиска: дальше обход ждёт, пока по нему поднимется превью
-            if (foundKeyRef.current !== sweepKey) previewHoldRef.current = true;
             foundKeyRef.current = sweepKey;
             // Камера впустила — её счётчик неудачных входов обнуляется
             loginFailures.delete(creds.ip_adress);
@@ -306,8 +299,6 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
         } catch (err) {
             if (previewRunRef.current === run) setPreviewError(formatError(err));
         } finally {
-            // Превью поднялось или сдалось — опрос остальных субпотоков продолжается
-            previewHoldRef.current = false;
             if (previewRunRef.current === run) setPreviewBusy(false);
         }
     };
@@ -325,10 +316,11 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
         }
     }, [previewKey, stopPreview]);
 
-    // Поток просмотра появился — превью идёт само, один раз на подключение: остановленное оператором
-    // или упавшее само не перезапускается
+    // Поток просмотра есть — превью идёт само, один раз на подключение: остановленное оператором
+    // или упавшее само не перезапускается. У сетевой камеры — только когда поиск обошёл все субпотоки:
+    // подключение превью параллельно опросу той же камеры рвёт поток, и превью мигает
     const autoPreviewRef = useRef('');
-    const previewReady = !!viewStream && !!form.device_id && (local ? localReady : !!connectionKey);
+    const previewReady = !!viewStream && !!form.device_id && (local ? localReady : !!connectionKey && !searching);
     useEffect(() => {
         if (autoPreviewRef.current !== previewKey) setPreviewError('');
         if (!previewReady || previewName || previewBusy || autoPreviewRef.current === previewKey) return;
@@ -456,6 +448,12 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                             />
                         ) : previewBusy ? (
                             <PreviewIdle tone="busy" title="Поднимаем поток" meta={deviceName} />
+                        ) : !local && searching ? (
+                            <PreviewIdle
+                                tone="busy"
+                                title="Ожидание потоков"
+                                meta={sweep.found.length ? `найдено ${sweep.found.length} · превью после поиска` : 'превью после поиска'}
+                            />
                         ) : previewError ? (
                             <PreviewIdle tone="err" title="Превью не запустилось" meta={previewError} />
                         ) : local ? (
@@ -471,7 +469,7 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                         <button
                             className="btn"
                             style={{ width: '100%', justifyContent: 'center' }}
-                            disabled={!viewStream || previewBusy || !form.device_id || (local && !localReady)}
+                            disabled={!viewStream || previewBusy || !form.device_id || (local ? !localReady : searching)}
                             onClick={() => (previewName ? void stopPreview('остановлено оператором') : void startPreview())}
                         >
                             {previewBusy
