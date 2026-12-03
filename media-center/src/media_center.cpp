@@ -503,11 +503,11 @@ namespace neural {
         for (const auto& camera : cameras)
             finishing.push_back(std::async(std::launch::async, [camera] { return camera->prepare_stop(); }));
         std::string error;
+        // Незакрытый фрагмент записи не держит смену профиля: камеру всё равно останавливаем принудительно
         for (auto& future : finishing) {
-            const auto result = future.get();
-            if (!result.empty()) error = result;
+            if (const auto result = future.get(); !result.empty())
+                m_logger.warn("stop_for_profile(): recording not finalized (" + result + "), forcing stop");
         }
-        if (!error.empty()) return error;
         for (const auto& camera : cameras) {
             camera->stop();
             if (!camera->wait_stopped()) error = "camera teardown has not completed";
