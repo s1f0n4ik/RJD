@@ -255,7 +255,8 @@ for ROLE in minion master; do
 	else
 		: > "$STAGE/$ROLE/.env.example"
 	fi
-	printf '\n# Зафиксировано при сборке, править вручную не нужно.\nTAG=%s\n' "$TAG" >> "$STAGE/$ROLE/.env.example"
+	# Номер выпуска (VERSION) едет рядом с тегом: по нему машина показывает свою версию
+	printf '\n# Зафиксировано при сборке, править вручную не нужно.\nTAG=%s\nNUMBER=%s\n' "$TAG" "$NUMBER" >> "$STAGE/$ROLE/.env.example"
 	if [[ "$ROLE" == "master" ]]; then
 		echo "FULL_AUTH=$FULL_AUTH" >> "$STAGE/$ROLE/.env.example"
 	fi

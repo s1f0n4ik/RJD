@@ -65,6 +65,8 @@ docker info >/dev/null 2>&1 || die "демон docker недоступен"
 
 CURRENT_TAG="$(read_env .env TAG)"
 PREV_TAG="$(read_env .env PREV_TAG)"
+CURRENT_NUMBER="$(read_env .env NUMBER)"
+PREV_NUMBER="$(read_env .env PREV_NUMBER)"
 
 export COMPOSE_PROJECT_NAME="$(read_env .env COMPOSE_PROJECT_NAME)"
 [[ -n "$COMPOSE_PROJECT_NAME" ]] || die "в .env нет COMPOSE_PROJECT_NAME"
@@ -135,6 +137,9 @@ if [[ "$SWAP" == "1" ]]; then
 
 	set_env .env TAG "$TARGET_TAG"
 	set_env .env PREV_TAG "$CURRENT_TAG"
+	# Номер выпуска меняется местами вместе с тегом
+	set_env .env NUMBER "$PREV_NUMBER"
+	set_env .env PREV_NUMBER "$CURRENT_NUMBER"
 fi
 
 docker compose up -d

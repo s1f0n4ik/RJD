@@ -144,6 +144,10 @@ PKG_TAG="$(read_env .env.example TAG)"
 
 OLD_TAG="$(read_env "$INSTALL_DIR/.env" TAG)"
 OLD_PREV_TAG="$(read_env "$INSTALL_DIR/.env" PREV_TAG)"
+# Номер выпуска (VERSION): у пакетов до нумерации его нет
+PKG_NUMBER="$(read_env .env.example NUMBER)"
+OLD_NUMBER="$(read_env "$INSTALL_DIR/.env" NUMBER)"
+OLD_PREV_NUMBER="$(read_env "$INSTALL_DIR/.env" PREV_NUMBER)"
 OLD_ROOT="$(read_env "$INSTALL_DIR/.env" VARAN_ROOT)"
 
 # Ядро и служба обновления лежат уровнем выше каталога роли; ставятся вместе с ролью исполнителя
@@ -365,12 +369,16 @@ fi
 # Переустановка той же версии не должна затирать ссылку на предыдущую.
 if [[ -n "$OLD_TAG" && "$OLD_TAG" != "$PKG_TAG" ]]; then
 	PREV_TAG="$OLD_TAG"
+	PREV_NUMBER="$OLD_NUMBER"
 else
 	PREV_TAG="$OLD_PREV_TAG"
+	PREV_NUMBER="$OLD_PREV_NUMBER"
 fi
 
 set_env "$INSTALL_DIR/.env" TAG "$PKG_TAG"
 set_env "$INSTALL_DIR/.env" PREV_TAG "$PREV_TAG"
+set_env "$INSTALL_DIR/.env" NUMBER "$PKG_NUMBER"
+set_env "$INSTALL_DIR/.env" PREV_NUMBER "$PREV_NUMBER"
 set_env "$INSTALL_DIR/.env" COMPOSE_PROJECT_NAME "$COMPOSE_PROJECT_NAME"
 
 if [[ "$ROLE" == "master" ]]; then
