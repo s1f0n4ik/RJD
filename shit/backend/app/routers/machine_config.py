@@ -42,7 +42,7 @@ CORES = ("rsm-2000", "kzt", "iskra", "")
 # Что копия переносит в профиль другого ядра; правила, интеграция и машина берутся по новому ядру
 CORE_FREE_KINDS = (
     "place", "camera", "neural_config", "video_stream", "neural_slot", "tracker_defaults",
-    "calibration", "correction_link", "preset", "projection", "surround_output", "layout",
+    "calibration", "correction_link", "preset", "projection", "surround_output", "layout", "camera_layout",
 )
 LABEL_MAX = 120
 TRANSLIT = dict(zip(

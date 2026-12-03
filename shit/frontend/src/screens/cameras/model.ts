@@ -1,5 +1,6 @@
 import type { CPPCamera, LocalCamera, RtpSettings, StreamPurpose, V4l2Format, V4l2Source } from '../../types';
 import { describeFault, type StreamFault } from '../../components/webrtc/error-codes';
+import { freeId, slugOf } from '../neural/stream-id';
 
 export type Camera = CPPCamera;
 
@@ -162,7 +163,7 @@ export const DEFAULT_FORM: CameraFormData = {
     ip_adress: '',
     port: '554',
     user: 'admin',
-    password: '',
+    password: 'VniiTest',
     production: 2,
     source: 'rtsp',
     v4l2: DEFAULT_V4L2,
@@ -478,6 +479,31 @@ export const cameraAddress = (camera: { ip_adress?: string; source?: string; v4l
     return port ? `USB ${port}` : 'USB';
 };
 
+/**
+ * Идентификатор новой камеры из названия — как у видеопотоков: транслит, занятый получает номер.
+ * Имя с цифры получает префикс cam_; пустое или из одного знака — camera_N.
+ */
+export const cameraIdFrom = (name: string, taken: string[], fallback: string): string => {
+    let base = slugOf(name).slice(0, 28);
+    if (/^[0-9-]/.test(base)) base = `cam_${base}`.slice(0, 28);
+    return base.length >= 2 ? freeId(base, taken) : fallback;
+};
+
+// Последний пароль камеры: следующая камера обычно с тем же; без него — заводской VniiTest
+const PASSWORD_KEY = 'cameras.lastPassword';
+export const lastCameraPassword = (): string => {
+    try {
+        return localStorage.getItem(PASSWORD_KEY) ?? DEFAULT_FORM.password;
+    } catch {
+        return DEFAULT_FORM.password;
+    }
+};
+export const rememberCameraPassword = (password: string): void => {
+    try {
+        localStorage.setItem(PASSWORD_KEY, password);
+    } catch { /* хранилище недоступно — останется умолчание */ }
+};
+
 export const findNextFreeCameraId = (cameras: Camera[]): string => {
     const used = new Set<number>();
     for (const c of cameras) {
@@ -570,6 +596,8 @@ export const formToPayload = (form: CameraFormData, id: string): any => ({
 /** Единое место форматирования ошибок для UI. */
 // Тексты отказов мастер и клиент API уже дают по-русски и без кодов
 export const formatError = (err: unknown): string => {
+    // Обрыв связи fetch отдаёт как TypeError «Failed to fetch»
+    if (err instanceof TypeError && /fetch|network|load failed/i.test(err.message)) return 'Нет связи с мастером — проверьте сеть';
     if (err instanceof Error) return err.message;
     return String(err);
 };

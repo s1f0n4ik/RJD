@@ -2,6 +2,7 @@
 export const CONFIG_SECTIONS = [
     { id: 'overview', label: 'Обзор' },
     { id: 'mapping', label: 'Словари и соответствия' },
+    { id: 'layout', label: 'Раскладка камер' },
 ] as const;
 
 export type ConfigSectionId = (typeof CONFIG_SECTIONS)[number]['id'];

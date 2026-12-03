@@ -225,7 +225,9 @@ def neural_check(backup: Path) -> None:
     cfg["model_path"] = "/anywhere/fresh.rknn"
     r = client.post(f"/api/neural/configurations?{q}", json={"mode": "merge", "data": {"fresh_cfg": cfg}})
     assert r.status_code == 200, r.text
-    assert calls["neural"]["configurations"]["fresh_cfg"]["model_file"] == "fresh.rknn"
+    # Конфигурация без слота и зон на плату не уходит, но лежит в профиле
+    assert store.effective()["entities"]["neural_config"]["fresh_cfg"]["body"]["model_file"] == "fresh.rknn"
+    assert "fresh_cfg" not in calls.get("neural", {}).get("configurations", {})
     missing = {**cfg, "model_path": "/x/absent.rknn"}
     assert client.post(f"/api/neural/configurations?{q}", json={"mode": "merge", "data": {"bad": missing}}).status_code == 400
 

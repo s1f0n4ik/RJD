@@ -68,7 +68,7 @@ async def probe_device(body: DeviceProbeRequest):
     """Паспорт устройства по адресу: id, имя, версия, модули."""
     passport = await registry.probe_address(body.ip.strip())
     if not passport:
-        raise HTTPException(status_code=502, detail="По этому адресу не ответил media-center")
+        raise HTTPException(status_code=502, detail="По этому адресу устройство не ответило")
     conflicts, duplicates = await _probe_conflicts(passport)
     return {"device": passport, "conflicts": conflicts, "duplicates": duplicates}
 

@@ -42,6 +42,7 @@ namespace neural {
         , m_fps_limit(std::max(1, core_config.fps))
         , m_image_events(event_mask_from_types(core_config.image_mask))
         , m_image_zone_up(std::find(core_config.image_mask.begin(), core_config.image_mask.end(), IMAGE_ZONE_UP) != core_config.image_mask.end())
+        , m_class_zones(std::any_of(config.zones.begin(), config.zones.end(), is_class_zone))
         , m_context(context)
         , m_storage(storage)
         , m_track_ids(track_ids)
@@ -316,16 +317,30 @@ namespace neural {
         m_zone_tracks.clear();
     }
 
-    const UZoneMap* USlot::zone_map(const std::string& camera, const cv::Size& size) {
+    const UZoneMap* USlot::zone_map(const std::string& camera, const cv::Size& size, const std::vector<FDetection>& zone_dets) {
         if (m_config.zones.empty()) return nullptr;
-        const auto by_config = m_video.zones.find(m_config.id);
-        if (by_config == m_video.zones.end()) return nullptr;
-        const auto polygons = by_config->second.find(camera);
-        if (polygons == by_config->second.end()) return nullptr;
         auto it = m_zone_maps.find(camera);
-        if (it == m_zone_maps.end() || it->second.frame() != size)
-            it = m_zone_maps.insert_or_assign(camera, UZoneMap(m_config.zones, polygons->second, size)).first;
+        // Нарисованные зоны меняются только с размером кадра, зоны-классы — каждый кадр
+        if (m_class_zones || it == m_zone_maps.end() || it->second.frame() != size) {
+            std::vector<FZonePolygon> polygons;
+            if (const auto by_config = m_video.zones.find(m_config.id); by_config != m_video.zones.end())
+                if (const auto cam = by_config->second.find(camera); cam != by_config->second.end())
+                    polygons = drawn_polygons(m_config.zones, cam->second);
+            append_class_zones(polygons, m_config.zones, zone_dets, size);
+            it = m_zone_maps.insert_or_assign(camera, UZoneMap(m_config.zones, polygons, size)).first;
+        }
         return it->second.empty() ? nullptr : &it->second;
+    }
+
+    std::vector<FDetection> USlot::take_zone_detections(std::vector<FDetection>& dets) const {
+        std::vector<FDetection> zone_dets;
+        if (!m_class_zones) return zone_dets;
+        std::erase_if(dets, [&](FDetection& d) {
+            if (!class_zone(m_config.zones, d.class_id)) return false;
+            if (!d.polygons.empty() && d.confidence >= m_config.thresholds.confidence) zone_dets.push_back(std::move(d));
+            return true;
+        });
+        return zone_dets;
     }
 
     bool USlot::update_zones(const std::vector<FTrack>& tracks, std::chrono::steady_clock::time_point at) {
@@ -386,7 +401,27 @@ namespace neural {
         return out;
     }
 
-    void USlot::send_detections(const std::string& camera, const std::vector<FDetection>& detections, const cv::Size& resolution, float lag_ms) {
+    // Зоны-классы кадра для плеера: контуры масок по зонам каталога с цветом и именем зоны; зоны без масок не попадают
+    static boost::json::array zones_json(const std::vector<FZoneInfo>& catalog, const std::vector<FDetection>& zone_dets, float img_w, float img_h) {
+        boost::json::array out;
+        if (img_w <= 0 || img_h <= 0) return out;
+        for (const auto& z : catalog) {
+            if (!is_class_zone(z)) continue;
+            std::vector<std::vector<cv::Point>> polygons;
+            for (const auto& d : zone_dets)
+                if (d.class_id == z.class_id) polygons.insert(polygons.end(), d.polygons.begin(), d.polygons.end());
+            if (polygons.empty()) continue;
+            boost::json::object o;
+            o["id"] = z.id;
+            o["name"] = z.name;
+            o["color"] = z.color;
+            o["polygons"] = polygons_json(polygons, img_w, img_h);
+            out.push_back(std::move(o));
+        }
+        return out;
+    }
+
+    void USlot::send_detections(const std::string& camera, const std::vector<FDetection>& detections, const std::vector<FDetection>& zone_dets, const cv::Size& resolution, float lag_ms) {
         auto& sender = sender_for(camera);
         if (!sender) return;
 
@@ -428,6 +463,7 @@ namespace neural {
 
         boost::json::object meta;
         meta["detections"] = std::move(dets_arr);
+        if (auto zones = zones_json(m_config.zones, zone_dets, img_w, img_h); !zones.empty()) meta["zones"] = std::move(zones);
         meta["source"] = source_id();
         meta["source_name"] = source_name();
         meta["lag_ms"] = lag_ms;
@@ -437,7 +473,7 @@ namespace neural {
         sender(msg);
     }
 
-    void USlot::send_tracks(const std::string& camera, const std::vector<FTrack>& tracks,
+    void USlot::send_tracks(const std::string& camera, const std::vector<FTrack>& tracks, const std::vector<FDetection>& zone_dets,
         const cv::Size& resolution, float lag_ms)
     {
         auto& sender = sender_for(camera);
@@ -486,6 +522,7 @@ namespace neural {
 
         boost::json::object meta;
         meta["tracks"] = std::move(tracks_arr);
+        if (auto zones = zones_json(m_config.zones, zone_dets, img_w, img_h); !zones.empty()) meta["zones"] = std::move(zones);
         meta["source"] = source_id();
         meta["source_name"] = source_name();
         meta["lag_ms"] = lag_ms;
@@ -787,7 +824,8 @@ namespace neural {
             // Одна камера в нескольких тайлах даёт дубли в зоне перекрытия
             if (tile_count[camera] > 1) dets = apply_nms(dets, m_config.thresholds.nms);
             const cv::Size& size = resolution[camera];
-            if (const auto* zones = zone_map(camera, size))
+            const auto zone_dets = take_zone_detections(dets);
+            if (const auto* zones = zone_map(camera, size, zone_dets))
                 for (auto& d : dets) d.zone = zones->zone_of(d);
 
             auto& tracker = m_trackers[camera];
@@ -825,11 +863,11 @@ namespace neural {
                 for (const auto& e : update_result.events)
                     if (e.event == ETrackEvent::REMOVED) m_zone_tracks.erase(e.track.id);
 
-                send_tracks(camera, tracker->tracks(), size, lag_of(camera));
+                send_tracks(camera, tracker->tracks(), zone_dets, size, lag_of(camera));
                 total_tracks += static_cast<int>(tracker->tracks().size());
             }
             else {
-                send_detections(camera, dets, size, lag_of(camera));
+                send_detections(camera, dets, zone_dets, size, lag_of(camera));
             }
         }
         m_track_count.store(total_tracks);
@@ -838,6 +876,17 @@ namespace neural {
         if (m_streaming_enabled) {
             std::vector<FDetection> draw_dets;
             std::vector<EBoxStyle> draw_styles;
+
+            // Зоны-классы — заливкой и контуром цветом зоны под рамками, в пределах своего тайла
+            if (m_class_zones) {
+                for (const auto& d : result.detections) {
+                    const auto* z = class_zone(m_config.zones, d.class_id);
+                    if (!z || d.polygons.empty() || d.confidence < m_config.thresholds.confidence) continue;
+                    const int i = tile_of(tiles, d);
+                    const cv::Rect clip = i >= 0 ? cv::Rect(tiles[i].dst) : cv::Rect(0, 0, rgb_pixels.cols, rgb_pixels.rows);
+                    for (const auto& polygon : d.polygons) draw_zone(rgb_pixels, clip, polygon, hex_to_rgb(z->color));
+                }
+            }
 
             const bool with_tracker = !m_trackers.empty() && m_trackers.begin()->second;
             if (with_tracker) {
@@ -859,7 +908,10 @@ namespace neural {
                     }
                 }
             }
-            else { draw_dets = std::move(result.detections); }
+            else {
+                draw_dets = std::move(result.detections);
+                if (m_class_zones) std::erase_if(draw_dets, [this](const FDetection& d) { return class_zone(m_config.zones, d.class_id) != nullptr; });
+            }
 
             draw_detections_grouped(rgb_pixels, draw_dets, m_config.classes, m_config.superclasses, draw_styles);
 

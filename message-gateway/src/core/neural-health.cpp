@@ -92,6 +92,10 @@ namespace varan {
 
             } // namespace
 
+            bool fetch(const std::string& backend_url, const std::string& path, std::string& body, std::string& err) {
+                return http_get(backend_url, path, body, err);
+            }
+
             std::string str(const json::object& o, const char* key) {
                 const auto* v = o.if_contains(key);
                 return v && v->is_string() ? std::string(v->as_string()) : std::string();

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { FitText } from '../../app/FitText';
 import { Icon } from '../../app/Icons';
 import { Modal, isModalOpen, Seg } from '../../app/Modal';
 import { Select } from '../../app/Select';
@@ -17,7 +18,7 @@ import { ConnectionFields, useDeviceModules } from './CameraFields';
 import { LocalCameraEdit } from './LocalCameraFields';
 import { LivePreview } from './LivePreview';
 import { ScanModal } from './ScanModal';
-import { PurposeChips, StreamsTable } from './StreamsTable';
+import { PurposeChips, StreamRows } from './StreamsTable';
 import { saveCamera } from './save';
 import {
     RESERVED_PREFIXES,
@@ -98,6 +99,8 @@ export function CamerasScreen() {
     const [wizardOpen, setWizardOpen] = useState(false);
     const [wizardInitial, setWizardInitial] = useState<Partial<CameraFormData> | undefined>(undefined);
     const [scanOpen, setScanOpen] = useState(false);
+    // Превью развёрнуто: карточка камеры шире, кадр крупнее; выбор держится при переходе к другой камере
+    const [previewWide, setPreviewWide] = useState(false);
     const [addStreamOpen, setAddStreamOpen] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState<Camera | null>(null);
 
@@ -208,9 +211,10 @@ export function CamerasScreen() {
     }, [cameras, loaded, selectedId]);
 
     // Форма заполняется при выборе камеры и не перетирается фоновым опросом
-    const toggleCamera = (camera: Camera) => {
+    // Закрывается шторка кликом мимо неё; по своей строке — только отменяет начатое закрытие
+    const openCamera = (camera: Camera) => {
         if (camera.id === selectedId) {
-            requestClose();
+            setClosing(false);
             return;
         }
         setClosing(false);
@@ -244,6 +248,27 @@ export function CamerasScreen() {
         if (!form || !selected) return false;
         return JSON.stringify(form) !== JSON.stringify(formFromCamera(selected));
     }, [form, selected]);
+
+    // Шторку держат она сама, строка открытой камеры и её потоки; клик мимо закрывает.
+    // Модалки, уведомления и несохранённая правка закрытие не запускают
+    const drawerRef = useRef<HTMLDivElement>(null);
+    const openRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!selectedId) return;
+        const onDown = (e: PointerEvent) => {
+            if (e.button !== 0 || isModalOpen() || (editing && dirty)) return;
+            const target = e.target as Element;
+            if (drawerRef.current?.contains(target) || openRef.current?.contains(target)) return;
+            // Строка другой камеры сама переключает шторку
+            if (target.closest('.cam-row, .toast')) return;
+            // Полоса прокрутки списка
+            if (target.classList.contains('cams-scroll') && e.offsetX > target.clientWidth) return;
+            requestClose();
+        };
+        document.addEventListener('pointerdown', onDown);
+        return () => document.removeEventListener('pointerdown', onDown);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedId, editing, dirty]);
 
     const anyDeviceOnline = getDevices().some(d => d.status === 'online');
 
@@ -491,10 +516,10 @@ export function CamerasScreen() {
                                 const open = camera.id === selectedId;
                                 const streams = streamsOf(camera);
                                 return (
-                                    <div key={camera.id}>
+                                    <div key={camera.id} ref={open ? openRef : undefined}>
                                         <div
                                             className={`cam-row${open ? ' is-open' : ''}`}
-                                            onClick={() => toggleCamera(camera)}
+                                            onClick={() => openCamera(camera)}
                                         >
                                             <span className="nm c-nm">
                                                 <span className="cam-name">
@@ -523,7 +548,7 @@ export function CamerasScreen() {
                                         </div>
                                         {open && (
                                             <div className={`streams-wrap${closing ? ' is-closing' : ''}`}>
-                                                <StreamsTable
+                                                <StreamRows
                                                     camera={camera}
                                                     streams={selectedStreams}
                                                     selected={streamKey}
@@ -540,22 +565,18 @@ export function CamerasScreen() {
 
                 {selected && form && (
                     <div
-                        className={`drawer cd-drawer${closing ? ' is-closing' : ''}`}
+                        ref={drawerRef}
+                        className={`drawer cd-drawer${previewWide ? ' is-wide' : ''}${closing ? ' is-closing' : ''}`}
                         onTransitionEnd={e => {
                             if (closing && e.target === e.currentTarget && e.propertyName === 'flex-basis') finishClose();
                         }}
                     >
                         <div className="drawer-h">
+                            {/* Одна строка на название и одна на id с устройством: не влезло — многоточие, полностью при наведении */}
                             <div className="drawer-who">
-                                <h2>{selected.display_name || selected.id}</h2>
-                                <span className="sub">
-                                    <span className="seps">
-                                        <span>{selected.id}</span>
-                                        <span>{selected.device_name ?? '—'}</span>
-                                    </span>
-                                </span>
+                                <h2><FitText text={selected.display_name || selected.id} /></h2>
+                                <span className="cd-sub"><FitText text={`${selected.id} · ${selected.device_name ?? '—'}`} /></span>
                             </div>
-                            <span className="spacer" />
                             {canEdit && !editing && (
                                 <button
                                     className="btn btn--sm"
@@ -566,25 +587,9 @@ export function CamerasScreen() {
                                     <Icon name="pen" size={14} />Изменить
                                 </button>
                             )}
-                            <button
-                                className="icon-btn"
-                                style={{ border: 'none' }}
-                                onClick={requestClose}
-                                aria-label="Закрыть панель камеры"
-                            >
-                                <Icon name="x" size={14} />
-                            </button>
                         </div>
 
                         <CameraSummary camera={selected} />
-
-                        {editing && (
-                            <div className="cd-editbar">
-                                <Icon name="pen" size={14} />
-                                <b>Правка камеры</b>
-                                <span>вступит в силу после «Применить»</span>
-                            </div>
-                        )}
 
                         <div className="drawer-b">
                             {canEdit && copies.length > 0 && (
@@ -599,7 +604,7 @@ export function CamerasScreen() {
                                                 <div className="dup-card">
                                                     <div className="who">
                                                         <b>{copy.display_name || copy.id}</b>
-                                                        <span className="sub">
+                                                        <span className="cd-sub">
                                                             <span className="seps">
                                                                 <span>{copy.device_name}</span>
                                                                 <span>{cameraAddress(copy)}</span>
@@ -642,14 +647,27 @@ export function CamerasScreen() {
                                         </div>
                                     </div>
                                 ) : previewKey ? (
-                                    <LivePreview
-                                        key={`${selected.id}:${previewKey}`}
-                                        cameraId={selected.id}
-                                        stream={previewKey}
-                                        signalingUrl={signalingWsUrl(deviceOf(selected), `/client/${selected.id}`)}
-                                        caption={streamLabels[previewKey] ?? previewKey}
-                                        onStats={setStats}
-                                    />
+                                    // Разворот меняет только ширину карточки: плеер тот же, поток не переподключается
+                                    <div className="cd-prev-tile" onDoubleClick={() => setPreviewWide(v => !v)}>
+                                        <LivePreview
+                                            key={`${selected.id}:${previewKey}`}
+                                            cameraId={selected.id}
+                                            stream={previewKey}
+                                            signalingUrl={signalingWsUrl(deviceOf(selected), `/client/${selected.id}`)}
+                                            caption={streamLabels[previewKey] ?? previewKey}
+                                            onStats={setStats}
+                                        />
+                                        <button
+                                            type="button"
+                                            className="cd-prev-wide"
+                                            aria-pressed={previewWide}
+                                            aria-label={previewWide ? 'Свернуть превью' : 'Развернуть превью'}
+                                            data-tip={previewWide ? 'Свернуть' : 'Развернуть'}
+                                            onClick={() => setPreviewWide(v => !v)}
+                                        >
+                                            <Icon name={previewWide ? 'unfull' : 'full'} size={15} />
+                                        </button>
+                                    </div>
                                 ) : (
                                     <div className="cam-preview">
                                         <div className="state">

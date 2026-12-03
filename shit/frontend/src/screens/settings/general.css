@@ -1,0 +1,102 @@
+/* Настройки системы → Общие настройки: машина мастера, светодиоды XS5 и UART6 платы SPARK */
+.gs-screen{overflow:hidden}
+.gs-scroll{flex:1;min-height:0;overflow-y:auto;padding:22px 26px 48px;scrollbar-gutter:stable}
+.gs-wrap{display:flex;flex-direction:column;gap:16px;max-width:1180px}
+.gs-screen .btn[disabled]{opacity:.45;cursor:not-allowed}
+.gs-screen .notice{padding-top:80px}
+
+/* Машина мастера: модель крупно, факты справа */
+.gs-dev{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:0 28px;padding:18px 20px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+.gs-id{display:flex;align-items:center;gap:14px;min-width:0}
+.gs-id .up-ib{width:48px;height:48px;flex-basis:48px;border-radius:12px}
+.gs-id .nm{display:flex;flex-direction:column;gap:4px;min-width:0}
+.gs-id .nm b{font-size:22px;font-weight:650;letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gs-id .nm span{font-family:var(--mono);font-size:12px;color:var(--fg-3)}
+.gs-id .gs-sk-nm{flex:1;gap:8px}
+.gs-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-self:center}
+.gs-facts .up-fact .v{font-weight:550}
+.gs-facts .up-fact .v.is-mono{font-family:var(--mono);font-size:13px}
+
+/* Светодиоды и UART6 рядом */
+.gs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.gs-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);overflow:hidden}
+.gs-ch{display:flex;align-items:center;gap:10px;min-height:52px;padding:0 16px;border-bottom:1px solid var(--line)}
+.gs-ch h3{font-size:14px;font-weight:600}
+.gs-ch small{font-family:var(--mono);font-size:11.5px;color:var(--fg-3)}
+.gs-ch .tag{margin-left:auto}
+.gs-cb{display:flex;flex-direction:column;gap:14px;padding:16px}
+.gs-cf{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;border-top:1px solid var(--line);background:var(--surface)}
+.gs-cf .spacer{margin-left:auto}
+.gs-kv .kv .k{flex-basis:150px}
+.gs-kv .kv .v{display:flex;align-items:center;gap:8px;min-width:0}
+.gs-kv .kv .v .tag{font-family:var(--ui)}
+.gs-kv .kv .v small{font-family:var(--ui);font-size:12px;color:var(--fg-3);line-height:1.4}
+.gs-seg{flex:none;padding:2px}
+.gs-seg button{min-height:24px;padding:0 10px;font-size:12px}
+.gs-seg button[disabled]{cursor:not-allowed}
+.gs-screen .banner{line-height:1.5}
+.gs-screen .banner.is-warn{border-color:var(--warn-edge);background:var(--surface);color:var(--warn)}
+.gs-screen .banner .bt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.gs-screen .banner .bt span{color:var(--fg-2)}
+.gs-screen .banner .ico{flex:0 0 auto}
+
+/* XS5: копия разъёма, светодиоды над своими контактами и мигают как на плате */
+.xs5{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 22px;align-items:center;padding:16px 18px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg)}
+.xs5-plug{display:grid;grid-template-columns:repeat(4,58px);grid-template-rows:34px 44px auto;justify-items:center;align-items:center}
+.xs5-led{grid-row:1;width:22px;height:22px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#2a2f38,#14171c 70%);box-shadow:inset 0 0 0 1px #2c313a;transition:background 60ms linear,box-shadow 60ms linear}
+.xs5-led.l0{grid-column:3;--lit:var(--ok)}
+.xs5-led.l1{grid-column:4;--lit:var(--err)}
+.xs5-led.is-lit{background:radial-gradient(circle at 35% 30%,#fff 0,var(--lit) 38%,color-mix(in srgb,var(--lit) 70%,#000) 100%);box-shadow:0 0 0 1px var(--lit),0 0 14px 2px color-mix(in srgb,var(--lit) 70%,transparent),0 0 34px 6px color-mix(in srgb,var(--lit) 28%,transparent)}
+.xs5-body{grid-row:2;grid-column:1 / -1;display:grid;grid-template-columns:repeat(4,58px);height:44px;border-radius:7px;background:linear-gradient(#1b2028,#12151b);box-shadow:inset 0 0 0 1px #2c323c,inset 0 -3px 0 #0b0d11}
+.xs5-pin{display:grid;place-items:center}
+.xs5-pin+.xs5-pin{box-shadow:inset 1px 0 0 #262b34}
+.xs5-pin i{display:block;width:16px;height:16px;border-radius:50%;background:radial-gradient(circle,#0b0d11 0 3px,#8a7a52 3.5px 6px,#4a4230 6.5px)}
+.xs5-lbl{grid-row:3;padding-top:7px;font-family:var(--mono);font-size:11px;color:var(--fg-3);text-align:center;line-height:1.35}
+.xs5-lbl b{display:block;font-weight:600;color:var(--fg-2)}
+.xs5-now{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:240px}
+.xs5-now .k{font-size:12px;color:var(--fg-3)}
+.xs5-now b{font-size:15px;font-weight:600;line-height:1.3}
+.xs5-now span{font-size:12.5px;color:var(--fg-2);line-height:1.45}
+.xs5.is-dim .xs5-led{opacity:.35}
+.xs5.is-test .xs5-now b{color:var(--acc)}
+
+/* Что значат сигналы: пара светодиодов, смысл, порог */
+.gs-leg{border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
+.gs-leg>summary{display:flex;align-items:center;gap:8px;min-height:38px;padding:0 12px;font-size:12.5px;font-weight:550;color:var(--fg-2);cursor:pointer;list-style:none}
+.gs-leg>summary::-webkit-details-marker{display:none}
+.gs-leg>summary .ico{transition:transform var(--t-mid) var(--ease-out)}
+.gs-leg[open]>summary .ico{transform:rotate(90deg)}
+.gs-leg>summary:focus-visible{outline:2px solid var(--acc-dim);outline-offset:-2px;border-radius:var(--r)}
+.gs-leg-r{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:12px;align-items:center;min-height:34px;padding:0 12px;border-top:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
+.gs-leg-r.is-cur{background:var(--acc-bg);color:var(--fg)}
+.gs-leg-r .tm{font-family:var(--mono);font-size:11px;color:var(--fg-3);text-align:right}
+.gs-pair{display:flex;gap:6px}
+.gs-pair i{width:11px;height:11px;border-radius:50%;background:#20252d;box-shadow:inset 0 0 0 1px #2f353f;transition:background 60ms linear,box-shadow 60ms linear}
+.gs-pair i.l0{--lit:var(--ok)}
+.gs-pair i.l1{--lit:var(--err)}
+.gs-pair i.is-lit{background:var(--lit);box-shadow:0 0 7px var(--lit)}
+
+/* UART6: путь сигнала от оверлея до разъёма */
+.gs-path{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);font-family:var(--mono);font-size:12px;color:var(--fg-2)}
+.gs-path .hop{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:6px;border:1px solid var(--line);background:var(--panel)}
+.gs-path .hop.is-ok{border-color:var(--ok-edge);color:var(--ok)}
+.gs-path .hop.is-off{border-style:dashed;color:var(--fg-3)}
+.gs-path .hop.is-warn{border-color:var(--warn-edge);color:var(--warn)}
+.gs-path .arr{color:var(--fg-3)}
+
+/* Загрузка */
+.gs-sk{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--panel-2) 0,var(--line-hi) 40%,var(--panel-2) 80%);background-size:300% 100%;animation:gs-sk 1.4s linear infinite}
+.gs-sk.w30{width:30%}.gs-sk.w50{width:50%}.gs-sk.w70{width:70%}.gs-sk.h24{height:24px}
+@keyframes gs-sk{from{background-position:100% 0}to{background-position:-200% 0}}
+
+/* Ожидание машины после перезагрузки */
+.gs-wait{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--fg-2)}
+
+@media (prefers-reduced-motion:reduce){
+  .gs-sk{animation:none}
+  .xs5-led,.gs-pair i{transition:none}
+}
+@media (max-width:1180px){
+  .gs-grid{grid-template-columns:minmax(0,1fr)}
+  .gs-dev{grid-template-columns:minmax(0,1fr);gap:16px}
+}

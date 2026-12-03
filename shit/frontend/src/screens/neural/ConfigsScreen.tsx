@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
 import { ConfirmModal } from '../../features/birdview/components/common/ConfirmModal';
+import { useSystem } from '../../app/SystemContext';
 import { useToast } from '../../app/Toast';
 import { neuralApi } from '../../features/neural/api/client';
 import type { ConfigSummary, ModelFile, NeuralConfig, TrackerType } from '../../features/neural/api/types';
@@ -31,12 +32,14 @@ interface ListMeta {
 
 export function ConfigsScreen() {
     const toast = useToast();
+    const { devices } = useSystem();
     const [params] = useSearchParams();
 
     const [items, setItems] = useState<ConfigSummary[]>([]);
     const [loading, setLoading] = useState(true);
     const [meta, setMeta] = useState<Record<string, ListMeta>>({});
-    const [usage, setUsage] = useState<Record<string, number>>({});
+    // Слоты всех устройств по конфигурациям: устройства слотов
+    const [usage, setUsage] = useState<Record<string, string[]>>({});
     const [models, setModels] = useState<ModelFile[]>([]);
     const [trackerTypes, setTrackerTypes] = useState<TrackerType[]>([{ type: 'iou', name: 'IoU' }]);
 
@@ -78,9 +81,9 @@ export function ConfigsScreen() {
 
     const reloadUsage = useCallback(async () => {
         try {
-            const descs = await neuralApi.getState();
-            const map: Record<string, number> = {};
-            for (const d of descs) if (d.config_id) map[d.config_id] = (map[d.config_id] ?? 0) + 1;
+            const { slots } = await neuralApi.listSlots();
+            const map: Record<string, string[]> = {};
+            for (const s of slots) map[s.config_id] = [...(map[s.config_id] ?? []), s.place];
             setUsage(map);
         } catch {
             setUsage({});
@@ -165,7 +168,7 @@ export function ConfigsScreen() {
         try {
             await neuralApi.importConfigurations({ [id]: draft }, 'merge');
             toast(creating ? 'Конфигурация создана' : 'Конфигурация сохранена', draft.name || id, 'ok');
-            // Описание модели пишет устройство при сохранении
+            // Описание модели: у .rjdm — из манифеста, у .rknn — с платы, которая её прочла
             const fresh = withDefaults(await neuralApi.getConfiguration(id).catch(() => draft));
             setOriginal(fresh);
             setDraft(clone(fresh));
@@ -209,7 +212,9 @@ export function ConfigsScreen() {
         }
     };
 
-    const used = selectedId ? usage[selectedId] ?? 0 : 0;
+    const places = selectedId ? usage[selectedId] ?? [] : [];
+    const used = places.length;
+    const where = [...new Set(places)].map(id => devices.find(d => d.id === id)?.name || id).join(', ');
 
     return (
         <div className="nv">
@@ -221,7 +226,7 @@ export function ConfigsScreen() {
                                 <h2>{creating ? 'Новая конфигурация' : draft?.name || selectedId}</h2>
                                 {!creating && (
                                     used > 0
-                                        ? <span className="pill ok"><span className="dot" />в {used} {plural(used, 'слоте', 'слотах', 'слотах')}</span>
+                                        ? <><span className="pill ok"><span className="dot" />в {used} {plural(used, 'слоте', 'слотах', 'слотах')}</span><span className="nv-where">{where}</span></>
                                         : <span className="pill"><span className="dot" />не используется</span>
                                 )}
                                 {dirty && !creating && <span className="tag is-warn">есть несохранённые правки</span>}
@@ -278,7 +283,7 @@ export function ConfigsScreen() {
                 )}
                 {items.map(c => {
                     const m = meta[c.id];
-                    const inUse = (usage[c.id] ?? 0) > 0;
+                    const inUse = (usage[c.id]?.length ?? 0) > 0;
                     const isSel = !creating && c.id === selectedId;
                     const model = c.model ?? null;
                     const mismatch = !!m && !!model && model.class_count !== m.classes;
@@ -327,7 +332,7 @@ export function ConfigsScreen() {
             {toDelete && (
                 <ConfirmModal
                     title="Удалить конфигурацию"
-                    message={`«${toDelete.name || toDelete.id}» будет удалена с устройства. Файл модели останется.`}
+                    message={`«${toDelete.name || toDelete.id}» будет удалена из профиля. Файл модели останется в библиотеке.`}
                     confirmText="Удалить"
                     danger
                     onConfirm={() => remove(toDelete)}

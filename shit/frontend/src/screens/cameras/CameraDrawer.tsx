@@ -228,7 +228,7 @@ function StreamCard({ camera, streamKey, info, form, modules, local, onSelect, o
                 <span className="cd-plate"><b>{number}</b><i>{local ? 'поток' : `суб ${substream}`}</i></span>
                 <span className="who">
                     <b>{hasFrame && info ? `${info.width}×${info.height}` : `Поток ${number}`}</b>
-                    <span className="sub">{info?.codec ? info.codec.toUpperCase() : '—'}{local ? '' : ` · субпоток ${substream}`}</span>
+                    <span className="cd-sub">{info?.codec ? info.codec.toUpperCase() : '—'}{local ? '' : ` · субпоток ${substream}`}</span>
                 </span>
                 <span className={`st st-${status.tone}`} data-tip={status.tip}>
                     <span className={`dot ${dotClass(status.tone)}`} />

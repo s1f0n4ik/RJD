@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import type { ZoneDef, ZonePolygon } from '../../features/neural/api/types';
-import { zoneRank } from './model-desc';
+import { isClassZone, zoneRank } from './model-desc';
 import { clamp, svgPoint, type Crop } from './stream-geometry';
 
 // Разметка зон на кадре камеры: многоугольники в долях кадра, рисование и правка
@@ -35,9 +35,10 @@ export const flatOf = (pts: Pt[]) => pts.flatMap(([x, y]) => [round(x), round(y)
 
 const replace = (list: ZonePolygon[], i: number, pts: Pt[]) => list.map((p, j) => (j === i ? { ...p, points: flatOf(pts) } : p));
 
-/** Многоугольники каталога в порядке рисования: нижние по приоритету первыми */
+/** Многоугольники каталога в порядке рисования: нижние по приоритету первыми.
+ *  Старые многоугольники зон-классов остаются в потоке, но не видны и не выбираются */
 export const drawOrder = (polys: ZonePolygon[], catalog: ZoneDef[]) =>
-    polys.map((_, i) => i).filter(i => zoneRank(catalog, polys[i].zone) > 0)
+    polys.map((_, i) => i).filter(i => catalog.some(z => z.id === polys[i].zone && !isClassZone(z)))
         .sort((a, b) => zoneRank(catalog, polys[b].zone) - zoneRank(catalog, polys[a].zone));
 
 type Drag =

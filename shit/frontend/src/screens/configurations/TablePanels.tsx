@@ -22,11 +22,11 @@ export interface NeuralModel {
     sources?: { name: string; cameras: string[]; slot: string }[];
     classes: { id: number; name: string; superclass: string }[];
     superclasses: { key: string; name: string; color: string }[];
-    zones: { id: number; name: string; color: string }[];
+    /** class — ключ класса зоны из класса: его обнаружения мастеру не приходят */
+    zones: { id: number; name: string; color: string; class?: string }[];
 }
 
 export const NEUTRAL = '#878c97';
-const NUMBERS_1_8 = [1, 2, 3, 4, 5, 6, 7, 8];
 
 // Подписи словарей; число ограничено полем протокола
 const DICT_META: Record<string, { title: string; proto: string; max: number }> = {
@@ -121,55 +121,78 @@ const zoneIds = (model: NeuralModel) => (model.zones.length ? [...model.zones.ma
 
 // ── Камеры ──
 
-// Камеры Искры: бит маски записи 28163 → название и камера технического зрения
+// Камеры Искры: четыре места с постоянным битом маски записи 28163, назначается только камера технического зрения
 export function IskraCamerasCard({ value, cameras, onChange }: { value: IskraCamera[]; cameras: CameraRef[]; onChange: (v: IskraCamera[]) => void }) {
-    const set = (i: number, patch: Partial<IskraCamera>) => onChange(value.map((c, j) => (j === i ? { ...c, ...patch } : c)));
-    const freeBit = NUMBERS_1_8.find(b => !value.some(c => c.bit === b));
-    const add = () => {
-        if (freeBit) onChange([...value, { bit: freeBit, name: '', camera_id: '' }].sort((a, b) => a.bit - b.bit));
-    };
+    const set = (i: number, camera_id: string) => onChange(value.map((c, j) => (j === i ? { ...c, camera_id } : c)));
 
     return (
-        <Card title="Камеры Искры" meta={`${value.length} из 8`} className="mt-cams">
-            <div className="mt-tab is-cams">
-                <div className="mt-r is-head"><span>Бит</span><span>Название</span><span>Камера технического зрения</span><span /></div>
+        <Card title="Камеры Искры" meta={`${value.filter(c => c.camera_id).length} из ${value.length}`} className="mt-cams">
+            <div className="mt-tab">
+                <div className="mt-r is-head"><span>Бит</span><span>Место</span><span>Камера технического зрения</span></div>
                 {value.map((c, i) => {
                     const taken = new Set(value.filter((_, j) => j !== i).map(x => x.camera_id).filter(Boolean));
                     const cam = cameras.find(x => x.id === c.camera_id);
                     const options: SelectOption[] = [
-                        { value: '', label: '— не назначена', muted: true },
+                        { value: '', label: '— не закреплена', muted: true },
                         ...cameras.filter(x => !taken.has(x.id)).map(x => ({ value: x.id, label: x.name, hint: x.device ? `${x.id} · ${x.device}` : x.id })),
                         ...(c.camera_id && !cam ? [{ value: c.camera_id, label: c.camera_id, hint: 'нет среди камер', muted: true }] : []),
                     ];
                     return (
-                        <div key={c.bit} className="mt-r">
+                        <div key={c.bit} className={`mt-r${c.camera_id ? '' : ' is-off'}`}>
                             <span className="mt-bit">{c.bit}</span>
-                            <input
-                                className="inp inp--text"
-                                aria-label="Название камеры Искры"
-                                placeholder={`Камера ${c.bit}`}
-                                value={c.name}
-                                onChange={e => set(i, { name: e.target.value })}
-                            />
+                            <span>{c.name}</span>
                             <Select
                                 value={c.camera_id}
                                 options={options}
                                 display={c.camera_id
                                     ? <>{cam?.name ?? c.camera_id}<small>{cam?.device ? `${c.camera_id} · ${cam.device}` : c.camera_id}</small></>
-                                    : <span className="muted">— не назначена</span>}
-                                onChange={camera_id => set(i, { camera_id })}
+                                    : <span className="muted">— не закреплена</span>}
+                                onChange={camera_id => set(i, camera_id)}
                             />
-                            <button type="button" className="mt-x" aria-label="Убрать камеру" onClick={() => onChange(value.filter((_, j) => j !== i))}>
-                                <Icon name="x" size={13} />
-                            </button>
                         </div>
                     );
                 })}
-                {value.length === 0 && <div className="mt-r"><span className="mt-wide">Камер нет — маска камер в записях пустая</span></div>}
             </div>
             <div className="tb-foot">
-                <button type="button" className="cr-add" disabled={!freeBit} onClick={add}><Icon name="plus" size={11} />Камера</button>
-                <span className="note">номер — бит маски камер в записи 28163</span>
+                <span className="note">бит — камера в маске записи 28163 и регистр состояния камеры; без камеры регистр — 7 «не закреплена»</span>
+            </div>
+        </Card>
+    );
+}
+
+// Устройства Искры: номер устройства в регистрах состояния → место профиля
+export function IskraDevicesCard({ value, places, onChange }: { value: string[]; places: { id: string; name: string }[]; onChange: (v: string[]) => void }) {
+    const rows = [0, 1].map(i => value[i] ?? '');
+    const set = (i: number, place: string) => onChange(rows.map((p, j) => (j === i ? place : p)));
+
+    return (
+        <Card title="Устройства Искры" meta={`${rows.filter(Boolean).length} из ${rows.length}`}>
+            <div className="mt-tab">
+                <div className="mt-r is-head"><span>№</span><span>Регистры</span><span>Место профиля</span></div>
+                {rows.map((place, i) => {
+                    const known = places.find(p => p.id === place);
+                    const options: SelectOption[] = [
+                        { value: '', label: '— не закреплено', muted: true },
+                        ...places.filter(p => p.id === place || !rows.includes(p.id)).map(p => ({ value: p.id, label: p.name, hint: p.id })),
+                        ...(place && !known ? [{ value: place, label: place, hint: 'нет в профиле', muted: true }] : []),
+                    ];
+                    const first = (0x1008 + i * 3).toString(16).toUpperCase();
+                    return (
+                        <div key={i} className={`mt-r${place ? '' : ' is-off'}`}>
+                            <span className="mt-bit">{i + 1}</span>
+                            <span className="muted">0x{first} — состояние, температура, диск</span>
+                            <Select
+                                value={place}
+                                options={options}
+                                display={place ? <>{known?.name ?? place}<small>{place}</small></> : <span className="muted">— не закреплено</span>}
+                                onChange={p => set(i, p)}
+                            />
+                        </div>
+                    );
+                })}
+            </div>
+            <div className="tb-foot">
+                <span className="note">без места регистр состояния устройства — 6 «не закреплено в профиле»</span>
             </div>
         </Card>
     );

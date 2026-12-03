@@ -394,7 +394,7 @@ export function modelCatalog(definition: Definition): NeuralModel[] {
             name: value.name,
             color: value.color ?? '',
         })),
-        zones: (config.zones ?? []).map((zone) => ({ id: zone.id, name: zone.name, color: zone.color })),
+        zones: (config.zones ?? []).map((zone) => ({ id: zone.id, name: zone.name, color: zone.color, class: zone.class })),
         sources: entries<SlotSource>(definition, 'neural_slot')
             .filter(([, slot]) => slot.config_id === id)
             .map(([key, slot]) => {

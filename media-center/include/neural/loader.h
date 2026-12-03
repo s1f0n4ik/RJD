@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <vector>
 #include <chrono>
 
@@ -52,6 +53,7 @@ namespace neural {
 		bool async_run();
 		void allow_start(bool value) { m_start_allowed = value; }
 		void stop_async_run();
+		// Пересобирает все слоты; правка через apply_config трогает только изменённые
 		bool restart();
 		bool is_running() const;
 
@@ -97,6 +99,8 @@ namespace neural {
 			int stream_width = 0;
 			int stream_height = 0;
 			bool running = false;
+			// starting | running | stopping | stopped (супервизор не работает) | error
+			std::string state;
 			int depth = 1;
 			int depth_actual = 0;
 			int fps_limit = 10;
@@ -121,8 +125,30 @@ namespace neural {
 		const FDeviceInfo& device() const { return m_device; }
 
 	private:
-		bool start_loader();
-		void cleanup_after_failure();
+		// Слот платы: дескриптор и то, на чём он стоит
+		struct FSlotEntry {
+			// «поток|конфигурация»; повтор пары получает «#n»
+			std::string key;
+			FNeuralCoreConfig desc;
+			// Дескриптор, конфигурация без описания модели и видеопоток; разошлось — слот перезапускается
+			std::string basis;
+			// nullptr — ещё не поднят или не создался (тогда причина в code)
+			std::unique_ptr<USlot> slot;
+			int code = 0;
+			std::string error;
+		};
+
+		// Перечитывает состояние и будит супервизор; не запущен — запускает
+		bool reapply();
+		// Сверяет слоты с m_active_descs: лишние и изменённые гасит, недостающие поднимает, прочие не трогает
+		void reconcile();
+		// Умерший на ходу слот поднимает заново, ждущий камеру пробует раз в 5 секунд
+		void watch(int tick);
+		// Поднимает слот записи; модель грузится вне m_loader_mutex. Только из потока супервизора
+		void start_entry(size_t index);
+		// Гасит слоты вне m_loader_mutex; до конца их строки видны в статусе как «stopping»
+		void stop_entries(std::vector<FSlotEntry> entries);
+		void stop_all();
 		void supervisor_loop();
 		bool load_state();
 		// Запись состояния без проверок
@@ -140,19 +166,22 @@ namespace neural {
 		// Создаёт слот по дескриптору; FNeuralError 6001 — конфигурации нет, 6008 — потока нет.
 		// Вызывающий держит m_loader_mutex
 		std::unique_ptr<USlot> make_slot(FNeuralCoreConfig desc);
-		// Поднимает слот заново на его месте; вызывается супервизором, когда слот умер на ходу
-		void restart_slot(size_t index);
 
 	private:
 		UJsonNeuralConfiguration m_json_configurator;
 		std::vector<FNeuralCoreConfig> m_active_descs;
 		// Номера треков всех слотов, уникальны в сессии устройства
 		std::atomic<std::int64_t> m_track_ids{ 1 };
-		// m_slots[i] отвечает m_active_descs[i]; nullptr — слот не создан, причина в m_failed[i]
-		std::vector<std::unique_ptr<USlot>> m_slots;
-		std::map<size_t, std::pair<int, std::string>> m_failed;
-		// restart() просит супервизор пересобрать слоты по новому состоянию
+		// Слоты в порядке дескрипторов, под m_loader_mutex; состав и слоты меняет только супервизор
+		std::vector<FSlotEntry> m_entries;
+		// Дескрипторы слотов, которые сейчас гасятся, — для статуса
+		std::vector<FNeuralCoreConfig> m_stopping;
+		// Конфигурации с заменённым файлом модели: их слоты перезапускаются; под m_loader_mutex
+		std::set<std::string> m_replaced_configs;
+		// Супервизору сверить слоты с новым состоянием
 		std::atomic<bool> m_reload{ false };
+		// restart(): при сверке пересобрать все слоты
+		std::atomic<bool> m_rebuild{ false };
 
 		mutable std::mutex m_loader_mutex;
 		mutable std::mutex m_streams_mutex;

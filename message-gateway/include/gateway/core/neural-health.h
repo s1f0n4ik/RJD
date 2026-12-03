@@ -24,6 +24,9 @@ namespace varan {
 
             std::string str(const boost::json::object& o, const char* key);
 
+            // GET backend_url + path, тело ответа 200; err — причина отказа
+            bool fetch(const std::string& backend_url, const std::string& path, std::string& body, std::string& err);
+
         } // namespace neural_health
 
     } // namespace gateway

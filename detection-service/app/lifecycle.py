@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 
+from app.layout import CameraLayout
 from app.master import RULES, Master
 
 logger = logging.getLogger(__name__)
@@ -114,9 +115,11 @@ class Lifecycle:
         if not isinstance(source, dict) or source.keys() - RULES.keys():
             raise ValueError("Unknown detection rules")
         parsed = {key: rules.model.model_validate(source.get(key, {})).model_dump() for key, rules in RULES.items()}
+        # Раскладки нет — склейка только внутри камеры
+        layout = CameraLayout.model_validate(body.get("layout") or {}).model_dump()
         if self.state["state"] == "running" and self.master.active != active:
             raise ValueError("Integration change requires a profile transition")
-        package = {"active": active, "rules": parsed, "revision": body["revision"]}
+        package = {"active": active, "rules": parsed, "layout": layout, "revision": body["revision"]}
         self.managed = True
         if self.state.get("package") != package or self.state.get("pending"):
             self.state["pending"] = package
@@ -132,6 +135,7 @@ class Lifecycle:
             if current != value:
                 self.master.save_rules(key, value)
         self.master.set_active(package["active"])
+        self.master.set_layout(CameraLayout.model_validate(package.get("layout") or {}))
         self.state.update(revision=package["revision"], package=package)
         self.state.pop("pending", None)
         self._save()

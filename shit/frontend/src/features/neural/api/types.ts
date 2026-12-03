@@ -10,6 +10,10 @@ export interface ModelDesc {
     layout: string;
     quantized: boolean;
     weight_bytes: number;
+    /** Откуда мастер знает модель: package — манифест .rjdm, board — плата прочла .rknn */
+    source?: 'package' | 'board';
+    /** Имя платы, прочитавшей .rknn */
+    board?: string;
 }
 
 /** Краткая запись из GET /neural/configurations */
@@ -26,8 +30,10 @@ export interface ZoneDef {
     id: number;
     name: string;
     color: string;
-    /** Доля площади детекции в зоне 0..1; 0 — хватает пикселя */
+    /** Доля площади детекции в зоне 0..1; 0 — хватает пикселя. У зоны из класса — доля полосы у низа рамки */
     threshold: number;
+    /** Ключ класса модели: зона — его маска на каждом кадре, в видеопотоках не рисуется; нет — рисуемая зона */
+    class?: string;
 }
 
 export interface ThresholdConfig {
@@ -52,7 +58,8 @@ export interface ClassDef {
 /** Конфиг трекера: type и поля этого типа; набор полей задаёт GET /neural/tracker-types */
 export interface TrackerConfig {
     type: string;
-    [field: string]: string | number;
+    // Переключатели трекера (scene_motion) — логические
+    [field: string]: string | number | boolean;
 }
 
 /** Реализованный тип трекера (GET /neural/tracker-types) */
@@ -153,6 +160,19 @@ export interface ActiveDesc {
     image_mask?: string[];
 }
 
+/** Слот из GET /api/neural/slots: место (устройство) и желаемое состояние; ключ — «поток|конфигурация» */
+export interface NeuralSlot extends ActiveDesc {
+    key: string;
+    place: string;
+    /** Работает или остановлен — по профилю; подтверждение приходит со статусом платы */
+    enabled: boolean;
+}
+
+export type SlotPatch = Partial<Omit<NeuralSlot, 'key' | 'place'>>;
+
+/** Видеопоток с местом — устройством, на котором он собирается */
+export type PlacedStream = VideoStream & { place: string };
+
 export interface TensorInfo {
     name: string;
     dims: number[];
@@ -178,11 +198,16 @@ export interface ModelInfo {
     internal_bytes: number;
 }
 
+/** Состояние слота на плате; stopped — техзрение на плате остановлено целиком */
+export type SlotState = 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
+
 /** Запись из GET /neural/status */
 export interface SlotStatus {
     stream_id: string;
     config_id: string;
     running: boolean;
+    /** Нет у платы прежней версии — тогда состояние выводится из running и code */
+    state?: SlotState;
     canvas: { width: number; height: number };
     /** Пусто — полотно ещё не собиралось */
     tiles: TilePlacement[];

@@ -17,6 +17,7 @@ import frame_ingress_pb2 as gw
 
 from app.config import settings
 from app.journal import WALL_MAX_MS, WALL_MIN_MS, Journal, now_ms
+from app.layout import MAP_REACH, SIMULTANEOUS_S, CameraLayout, Link, carry, inside
 from app.rules import IskraSettings, KztSettings, RsmSettings, RulesStore
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,14 @@ def center(box: Box) -> tuple[float, float]:
     return box[0] + box[2] / 2, box[1] + box[3] / 2
 
 
+# Центр рамки в долях кадра; размер кадра неизвестен — None
+def share(box: Box, frame: tuple[int, int]) -> Optional[tuple[float, float]]:
+    if frame[0] <= 0 or frame[1] <= 0 or box[2] <= 0 or box[3] <= 0:
+        return None
+    cx, cy = center(box)
+    return cx / frame[0], cy / frame[1]
+
+
 @dataclass
 class Detection:
     id: int
@@ -47,6 +56,13 @@ class Detection:
     # Пропал последний трек: время, рамка, причина и монотонный срок закрытия
     removed_ts: Optional[int] = None
     removed_box: Box = (0, 0, 0, 0)
+    # Где пропал последний трек: устройство, сессия, камера и размер её кадра
+    removed_device: str = ""
+    removed_session: int = 0
+    removed_camera: str = ""
+    removed_frame: tuple[int, int] = (0, 0)
+    # Камеры, на которых объект был; по раскладке — больше одной
+    cameras: set = field(default_factory=set)
     close_reason: str = "removed"
     deadline: float = 0.0
     config_id: str = ""
@@ -82,6 +98,8 @@ class Track:
     box: Box
     # Устойчивая зона трека из последнего такта
     zone_id: int = 0
+    # Размер кадра камеры из последнего такта
+    frame: tuple[int, int] = (0, 0)
 
 
 @dataclass
@@ -223,6 +241,8 @@ class Rules:
         # Монотонный момент последнего пакета камеры: (устройство, сессия, камера)
         self.cameras: dict[tuple, float] = {}
         self.opened_total = 0
+        # Раскладка камер профиля; пустая — склейка только внутри камеры
+        self.layout = CameraLayout()
 
     def apply(self, rules: BaseModel) -> None:
         self.settings = rules
@@ -261,6 +281,7 @@ class Rules:
             state = self._open_track(key, packet, track, box, late)
         state.last_ts = max(state.last_ts, packet.ts)
         state.box = box
+        state.frame = (packet.width, packet.height)
         detection = state.detection
         detection.last_ts = max(detection.last_ts, packet.ts)
 
@@ -305,8 +326,14 @@ class Rules:
         if not detection.tracks:
             detection.removed_ts = ts
             detection.removed_box = state.box
+            detection.removed_device, detection.removed_session = key[0], key[1]
+            detection.removed_camera, detection.removed_frame = state.camera_id, state.frame
             detection.close_reason = reason
-            detection.deadline = time.monotonic() + detection.settings.stitch.gap_s + 0.5
+            detection.deadline = time.monotonic() + self._wait_s(detection) + 0.5
+
+    # Сколько ждущее обнаружение ждёт продолжения: сшивка в камере или склейки раскладки
+    def _wait_s(self, detection: Detection) -> float:
+        return max(detection.settings.stitch.gap_s, self.layout.wait_s(detection.removed_camera or detection.camera_id))
 
     def _open_track(self, key: tuple, packet, track, box: Box, late: bool) -> Track:
         cls = track.superclass or track.class_name or str(track.class_id)
@@ -320,6 +347,7 @@ class Rules:
                 opened=time.monotonic(), opened_ts=packet.ts,
                 gps=(packet.gps.lat, packet.gps.lon) if packet.gps.valid else None,
                 zone_id=track.zone_id, zone_name=track.zone_name, zone_priority=track.zone_priority, settings=self.settings,
+                cameras={packet.camera_id},
             )
             self.detections[detection_id] = detection
             self.opened_total += 1
@@ -330,25 +358,27 @@ class Rules:
             if not late:
                 self.on_opened(detection, track, packet)
         else:
-            logger.info("detection %d continues with track #%d", detection.id, track.track_id)
+            logger.info("detection %d continues with track #%d on %s", detection.id, track.track_id, packet.camera_id)
             detection.removed_ts = None
             detection.deadline = 0.0
+            detection.cameras.add(packet.camera_id)
 
-        state = Track(self.journal.add_track(detection.id, packet, track), detection, packet.camera_id, packet.ts, box, track.zone_id)
+        state = Track(self.journal.add_track(detection.id, packet, track), detection, packet.camera_id, packet.ts, box, track.zone_id,
+                      (packet.width, packet.height))
         detection.tracks.add(key)
         self.tracks[key] = state
         return state
 
-    # Ждущее закрытия обнаружение той же камеры, класса, недавнее и рядом
+    # Ждущее закрытия обнаружение той же камеры, класса, недавнее и рядом; нет — продолжение с другой камеры по раскладке
     def _stitch(self, packet, cls: str, box: Box) -> Optional[Detection]:
         cx, cy = center(box)
         best, best_distance = None, math.inf
         for detection in self.detections.values():
             if (
                 detection.removed_ts is None
-                or detection.device_id != packet.device_id
-                or detection.session != packet.session
-                or detection.camera_id != packet.camera_id
+                or detection.removed_device != packet.device_id
+                or detection.removed_session != packet.session
+                or detection.removed_camera != packet.camera_id
                 or detection.key != cls
             ):
                 continue
@@ -360,16 +390,60 @@ class Rules:
             distance = math.hypot(cx - rx, cy - ry)
             if distance <= reach and distance < best_distance:
                 best, best_distance = detection, distance
-        return best
+        return best or self._cross(packet, cls, box)
+
+    # Объект другой камеры, с которой эта склеена в раскладке; два кандидата — не склеивается
+    def _cross(self, packet, cls: str, box: Box) -> Optional[Detection]:
+        links = self.layout.of(packet.camera_id)
+        point = share(box, (packet.width, packet.height))
+        if not links or point is None:
+            return None
+        found: dict[int, Detection] = {}
+        for link in links:
+            own, other_zone, other = link.side(packet.camera_id)
+            if not inside(point, own):
+                continue
+            for detection in self.detections.values():
+                if detection.id in found or detection.key != cls or detection.late or self._on_camera(detection, packet.camera_id):
+                    continue
+                if self._joins(detection, link, other, own, other_zone, point, packet.ts):
+                    found[detection.id] = detection
+        if len(found) > 1:
+            logger.info("track on %s fits detections %s, not stitched", packet.camera_id, sorted(found))
+            return None
+        return next(iter(found.values()), None)
+
+    def _on_camera(self, detection: Detection, camera_id: str) -> bool:
+        return any(self.tracks[key].camera_id == camera_id for key in detection.tracks if key in self.tracks)
+
+    # Обнаружение продолжается на этой камере: видно в другой сейчас там же или ушло из неё через зону склейки
+    def _joins(self, detection: Detection, link: Link, other: str, own: list, other_zone: list,
+               point: tuple[float, float], ts: int) -> bool:
+        if link.kind != "gap":
+            size = max(other_zone[2] - other_zone[0], other_zone[3] - other_zone[1])
+            target = carry(point, own, other_zone)
+            for key in detection.tracks:
+                state = self.tracks.get(key)
+                if state is None or state.camera_id != other or abs(ts - state.last_ts) > SIMULTANEOUS_S * 1000:
+                    continue
+                seen = share(state.box, state.frame)
+                if seen is not None and inside(seen, other_zone) and math.hypot(target[0] - seen[0], target[1] - seen[1]) <= MAP_REACH * size:
+                    return True
+        if detection.removed_ts is None or detection.removed_camera != other:
+            return False
+        wait = SIMULTANEOUS_S if link.kind == "overlap" else link.time_s
+        gap = ts - detection.removed_ts
+        left = share(detection.removed_box, detection.removed_frame)
+        return -SIMULTANEOUS_S * 1000 <= gap <= wait * 1000 and left is not None and inside(left, other_zone)
 
     # Пакет камеры позже паузы сшивки закрывает её ждущие обнаружения
     def _flush_camera(self, device_id: str, camera_id: str, ts: int) -> None:
         for detection in list(self.detections.values()):
             if (
                 detection.removed_ts is not None
-                and detection.device_id == device_id
-                and detection.camera_id == camera_id
-                and ts - detection.removed_ts > detection.settings.stitch.gap_s * 1000
+                and detection.removed_device == device_id
+                and detection.removed_camera == camera_id
+                and ts - detection.removed_ts > self._wait_s(detection) * 1000
             ):
                 self._close(detection, detection.removed_ts, detection.close_reason)
 
@@ -397,9 +471,15 @@ class Rules:
             if detection.removed_ts is not None and detection.deadline <= now:
                 self._close(detection, detection.removed_ts, detection.close_reason)
 
+    # Устройство перезапустилось или пропало: его треки уходят, обнаружение с треками других устройств живёт дальше
     def close_device(self, device_id: str, session: int, reason: str) -> None:
         for detection in list(self.detections.values()):
-            if detection.device_id == device_id and detection.session == session:
+            mine = {key for key in detection.tracks if key[0] == device_id and key[1] == session}
+            if detection.tracks - mine:
+                for key in mine:
+                    self.tracks.pop(key, None)
+                    detection.tracks.discard(key)
+            elif mine or (detection.device_id == device_id and detection.session == session):
                 self._close(detection, detection.removed_ts or detection.last_ts, reason)
 
     def close_all(self, reason: str) -> None:
@@ -580,7 +660,10 @@ class IskraRules(Rules):
         if not detection.settings.modbus.enabled or not code:
             self.feed.filtered("modbus")
             return
-        record = gw.Record(code=code, frame_id=detection.id & 0xFFFFFFFF, camera_mask=detection.settings.camera_mask(detection.camera_id),
+        mask = 0
+        for camera_id in detection.cameras or {detection.camera_id}:
+            mask |= detection.settings.camera_mask(camera_id)
+        record = gw.Record(code=code, frame_id=detection.id & 0xFFFFFFFF, camera_mask=mask,
                            zone=detection.settings.zone(detection.config_id, detection.zone_id), count=1, ts=ts)
         if gps is not None:
             record.gps.CopyFrom(gw.GpsData(lat=gps[0], lon=gps[1], valid=True))
@@ -755,6 +838,7 @@ class Master:
         self.devices: dict[str, Device] = {}
         self.active: Optional[str] = None
         self.outbox = Outbox()
+        self.layout = CameraLayout()
         self.rules: Rules = self._make_rules(None)
         self.rate_at = time.monotonic()
 
@@ -776,7 +860,17 @@ class Master:
 
     def _make_rules(self, active: Optional[str]) -> Rules:
         rules = self._rules_class(active)
-        return rules(self.journal, self.outbox, self.feed, self.store.load(rules.id, rules.model))
+        made = rules(self.journal, self.outbox, self.feed, self.store.load(rules.id, rules.model))
+        made.layout = self.layout
+        return made
+
+    # Раскладка камер профиля действует сразу и только на новые треки
+    def set_layout(self, layout: CameraLayout) -> None:
+        if layout == self.layout:
+            return
+        self.layout = layout
+        self.rules.layout = layout
+        logger.info("camera layout: %d link(s)", len(layout.links))
 
     def set_active(self, active: str) -> None:
         if active == self.active:
@@ -848,6 +942,7 @@ class Master:
             "open": len(self.rules.detections),
             "devices": sum(1 for d in self.devices.values() if d.streams > 0),
             "available": [self._rules_info(r) for r in RULES.values()],
+            "layout_links": len(self.layout.links),
         }
 
     # Настройки правил конфигурации и окружение мастера

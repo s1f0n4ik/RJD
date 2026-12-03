@@ -1,4 +1,4 @@
-// Самопроверка зон: доли рамки и маски, порог 0, приоритет, вход и выход устойчивой зоны: g++ -std=c++20 -Iinclude -I3rdparty/boost/include checks/zone-check.cpp $(pkg-config --cflags --libs opencv4) -o /tmp/zone-check && /tmp/zone-check
+// Самопроверка зон: доли рамки и маски, порог 0, приоритет, полоса у низа рамки и слои зон-классов, вход и выход устойчивой зоны: g++ -std=c++20 -Iinclude -I3rdparty/boost/include checks/zone-check.cpp $(pkg-config --cflags --libs opencv4) -o /tmp/zone-check && /tmp/zone-check
 
 #include <cstdio>
 #include <cstdlib>
@@ -93,6 +93,66 @@ static void mask_share() {
     std::puts("mask_share: OK");
 }
 
+static FZoneInfo class_zone_info(int id, float threshold, int class_id) {
+    FZoneInfo z = zone(id, threshold);
+    z.class_id = class_id;
+    return z;
+}
+
+static void foot_strip() {
+    // Верхняя половина кадра: нарисованная зона считает всю рамку, зона-класс — полосу у низа
+    const std::vector<FZonePolygon> top{ rect(1, 0.f, 0.f, 1.f, 0.5f) };
+    const UZoneMap drawn({ zone(1, 0.f) }, top, kFrame);
+    const UZoneMap by_class({ class_zone_info(1, 0.f, 5) }, top, kFrame);
+    // Тело в зоне, ноги ниже неё
+    CHECK(drawn.zone_of(box(500, 100, 560, 500)) == 1);
+    CHECK(by_class.zone_of(box(500, 100, 560, 500)) == 0);
+
+    // Низ кадра от 0.6: полоса рамки 398..442 заходит в зону на 10 из 44 пикселей
+    const std::vector<FZonePolygon> ground{ rect(1, 0.f, 0.6f, 1.f, 1.f) };
+    const UZoneMap any({ class_zone_info(1, 0.f, 5) }, ground, kFrame);
+    const UZoneMap half({ class_zone_info(1, 0.5f, 5) }, ground, kFrame);
+    CHECK(any.zone_of(box(500, 200, 560, 420)) == 1);
+    CHECK(half.zone_of(box(500, 200, 560, 420)) == 0);
+    // Полоса ниже низа рамки: ноги у самого края зоны всё равно в ней
+    CHECK(half.zone_of(box(500, 200, 560, 440)) == 1);
+    // Маска объекта для зоны-класса не учитывается
+    FDetection masked = box(500, 200, 560, 440);
+    masked.polygons = { { { 505, 205 }, { 555, 205 }, { 555, 260 }, { 505, 260 } } };
+    CHECK(half.zone_of(masked) == 1);
+    std::puts("foot_strip: OK");
+}
+
+static void class_layers() {
+    const std::vector<FZoneInfo> catalog{ class_zone_info(1, 0.f, 5), zone(2, 0.f) };
+    // Старый многоугольник зоны-класса отбрасывается, нарисованный остаётся
+    const std::vector<FZonePolygon> stream{ rect(1, 0.f, 0.f, 1.f, 1.f), rect(2, 0.f, 0.f, 0.2f, 1.f) };
+    const auto drawn = drawn_polygons(catalog, stream);
+    CHECK(drawn.size() == 1 && drawn[0].zone == 2);
+
+    // Маска класса 5 — правая половина кадра, класс 3 — не зона
+    FDetection rail = box(640, 0, 1280, 720);
+    rail.class_id = 5;
+    rail.polygons = { { { 640, 0 }, { 1280, 0 }, { 1280, 720 }, { 640, 720 } } };
+    FDetection other = box(0, 0, 640, 720);
+    other.class_id = 3;
+    other.polygons = { { { 0, 0 }, { 640, 0 }, { 640, 720 }, { 0, 720 } } };
+    auto polygons = drawn;
+    append_class_zones(polygons, catalog, { rail, other }, kFrame);
+    CHECK(polygons.size() == 2);
+    const UZoneMap map(catalog, polygons, kFrame);
+    CHECK(map.zone_of(box(900, 300, 960, 500)) == 1);
+    CHECK(map.zone_of(box(50, 300, 110, 500)) == 2);
+    CHECK(map.zone_of(box(400, 300, 460, 500)) == 0);
+    CHECK(class_zone(catalog, 5) == &catalog[0] && class_zone(catalog, 3) == nullptr);
+
+    // Две маски внахлёст — без дыры в перекрытии
+    const std::vector<FZonePolygon> overlap{ rect(1, 0.f, 0.f, 0.6f, 1.f), rect(1, 0.4f, 0.f, 1.f, 1.f) };
+    const UZoneMap both({ zone(1, 0.5f) }, overlap, kFrame);
+    CHECK(both.zone_of(box(580, 300, 700, 400)) == 1);
+    std::puts("class_layers: OK");
+}
+
 static void enter_leave() {
     const std::vector<FZoneInfo> catalog{ zone(1, 0.f), zone(2, 0.f) };
     FZoneTrack s;
@@ -138,6 +198,8 @@ int main() {
     zero_threshold();
     priority();
     mask_share();
+    foot_strip();
+    class_layers();
     enter_leave();
     border_flicker();
     std::puts("zone-check: OK");

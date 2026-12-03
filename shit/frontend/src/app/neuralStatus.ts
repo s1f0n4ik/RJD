@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import type { SlotStatus } from '../features/neural/api/types';
 
 // Слоты техзрения по устройствам из GET /api/neural/status
@@ -48,3 +48,14 @@ function subscribe(fn: () => void) {
 }
 
 export const useNeuralStatus = (): Snapshot => useSyncExternalStore(subscribe, () => snapshot);
+
+const FAST_POLL_MS = 1000;
+
+/** Пока слот запускается или останавливается, подтверждение платы ждём чаще */
+export function useFastNeuralPoll(active: boolean) {
+    useEffect(() => {
+        if (!active) return undefined;
+        const timer = window.setInterval(() => void refreshNeuralStatus(), FAST_POLL_MS);
+        return () => window.clearInterval(timer);
+    }, [active]);
+}

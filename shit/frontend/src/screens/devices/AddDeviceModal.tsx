@@ -107,11 +107,17 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
     };
 
     const canAdd = !!passport && !already && !!name.trim() && !busy && !outdated && (use.mode !== 'replace' || !!use.replace);
+    // Карточка платы открывается справа, пока плату опрашивают или она выбрана
+    const card = probing || !!passport;
+    const closeCard = () => {
+        setPassport(null);
+        setTaken({ ids: [], added: [] });
+    };
 
     return (
         <Modal
             title={replace ? `Заменить «${replace.name}»` : 'Добавить устройство'}
-            className="add-dev-modal"
+            className={`add-dev-modal${card ? ' has-card' : ''}`}
             onClose={onClose}
             footer={
                 <>
@@ -122,6 +128,7 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                 </>
             }
         >
+            <div className="add-dev-split">
             <div className="modal-b add-dev">
                 <div className="addr">
                     <span className="fcap">Адрес устройства</span>
@@ -144,95 +151,7 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
 
                 {error && (
                     <div className="banner is-err">
-                        <Icon name="warn" size={15} />{error}
-                    </div>
-                )}
-
-                {probing && (
-                    <div className="pass is-skel">
-                        <div className="pass-h">
-                            <span className="skel" style={{ width: 120 }} />
-                            <span className="skel spacer" style={{ width: 88 }} />
-                        </div>
-                        <div className="pass-g">
-                            <span className="k">Идентификатор</span><span className="v"><span className="skel" /></span>
-                            <span className="k">Версия</span><span className="v"><span className="skel" style={{ width: '40%' }} /></span>
-                            <span className="k">Модули</span><span className="v"><span className="skel" style={{ width: '55%' }} /></span>
-                        </div>
-                    </div>
-                )}
-
-                {passport && !probing && (
-                    <div className="pass">
-                        {passport.owner && !already && (
-                            <div className="banner is-err">
-                                <Icon name="warn" size={15} />
-                                <span>{ownerLabel(passport.owner)}. Тот мастер потеряет управление платой, если забрать её сюда.</span>
-                            </div>
-                        )}
-                        {outdated && !already && (
-                            <div className="banner is-err">
-                                <Icon name="warn" size={15} />
-                                <span>Плата устаревшей версии: машина не сможет ею управлять. Обновите плату.</span>
-                            </div>
-                        )}
-                        {unbound && !already && (
-                            <div className="banner">
-                                <Icon name="warn" size={15} />
-                                <span>Плата без привязки к мастеру: другой мастер сможет её перехватить. Обновите плату.</span>
-                            </div>
-                        )}
-                        <div className="pass-h">
-                            <span className={`dot ${passport.owner ? 'err' : 'ok'}`} />
-                            <b>{passportName(passport)}</b>
-                            {already
-                                ? <span className="tag is-warn spacer">{presentLabel}</span>
-                                : <span className="mono spacer">{passport.version ?? '—'}</span>}
-                        </div>
-                        <div className="pass-g">
-                            <span className="k">Идентификатор</span>
-                            <span className="v">{passport.id}</span>
-                            <span className="k">Модули</span>
-                            <span className="mods-line">
-                                {passport.modules.length
-                                    ? passport.modules.map(m => (
-                                        <span key={m} className="tag is-acc">{MODULE_LABEL[m] ?? m}</span>
-                                    ))
-                                    : <span className="tag">только камеры</span>}
-                            </span>
-                            {taken.ids.length > 0 && (
-                                <>
-                                    <span className="k">Совпадают id</span>
-                                    <span className="dup-ids" data-tip="В профиле эти камеры получат свободные id">
-                                        {taken.ids.map(id => <span key={id} className="tag is-warn tag--xs">{id}</span>)}
-                                    </span>
-                                </>
-                            )}
-                            {taken.added.length > 0 && (
-                                <>
-                                    <span className="k">Уже добавлены</span>
-                                    <span className="dup-ids">
-                                        {taken.added.map(id => <span key={id} className="tag is-err tag--xs">{id}</span>)}
-                                    </span>
-                                </>
-                            )}
-                        </div>
-                        {!already && (
-                            <div className="pass-name">
-                                <div className="fcell">
-                                    <span className="fcap">Имя</span>
-                                    <input
-                                        className="inp"
-                                        value={name}
-                                        onChange={e => setName(e.target.value)}
-                                        onKeyDown={e => { if (e.key === 'Enter' && canAdd && !passport.owner) void add(); }}
-                                    />
-                                </div>
-                                {!outdated && (
-                                    <UseChoice value={use} onChange={setUse} renumbered={taken.ids.length > 0} />
-                                )}
-                            </div>
-                        )}
+                        <Icon name="warn" size={15} /><span>{error}</span>
                     </div>
                 )}
 
@@ -297,6 +216,105 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                         })}
                     </div>
                 )}
+            </div>
+
+            {card && (
+                <aside className="add-dev-card" aria-label="Карточка платы" aria-busy={probing}>
+                    <div className="adc-h">
+                        <span className="adc-ico"><Icon name="dev" size={18} /></span>
+                        <div className="adc-t">
+                            <span className="fcap">Карточка платы</span>
+                            {passport && !probing
+                                ? <b>{passportName(passport)}</b>
+                                : <span className="skel" style={{ width: 140 }} />}
+                        </div>
+                        <button className="x" onClick={closeCard} disabled={probing} aria-label="Закрыть карточку платы">
+                            <Icon name="x" size={14} />
+                        </button>
+                    </div>
+
+                    {probing || !passport ? (
+                        <div className="pass-g is-skel">
+                            <span className="k">Адрес</span><span className="v"><span className="skel" style={{ width: '50%' }} /></span>
+                            <span className="k">Идентификатор</span><span className="v"><span className="skel" /></span>
+                            <span className="k">Версия</span><span className="v"><span className="skel" style={{ width: '30%' }} /></span>
+                            <span className="k">Модули</span><span className="v"><span className="skel" style={{ width: '55%' }} /></span>
+                        </div>
+                    ) : (
+                        <>
+                            <div className="adc-state">
+                                <span className={`dot ${passport.owner ? 'err' : 'ok'}`} />
+                                <span>на связи</span>
+                                {already && <span className="tag is-warn tag--xs spacer">{presentLabel}</span>}
+                            </div>
+                            {passport.owner && !already && (
+                                <div className="banner is-err">
+                                    <Icon name="warn" size={15} />
+                                    <span>{ownerLabel(passport.owner)}. Тот мастер потеряет управление платой, если забрать её сюда.</span>
+                                </div>
+                            )}
+                            {outdated && !already && (
+                                <div className="banner is-err">
+                                    <Icon name="warn" size={15} />
+                                    <span>Плата устаревшей версии: машина не сможет ею управлять. Обновите плату.</span>
+                                </div>
+                            )}
+                            {unbound && !already && (
+                                <div className="banner">
+                                    <Icon name="warn" size={15} />
+                                    <span>Плата без привязки к мастеру: другой мастер сможет её перехватить. Обновите плату.</span>
+                                </div>
+                            )}
+                            <div className="pass-g">
+                                <span className="k">Адрес</span>
+                                <span className="v">{passport.ip}</span>
+                                <span className="k">Идентификатор</span>
+                                <span className="v is-wrap">{passport.id}</span>
+                                <span className="k">Версия</span>
+                                <span className="v">{passport.version ?? '—'}</span>
+                                <span className="k">Модули</span>
+                                <span className="mods-line">
+                                    {passport.modules.length
+                                        ? passport.modules.map(m => (
+                                            <span key={m} className="tag is-acc">{MODULE_LABEL[m] ?? m}</span>
+                                        ))
+                                        : <span className="tag">только камеры</span>}
+                                </span>
+                                {taken.ids.length > 0 && (
+                                    <>
+                                        <span className="k">Совпадают id</span>
+                                        <span className="dup-ids" data-tip="В профиле эти камеры получат свободные id">
+                                            {taken.ids.map(id => <span key={id} className="tag is-warn tag--xs">{id}</span>)}
+                                        </span>
+                                    </>
+                                )}
+                                {taken.added.length > 0 && (
+                                    <>
+                                        <span className="k">Уже добавлены</span>
+                                        <span className="dup-ids">
+                                            {taken.added.map(id => <span key={id} className="tag is-err tag--xs">{id}</span>)}
+                                        </span>
+                                    </>
+                                )}
+                            </div>
+                            {!already && (
+                                <div className="fcell adc-name">
+                                    <span className="fcap">Имя в системе</span>
+                                    <input
+                                        className="inp"
+                                        value={name}
+                                        onChange={e => setName(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Enter' && canAdd && !passport.owner) void add(); }}
+                                    />
+                                </div>
+                            )}
+                            {!already && !outdated && (
+                                <UseChoice value={use} onChange={setUse} renumbered={taken.ids.length > 0} />
+                            )}
+                        </>
+                    )}
+                </aside>
+            )}
             </div>
         </Modal>
     );

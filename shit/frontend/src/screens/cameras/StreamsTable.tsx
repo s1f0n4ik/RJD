@@ -1,7 +1,7 @@
-import { PURPOSE_NAMES, PURPOSE_ORDER, streamStatus, type Camera, type StreamInfo } from './model';
+import { PURPOSE_NAMES, PURPOSE_ORDER, dotClass, streamStatus, type Camera, type StreamInfo } from './model';
 import type { StreamPurpose } from '../../types';
 
-interface StreamsTableProps {
+interface StreamRowsProps {
     camera: Camera;
     streams: StreamInfo[];
     selected: string;
@@ -22,62 +22,52 @@ export function PurposeChips({ purposes }: { purposes: StreamPurpose[] }) {
     );
 }
 
-/** Потоки выбранной камеры — подтаблицей прямо под её строкой. */
-export function StreamsTable({ camera, streams, selected, onSelect }: StreamsTableProps) {
+/**
+ * Потоки открытой камеры — строками того же грида под её строкой:
+ * назначения стоят под назначениями камеры, разрешение под адресом, состояние под состоянием.
+ */
+export function StreamRows({ camera, streams, selected, onSelect }: StreamRowsProps) {
     if (streams.length === 0) {
         return (
             <div className="streams">
-                <p className="hint" style={{ margin: 0 }}>У камеры не настроено ни одного потока.</p>
+                <div className="cam-sub-empty">У камеры не настроено ни одного потока.</div>
             </div>
         );
     }
 
     return (
         <div className="streams">
-            <div className="sx">
-                <table className="stab">
-                    <thead>
-                        <tr>
-                            <th className="s-n">Поток</th>
-                            <th className="s-sub">Субпоток</th>
-                            <th className="s-res">Разрешение</th>
-                            <th className="s-fps">Кадров/с</th>
-                            <th className="s-cod">Кодек</th>
-                            {/* Запас ширины у назначений: состояние и ссылка держатся у правого края */}
-                            <th className="s-purp">Назначения</th>
-                            <th className="s-st">Состояние</th>
-                            <th className="s-link">Ссылка на поток</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {streams.map(stream => {
-                            const status = streamStatus(stream, !!camera.offline);
-                            const hasFrame = stream.live && stream.width > 0;
-                            return (
-                                <tr
-                                    key={stream.key}
-                                    className={stream.key === selected ? 'is-on' : ''}
-                                    onClick={e => { e.stopPropagation(); onSelect(stream.key); }}
-                                >
-                                    <td className="s-n"><span className="chnum">{stream.number}</span></td>
-                                    <td className="s-sub"><span className="chnum">{stream.substream}</span></td>
-                                    <td className="s-res num">{hasFrame ? `${stream.width}×${stream.height}` : '—'}</td>
-                                    <td className="s-fps num">{hasFrame && stream.fps ? Math.round(stream.fps) : '—'}</td>
-                                    <td className="s-cod">{stream.codec ? stream.codec.toUpperCase() : '—'}</td>
-                                    <td className="s-purp"><PurposeChips purposes={stream.purposes} /></td>
-                                    <td className="s-st">
-                                        <span className={`st st-${status.tone}`} data-tip={status.tip}>
-                                            <span className={`dot ${status.tone === 'ok' ? 'ok' : status.tone === 'err' ? 'err' : ''}`} />
-                                            {status.label}
-                                        </span>
-                                    </td>
-                                    <td className="s-link rtsp" data-tip={stream.rtsp}>{stream.rtsp || '—'}</td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
-            </div>
+            {streams.map(stream => {
+                const status = streamStatus(stream, !!camera.offline);
+                const hasFrame = stream.live && stream.width > 0;
+                const codec = stream.codec ? stream.codec.toUpperCase() : '—';
+                return (
+                    <div
+                        key={stream.key}
+                        className={`cam-sub${stream.key === selected ? ' is-on' : ''}`}
+                        onClick={() => onSelect(stream.key)}
+                    >
+                        <span className="c-nm">
+                            <span className="sub-n">Поток {stream.number}</span>
+                            <span className="sub-ss">суб {stream.substream}</span>
+                        </span>
+                        <span className="cell-purp c-purp"><PurposeChips purposes={stream.purposes} /></span>
+                        <span className="mono c-ip" data-tip={stream.rtsp || undefined}>
+                            {hasFrame ? `${stream.width}×${stream.height}` : '—'}
+                        </span>
+                        <span className="mono c-dev">
+                            {hasFrame && stream.fps ? `${codec} · ${Math.round(stream.fps)} к/с` : codec}
+                        </span>
+                        <span className="c-cnt" />
+                        <span className="c-st">
+                            <span className={`st st-${status.tone}`} data-tip={status.tip}>
+                                <span className={`dot ${dotClass(status.tone)}`} />
+                                {status.label}
+                            </span>
+                        </span>
+                    </div>
+                );
+            })}
         </div>
     );
 }

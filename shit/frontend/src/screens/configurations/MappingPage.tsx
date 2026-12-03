@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon, type IconName } from '../../app/Icons';
 import { Modal } from '../../app/Modal';
 import { EASE_OUT, reducedMotion } from '../../app/motion';
@@ -14,6 +14,7 @@ import {
     NumberSelect,
     RSM,
     IskraCamerasCard,
+    IskraDevicesCard,
     KztComposition,
     autoNo,
     dictMeta,
@@ -35,7 +36,9 @@ export interface SaveState {
 
 const KIND: Record<RulesKind, Kind> = { rsm: RSM, iskra: ISKRA, kzt: KZT };
 const NUMBERS_1_8 = [1, 2, 3, 4, 5, 6, 7, 8];
-// Короткие подписи словарей для блока слева: «8 типов, 4 опасности»
+// Сколько классов видно до «Показать все»
+const FIRST_CLASSES = 10;
+// Короткие подписи словарей для заголовка раздела: «8 типов, 4 опасности»
 const DICT_SHORT: Record<string, [string, string, string]> = {
     type: ['тип', 'типа', 'типов'],
     danger: ['опасность', 'опасности', 'опасностей'],
@@ -59,6 +62,8 @@ interface ClassRow {
     cargo: boolean;
     fromGroup: boolean;
     changed: boolean;
+    // Класс задаёт зону: его обнаружения до мастера не доходят, сопоставлять нечего
+    zone?: NeuralModel['zones'][number];
 }
 
 function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefined, model: NeuralModel, dicts: Dictionaries): ClassRow[] {
@@ -71,6 +76,8 @@ function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefi
         const group = place >= 0 ? model.superclasses[place] : undefined;
         const id = String(cls.id);
         const changed = t.classes[id] !== b.classes[id];
+        const zone = model.zones.find((z) => z.class === id);
+        if (zone) return { cls, group, place, own: t.classes[id], cargo: false, fromGroup: false, changed, sent: false, zone };
         if (kzt && group) {
             const cargo = group.key === kzt.cargo_superclass;
             const code = autoNo(t.superclasses, place);
@@ -92,6 +99,9 @@ function Chip({ group }: { group?: NeuralModel['superclasses'][number] }) {
         <span className="mp-grp is-none">без группы</span>
     );
 }
+
+// Строка изменена после версии — точка у названия
+const Mod = ({ on }: { on: boolean }) => (on ? <i className="mp-mod" /> : null);
 
 function Check({ on }: { on: boolean }) {
     return <span className={`mp-check${on ? ' is-on' : ''}`}>{on && <Icon name="check" size={12} />}</span>;
@@ -163,7 +173,20 @@ function Filter({ send, groups, changed, counts, model, rows, onSend, onGroup, o
     );
 }
 
-// Конфигурация нейросети: шапка, группы и классы — три отдельных блока
+// Шапка карточки раздела: иконка, название, пояснение справа
+function CardHead({ icon, title, tags, meta, children }: { icon: IconName; title: string; tags?: ReactNode; meta?: ReactNode; children?: ReactNode }) {
+    return (
+        <div className="card-h">
+            <Icon name={icon} size={16} />
+            <h3>{title}</h3>
+            {tags}
+            {meta && <span className="meta">{meta}</span>}
+            {children}
+        </div>
+    );
+}
+
+// Конфигурация нейросети: группы (или зоны Искры) и классы — две карточки
 function ConfigDetail({ kind, model, table, base, settings, onTable }: {
     kind: RulesKind;
     model: NeuralModel;
@@ -181,41 +204,45 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
     const [send, setSend] = useState<Send>('all');
     const [groups, setGroups] = useState<Set<string>>(new Set());
     const [changed, setChanged] = useState(false);
+    const [all, setAll] = useState(false);
+    const query = find.trim().toLowerCase();
+    const filtering = !!query || send !== 'all' || groups.size > 0 || changed;
     const shown = rows.filter(
         (row) =>
             (send === 'all' || (send === 'sent' ? row.sent : !row.sent)) &&
             (!groups.size || groups.has(row.group?.key ?? '')) &&
             (!changed || row.changed) &&
-            (!find.trim() || row.cls.name.toLowerCase().includes(find.trim().toLowerCase()) || String(row.cls.id) === find.trim()),
+            (!query || row.cls.name.toLowerCase().includes(query) || String(row.cls.id) === query),
     );
+    const visible = filtering || all ? shown : shown.slice(0, FIRST_CLASSES);
     const setModel = (value: ModelTable) => onTable({ ...table, models: { ...table.models, [model.id]: value } });
     const kzt = kind === 'kzt' ? (table as KztTable) : null;
     const sent = rows.filter((row) => row.sent).length;
 
     const groupTable =
         kind === 'iskra' ? (
-            <section className="mp-card">
-                <div className="mp-card-h">
-                    <Icon name="zone" size={16} />
-                    <b>Зоны</b>
-                    <span>номер зоны в записи 28163</span>
-                </div>
-                <div className="mp-table">
-                    <div className="mp-t-head mp-t-g">
-                        <span>Зона</span>
-                        <span>id</span>
-                        <span>Номер в записи</span>
+            <section className="card">
+                <CardHead icon="zone" title="Зоны" meta="поле «Зона» записи 28163" />
+                <div className="mt-tab">
+                    <div className="mt-r is-head">
+                        <span />
+                        <span>Зона нейросети</span>
+                        <span>Зона для АС КРСПС</span>
                     </div>
                     {model.zones.length ? (
                         [...model.zones, { id: 0, name: 'Вне зон', color: '' }].map((zone) => {
                             const own = t.zones?.[String(zone.id)];
+                            const byClass = 'class' in zone && zone.class != null ? model.classes.find((c) => String(c.id) === zone.class)?.name ?? zone.class : '';
                             return (
-                                <div key={zone.id} className={`mp-t-row mp-t-g${own !== b.zones?.[String(zone.id)] ? ' is-mod' : ''}`}>
-                                    <span className="mp-grp">
-                                        {zone.id > 0 && <i style={{ background: zone.color || NEUTRAL }} />}
-                                        {zone.name}
+                                <div key={zone.id} className="mt-r">
+                                    <span className="chip-col" style={{ background: zone.id ? zone.color || NEUTRAL : 'var(--line-hi)' }} />
+                                    <span className="mp-cls">
+                                        <b>
+                                            {zone.name}
+                                            <Mod on={own !== b.zones?.[String(zone.id)]} />
+                                        </b>
+                                        <small>{zone.id ? (byClass ? `id ${zone.id} · по классу «${byClass}»` : `id ${zone.id}`) : 'обнаружение не в зоне'}</small>
                                     </span>
-                                    <span className="num mp-muted">{zone.id}</span>
                                     <NumberSelect
                                         entries={dicts.zone ?? []}
                                         value={own}
@@ -229,29 +256,40 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                             );
                         })
                     ) : (
-                        <div className="mp-more">Зон в конфигурации нет</div>
+                        <div className="mt-r">
+                            <span className="mt-wide">Зон в конфигурации нет</span>
+                        </div>
                     )}
                 </div>
             </section>
         ) : (
-            <section className="mp-card">
-                <div className="mp-card-h">
-                    <Icon name={kind === 'rsm' ? 'warn' : 'box'} size={16} />
-                    <b>{kind === 'rsm' ? 'Опасность групп' : 'Навесное по группам'}</b>
-                    <span>{kind === 'rsm' ? 'уходит в АС КРСПС с каждым классом группы' : 'код навесного для классов группы'}</span>
-                </div>
-                <div className="mp-table">
-                    <div className="mp-t-head mp-t-g">
+            <section className="card">
+                <CardHead
+                    icon={kind === 'rsm' ? 'warn' : 'box'}
+                    title={kind === 'rsm' ? 'Опасность групп' : 'Навесное по группам'}
+                    meta={kind === 'rsm' ? 'уходит в АС КРСПС с каждым классом группы' : 'код навесного для классов группы'}
+                />
+                <div className="mt-tab">
+                    <div className="mt-r is-head">
+                        <span />
                         <span>Группа нейросети</span>
-                        <span>Классов</span>
                         <span>{kind === 'rsm' ? 'Опасность для АС КРСПС' : 'Код навесного'}</span>
                     </div>
                     {model.superclasses.map((group, index) => {
                         const own = t.superclasses[String(index)];
+                        const count = rows.filter((row) => row.group?.key === group.key).length;
                         return (
-                            <div key={group.key} className={`mp-t-row mp-t-g${own !== b.superclasses[String(index)] ? ' is-mod' : ''}`}>
-                                <Chip group={group} />
-                                <span className="num mp-muted">{rows.filter((row) => row.group?.key === group.key).length}</span>
+                            <div key={group.key} className="mt-r">
+                                <span className="chip-col" style={{ background: group.color || NEUTRAL }} />
+                                <span className="mp-cls">
+                                    <b>
+                                        {group.name || group.key}
+                                        <Mod on={own !== b.superclasses[String(index)]} />
+                                    </b>
+                                    <small>
+                                        {count} {plural(count, 'класс', 'класса', 'классов')}
+                                    </small>
+                                </span>
                                 {kzt && group.key === kzt.cargo_superclass ? (
                                     <span className="mp-cargo">
                                         <span className="tag is-ok">грузы</span>в слова 18–20
@@ -270,12 +308,26 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                             </div>
                         );
                     })}
-                    {!model.superclasses.length && <div className="mp-more">Групп в конфигурации нет</div>}
+                    {!model.superclasses.length && (
+                        <div className="mt-r">
+                            <span className="mt-wide">Групп в конфигурации нет</span>
+                        </div>
+                    )}
                 </div>
             </section>
         );
 
     const outcome = (row: ClassRow): ReactNode => {
+        if (row.zone)
+            return (
+                <span className="mp-zone-out">
+                    <span className="zone-tag" style={{ '--z': row.zone.color || NEUTRAL } as CSSProperties}>
+                        <i className="zone-g" />
+                        {row.zone.name}
+                    </span>
+                    зона — не отправляется
+                </span>
+            );
         if (row.cargo) {
             const slot = kzt!.cargo.indexOf(row.cls.name);
             return (
@@ -304,27 +356,17 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
         );
     };
 
+    const rest = shown.length - visible.length;
     return (
-        <div className="mp-d mp-d--stack">
-            <div className="mp-card mp-d-head">
-                <Icon name="eye" size={18} />
-                <div>
-                    <b>{model.name}</b>
-                    <span className="num mp-muted">{model.file || model.id}</span>
-                </div>
-                <span className="mp-send">
-                    <span className="dot ok" />В АС КРСПС <b className="num">{sent}</b> из {rows.length} {plural(rows.length, 'класса', 'классов', 'классов')}
-                </span>
-            </div>
+        <div className="mp-stack">
             {groupTable}
-            <section className="mp-card">
-                <div className="mp-card-h">
-                    <Icon name="layers" size={16} />
-                    <b>{kind === 'rsm' ? 'Классы и типы обнаружения' : kind === 'iskra' ? 'Классы и коды' : 'Классы и навесное'}</b>
-                    <label className="mp-find">
-                        <Icon name="search" size={14} />
-                        <input placeholder="Найти класс" value={find} onChange={(event) => setFind(event.target.value)} />
-                    </label>
+            <section className="card">
+                <CardHead
+                    icon="layers"
+                    title={kind === 'rsm' ? 'Классы и типы обнаружения' : kind === 'iskra' ? 'Классы и коды' : 'Классы и навесное'}
+                    meta={`${sent} из ${rows.length} уходят`}
+                >
+                    <input className="inp inp--text mp-find" placeholder="Найти класс" aria-label="Найти класс" value={find} onChange={(event) => setFind(event.target.value)} />
                     <Filter
                         send={send}
                         groups={groups}
@@ -348,77 +390,112 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                             setChanged(false);
                         }}
                     />
-                </div>
-                <div className="mp-table">
-                    <div className="mp-t-head mp-t-c">
+                </CardHead>
+                {/* Широкая карточка: группа — отдельным столбцом; узкая — под названием класса */}
+                <div className="mt-tab mp-cls-tab">
+                    <div className="mt-r is-head">
                         <span>id</span>
                         <span>Класс нейросети</span>
-                        <span>Группа</span>
+                        <span className="mp-gcol">Группа</span>
                         <span>{dictMeta(k.cls).title}</span>
                     </div>
-                    {shown.map((row) => (
-                        <div key={row.cls.id} className={`mp-t-row mp-t-c${row.changed ? ' is-mod' : ''}${row.sent ? '' : ' is-out'}`}>
-                            <span className="num mp-muted">{row.cls.id}</span>
-                            <b>{row.cls.name}</b>
-                            <Chip group={row.group} />
+                    {visible.map((row) => (
+                        <div key={row.cls.id} className={`mt-r${row.sent ? '' : ' is-out'}`}>
+                            <span className="mp-id num">{row.cls.id}</span>
+                            <span className="mp-cls">
+                                <b>
+                                    {row.cls.name}
+                                    <Mod on={row.changed} />
+                                </b>
+                                <small>
+                                    <Chip group={row.group} />
+                                </small>
+                            </span>
+                            <span className="mp-gcol">
+                                <Chip group={row.group} />
+                            </span>
                             {outcome(row)}
                         </div>
                     ))}
-                    {!shown.length && <div className="mp-more">{rows.length ? 'Нет классов под фильтр' : 'Классов в конфигурации нет'}</div>}
+                    {!shown.length && (
+                        <div className="mt-r">
+                            <span className="mt-wide">{rows.length ? (query ? `Классов с «${find.trim()}» нет` : 'Нет классов под фильтр') : 'Классов в конфигурации нет'}</span>
+                        </div>
+                    )}
                 </div>
+                {!filtering && shown.length > FIRST_CLASSES && (
+                    <div className="mp-more">
+                        {all ? `показаны ${shown.length} из ${rows.length}` : `ещё ${rest} ${plural(rest, 'класс', 'класса', 'классов')}`}
+                        <button className="btn btn--sm btn--ghost" onClick={() => setAll((value) => !value)}>
+                            {all ? 'Свернуть' : 'Показать все'}
+                        </button>
+                    </div>
+                )}
             </section>
         </div>
     );
 }
 
-// Номера камер РСМ-2000: номер справа крупно, каждый номер — у одной камеры
+// Номера камер РСМ-2000: каждый номер — у одной камеры
 function RsmCameras({ value, base, cameras, onChange }: { value: Record<string, number>; base?: Record<string, number>; cameras: CameraRef[]; onChange: (value: Record<string, number>) => void }) {
     const ids = [...new Set([...cameras.map((camera) => camera.id), ...Object.keys(value)])];
     const used = new Set(Object.values(value));
     return (
-        <div className="mp-d">
-            <div className="mp-d-head">
-                <Icon name="cam" size={18} />
-                <div>
-                    <b>Номера камер</b>
-                    <span className="mp-muted">номер уходит в АС КРСПС с каждым обнаружением</span>
+        <section className="card">
+            <CardHead icon="cam" title="Номера камер" meta="номер уходит в АС КРСПС с каждым обнаружением" />
+            <div className="mt-tab">
+                <div className="mt-r is-head">
+                    <span>№</span>
+                    <span>Камера</span>
+                    <span>Номер в АС КРСПС</span>
                 </div>
-            </div>
-            <div className="mp-cams">
                 {ids.map((id) => {
                     const camera = cameras.find((item) => item.id === id);
                     const no = value[id] ?? 0;
                     return (
-                        <div className={`mp-cam${no !== (base?.[id] ?? 0) ? ' is-mod' : ''}`} key={id}>
-                            <div className="mp-cam-t">
-                                <b>{camera?.name ?? id}</b>
-                                <span>
-                                    <span className="num">{id}</span>
-                                    {camera ? camera.device : 'нет в профиле'}
-                                </span>
-                            </div>
+                        <div className="mt-r" key={id}>
+                            <span className={no ? 'mt-bit' : 'mt-bit mp-dim'}>{no || '—'}</span>
+                            <span className="mp-cls">
+                                <b>
+                                    {camera?.name ?? id}
+                                    <Mod on={no !== (base?.[id] ?? 0)} />
+                                </b>
+                                <small>
+                                    {id} · {camera ? camera.device : 'нет в профиле'}
+                                </small>
+                            </span>
                             <Select
-                                className="mp-cam-no"
                                 value={String(no)}
-                                display={<span className="num">{no || '—'}</span>}
+                                display={
+                                    no ? (
+                                        <span className="mt-v">
+                                            <span className="k">{no}</span>Камера {no}
+                                        </span>
+                                    ) : (
+                                        <span className="muted">— без номера</span>
+                                    )
+                                }
                                 options={[
-                                    { value: '0', label: 'Не назначен' },
-                                    ...NUMBERS_1_8.filter((n) => n === no || !used.has(n)).map((n) => ({ value: String(n), label: `Номер ${n}` })),
+                                    { value: '0', label: '— без номера', muted: true },
+                                    ...NUMBERS_1_8.filter((n) => n === no || !used.has(n)).map((n) => ({ value: String(n), label: `Камера ${n}` })),
                                 ]}
                                 onChange={(next) => onChange(put(value, id, next === '0' ? undefined : Number(next)))}
                             />
                         </div>
                     );
                 })}
-                {!ids.length && <div className="mp-more">Камер технического зрения нет</div>}
+                {!ids.length && (
+                    <div className="mt-r">
+                        <span className="mt-wide">Камер технического зрения нет</span>
+                    </div>
+                )}
             </div>
-        </div>
+        </section>
     );
 }
 
 // Словари: строки добавляются со следующим свободным кодом и удаляются с подтверждением
-function DictionaryEditor({ title, settings, base, usage, onChange }: {
-    title: string;
+function DictionaryEditor({ settings, base, usage, onChange }: {
     settings: RulesSettings;
     base?: RulesSettings;
     usage: Record<string, Map<number, number>>;
@@ -441,38 +518,26 @@ function DictionaryEditor({ title, settings, base, usage, onChange }: {
     const target = confirm && dictionaries[confirm.key]?.find((row) => row.number === confirm.number);
     const uses = confirm ? usage[confirm.key]?.get(confirm.number) ?? 0 : 0;
     return (
-        <div className="mp-d" ref={root}>
-            <div className="mp-d-head">
-                <Icon name="file" size={18} />
-                <div>
-                    <b>{title}</b>
-                    <span className="mp-muted">подписи кодов, которые принимает АС КРСПС</span>
-                </div>
-            </div>
-            <div className={`mp-dicts${keys.length === 1 ? ' is-one' : ''}`}>
-                {keys.map((key) => {
-                    const rows = dictionaries[key];
-                    const meta = dictMeta(key);
-                    const changed = JSON.stringify(rows) !== JSON.stringify(base?.dictionaries?.[key]);
-                    const next = Math.max(0, ...rows.map((row) => row.number)) + 1;
-                    return (
-                        <div className="mp-dict" key={key}>
-                            <div className="mp-dict-h">
-                                <b>{meta.title}</b>
-                                <span className="num mp-muted">{rows.length}</span>
-                                {changed && <span className="pf-acc-mod">изменено</span>}
-                                <button
-                                    className="btn btn--sm"
-                                    disabled={next > meta.max}
-                                    onClick={() => {
-                                        added.current = `${key}:${next}`;
-                                        set(key, [...rows, { number: next, name: '' }]);
-                                    }}
-                                >
-                                    <Icon name="plus" size={14} />
-                                    Добавить
-                                </button>
-                            </div>
+        <div className="mod-rows" ref={root}>
+            {keys.map((key) => {
+                const rows = dictionaries[key];
+                const meta = dictMeta(key);
+                const changed = JSON.stringify(rows) !== JSON.stringify(base?.dictionaries?.[key]);
+                const next = Math.max(0, ...rows.map((row) => row.number)) + 1;
+                return (
+                    <section className="card mp-dict" key={key} style={{ '--w': '420px' } as CSSProperties}>
+                        <CardHead
+                            icon="file"
+                            title={meta.title}
+                            tags={
+                                <>
+                                    {meta.proto && <span className="tag">{meta.proto}</span>}
+                                    {changed && <span className="pf-acc-mod">изменено</span>}
+                                </>
+                            }
+                            meta={`${rows.length} ${plural(rows.length, 'код', 'кода', 'кодов')}`}
+                        />
+                        <div className="card-b">
                             {rows.map((row, index) => (
                                 <div className="mp-dict-r" key={`${row.number}-${index}`} data-row={`${key}:${row.number}`}>
                                     <span className="mp-code num">{row.number}</span>
@@ -484,15 +549,29 @@ function DictionaryEditor({ title, settings, base, usage, onChange }: {
                                         onChange={(event) => set(key, rows.map((item, at) => (at === index ? { ...item, name: event.target.value } : item)))}
                                     />
                                     <button className="icon-btn mp-del" aria-label={`Удалить код ${row.number}`} onClick={() => setConfirm({ key, number: row.number })}>
-                                        <Icon name="trash" size={15} />
+                                        <Icon name="trash" size={14} />
                                     </button>
                                 </div>
                             ))}
-                            {!rows.length && <div className="mp-more">Кодов нет: все числа уходят пустыми</div>}
+                            {!rows.length && <div className="mp-none">Кодов нет: все числа уходят пустыми</div>}
                         </div>
-                    );
-                })}
-            </div>
+                        <div className="card-f">
+                            <button
+                                className="btn btn--sm"
+                                disabled={next > meta.max}
+                                onClick={() => {
+                                    added.current = `${key}:${next}`;
+                                    set(key, [...rows, { number: next, name: '' }]);
+                                }}
+                            >
+                                <Icon name="plus" size={14} />
+                                Код
+                            </button>
+                            <span className="mp-note">номер уходит в АС КРСПС, подпись — для людей</span>
+                        </div>
+                    </section>
+                );
+            })}
             {confirm && (
                 <Modal
                     title={`Удалить код ${confirm.number}?`}
@@ -528,31 +607,68 @@ function DictionaryEditor({ title, settings, base, usage, onChange }: {
     );
 }
 
-interface NavBlock {
+// Раздел страницы: пункт панели справа и заголовок слева
+interface Section {
     id: string;
+    group: 'models' | 'krsps';
     icon: IconName;
     title: string;
-    big: ReactNode;
-    unit: string;
-    mods?: number;
+    // Счётчик в пункте панели: «8/80», «12 кодов»
+    sub: string;
+    // Метка рядом с заголовком раздела
+    badge: ReactNode;
+    mods: boolean;
 }
 
-const SAVE_TEXT = (save: SaveState) =>
-    save.state === 'saving'
-        ? 'Сохранение…'
-        : save.state === 'error'
-          ? `Не сохранено: ${save.error}`
-          : save.state === 'saved' && save.at
-            ? `Сохранено в ${new Date(save.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`
-            : 'Изменения сохраняются сразу';
+function SaveStatus({ save, blocked }: { save: SaveState; blocked: string }) {
+    if (blocked)
+        return (
+            <span className="pill err" role="status">
+                <span className="dot" />
+                Не сохраняется
+            </span>
+        );
+    if (save.state === 'saving')
+        return (
+            <span className="pill" role="status">
+                <span className="spin" />
+                Сохранение…
+            </span>
+        );
+    if (save.state === 'error')
+        return (
+            <span className="pill err" role="status">
+                <span className="dot" />
+                Не сохранено
+            </span>
+        );
+    if (save.state === 'saved' && save.at)
+        return (
+            <span className="pill ok" role="status">
+                <span className="dot" />
+                Сохранено в {new Date(save.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+            </span>
+        );
+    return (
+        <span className="pill" role="status">
+            <span className="dot" />
+            Изменения сохраняются сразу
+        </span>
+    );
+}
 
-// «Словари и соответствия», вариант М2: блоки слева, подробности справа; правка сохраняется сама
-export function MappingPage({ settings, defaults, catalog, cameras, changedIds, save, blocked, onRetry, onChange }: {
+// «Словари и соответствия», вариант А: разделы в панели справа, как у АС КРСПС; правка сохраняется сама
+export function MappingPage({ settings, defaults, catalog, cameras, places = [], changedIds, profile, version, save, blocked, onRetry, onChange }: {
     settings: RulesSettings;
     defaults?: RulesSettings;
     catalog: NeuralModel[];
     cameras: CameraRef[];
+    // Места профиля для устройств Искры
+    places?: { id: string; name: string }[];
     changedIds: Set<string>;
+    profile: { id: string; name: string };
+    // Номер выбранной версии для метки «изменено с vN»
+    version?: number;
     save: SaveState;
     // Причина, по которой правка не сохранится; пусто — сохранится
     blocked: string;
@@ -565,84 +681,122 @@ export function MappingPage({ settings, defaults, catalog, cameras, changedIds, 
     const base = defaults?.table;
     const dicts = dictionariesOf(settings);
     const [selected, setSelected] = useState('');
-    const detail = useRef<HTMLDivElement>(null);
-    const shown = useRef(selected);
-    useLayoutEffect(() => {
-        if (shown.current === selected) return;
-        shown.current = selected;
-        if (!reducedMotion())
-            detail.current?.firstElementChild?.animate([{ opacity: 0, transform: 'translateX(14px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: EASE_OUT });
-    }, [selected]);
     const ids = [...new Set([...catalog.map((model) => model.id), ...Object.keys(table.models)])];
     const setTable = (next: RulesTable) => onChange({ ...settings, table: next });
-    const dictUnit = Object.entries(settings.dictionaries ?? {})
-        .map(([key, rows]) => `${rows.length} ${DICT_SHORT[key] ? plural(rows.length, ...DICT_SHORT[key]) : dictMeta(key).title.toLowerCase()}`)
-        .join(', ');
-    const configBlocks: NavBlock[] = ids.map((id) => {
+
+    const sections: Section[] = ids.map((id) => {
         const model = catalog.find((item) => item.id === id);
         const rows = model ? classRows(kind, table, base, model, dicts) : [];
+        const sent = rows.filter((row) => row.sent).length;
         return {
             id: `cfg:${id}`,
+            group: 'models',
             icon: 'eye',
             title: model?.name ?? id,
-            big: model ? rows.filter((row) => row.sent).length : '—',
-            unit: model ? `из ${rows.length} ${plural(rows.length, 'класса', 'классов', 'классов')} в АС КРСПС` : 'конфигурации нет в профиле',
-            mods: changedIds.has(id) ? Math.max(1, rows.filter((row) => row.changed).length) : 0,
+            sub: model ? `${sent}/${rows.length}` : '—',
+            badge: model ? (
+                <span className="pill ok">
+                    <span className="dot" />в АС КРСПС {sent} из {rows.length}
+                </span>
+            ) : (
+                <span className="pill warn">
+                    <span className="dot" />
+                    нет в профиле
+                </span>
+            ),
+            mods: changedIds.has(id),
         };
     });
-    const sideBlocks: NavBlock[] = [
-        kind === 'rsm'
-            ? { id: 'cams', icon: 'cam', title: 'Номера камер', big: Object.keys((table as RsmTable).cameras).length, unit: 'камер с номерами' }
-            : kind === 'iskra'
-              ? { id: 'cams', icon: 'cam', title: 'Камеры Искры', big: (table as IskraTable).cameras.length, unit: 'из 8 бит маски записи' }
-              : { id: 'kzt', icon: 'box', title: 'Состав КЖТ', big: (table as KztTable).cargo.filter(Boolean).length, unit: 'грузов в словах 18–20' },
-        {
-            id: 'dict',
-            icon: 'file',
-            title: `Словари ${k.of}`,
-            big: Object.values(settings.dictionaries ?? {}).reduce((sum, rows) => sum + rows.length, 0),
-            unit: `кодов: ${dictUnit}`,
-        },
-    ];
-    const nav = (block: NavBlock) => (
-        <button key={block.id} className={`mp-nav${selected === block.id ? ' is-on' : ''}`} onClick={() => setSelected((value) => (value === block.id ? '' : block.id))}>
-            <span className="mp-nav-h">
-                <Icon name={block.icon} size={18} />
-                <b>{block.title}</b>
-                <Icon name="chev" size={14} />
+    if (kind === 'rsm') {
+        const numbered = Object.keys((table as RsmTable).cameras).length;
+        sections.push({
+            id: 'cams',
+            group: 'krsps',
+            icon: 'cam',
+            title: 'Номера камер',
+            sub: `${numbered}/${cameras.length}`,
+            badge: <span className="tag">{`${numbered} из ${cameras.length} ${plural(cameras.length, 'камеры', 'камер', 'камер')} с номерами`}</span>,
+            mods: false,
+        });
+    } else if (kind === 'iskra') {
+        const iskra = table as IskraTable;
+        const cams = iskra.cameras.filter((c) => c.camera_id).length;
+        const devs = (iskra.devices ?? []).filter(Boolean).length;
+        sections.push({
+            id: 'cams',
+            group: 'krsps',
+            icon: 'cam',
+            title: 'Камеры и устройства',
+            sub: `${cams + devs}/${iskra.cameras.length + 2}`,
+            badge: <span className="tag">{`${cams} из ${iskra.cameras.length} камер, ${devs} из 2 устройств закреплено`}</span>,
+            mods: false,
+        });
+    } else {
+        const cargo = (table as KztTable).cargo.filter(Boolean).length;
+        sections.push({
+            id: 'kzt',
+            group: 'krsps',
+            icon: 'box',
+            title: 'Состав КЖТ',
+            sub: `${cargo}/3`,
+            badge: <span className="tag">{`${cargo} ${plural(cargo, 'груз', 'груза', 'грузов')} в словах 18–20`}</span>,
+            mods: false,
+        });
+    }
+    const dictionaries = Object.entries(settings.dictionaries ?? {});
+    const codes = dictionaries.reduce((sum, [, rows]) => sum + rows.length, 0);
+    sections.push({
+        id: 'dict',
+        group: 'krsps',
+        icon: 'file',
+        title: `Словари ${k.of}`,
+        sub: `${codes} ${plural(codes, 'код', 'кода', 'кодов')}`,
+        badge: (
+            <span className="tag">
+                {dictionaries.map(([key, rows]) => `${rows.length} ${DICT_SHORT[key] ? plural(rows.length, ...DICT_SHORT[key]) : dictMeta(key).title.toLowerCase()}`).join(', ')}
             </span>
-            <span className="mp-nav-v">
-                <b className="num">{block.big}</b>
-                <span>{block.unit}</span>
-            </span>
-            {!!block.mods && <span className="pf-acc-mod">изменено {block.mods}</span>}
-        </button>
-    );
-    const model = selected.startsWith('cfg:') ? catalog.find((item) => item.id === selected.slice(4)) : undefined;
+        ),
+        mods: false,
+    });
+
+    // Пустого «выберите раздел» нет: сразу открыт первый
+    const current = sections.find((section) => section.id === selected) ?? sections[0];
+    const detail = useRef<HTMLDivElement>(null);
+    const shown = useRef(current.id);
+    useLayoutEffect(() => {
+        if (shown.current === current.id) return;
+        shown.current = current.id;
+        detail.current?.scrollTo({ top: 0 });
+        if (!reducedMotion())
+            detail.current?.firstElementChild?.animate([{ opacity: 0, transform: 'translateX(-14px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: EASE_OUT });
+    }, [current.id]);
+
+    const model = current.id.startsWith('cfg:') ? catalog.find((item) => item.id === current.id.slice(4)) : undefined;
     let body: ReactNode;
-    if (selected.startsWith('cfg:') && model) body = <ConfigDetail key={model.id} kind={kind} model={model} table={table} base={base} settings={settings} onTable={setTable} />;
-    else if (selected.startsWith('cfg:'))
+    if (model) body = <ConfigDetail key={model.id} kind={kind} model={model} table={table} base={base} settings={settings} onTable={setTable} />;
+    else if (current.id.startsWith('cfg:'))
         body = (
-            <div className="mp-d mp-pick">
-                <Icon name="warn" size={26} />
+            <div className="empty mp-missing">
+                <Icon name="warn" size={34} />
                 <b>Конфигурации нет в профиле</b>
-                <span>Её соответствия сохранены в таблице и вернутся, когда конфигурация появится</span>
-                <button className="btn btn--sm" onClick={() => setTable({ ...table, models: put(table.models, selected.slice(4), undefined) } as RulesTable)}>
+                <p>Её соответствия сохранены в таблице и вернутся, когда конфигурация появится</p>
+                <button className="btn btn--sm" onClick={() => setTable({ ...table, models: put(table.models, current.id.slice(4), undefined) } as RulesTable)}>
                     Убрать соответствия
                 </button>
             </div>
         );
-    else if (selected === 'cams' && kind === 'rsm')
+    else if (current.id === 'cams' && kind === 'rsm')
         body = <RsmCameras value={(table as RsmTable).cameras} base={(base as RsmTable | undefined)?.cameras} cameras={cameras} onChange={(value) => setTable({ ...(table as RsmTable), cameras: value })} />;
-    else if (selected === 'cams')
+    else if (current.id === 'cams')
         body = (
-            <div className="mp-d mp-d--plain">
+            <div className="mp-stack">
                 <IskraCamerasCard value={(table as IskraTable).cameras} cameras={cameras} onChange={(value) => setTable({ ...(table as IskraTable), cameras: value })} />
+                <IskraDevicesCard value={(table as IskraTable).devices ?? []} places={places} onChange={(value) => setTable({ ...(table as IskraTable), devices: value })} />
             </div>
         );
-    else if (selected === 'kzt')
+    else if (current.id === 'kzt')
         body = (
-            <div className="mp-d mp-d--plain">
+            <div className="mp-stack">
                 <KztComposition
                     value={table as KztTable}
                     modbus={settings.modbus ?? { enabled: true, period_s: 60 }}
@@ -654,45 +808,69 @@ export function MappingPage({ settings, defaults, catalog, cameras, changedIds, 
                 />
             </div>
         );
-    else if (selected === 'dict')
-        body = (
-            <DictionaryEditor
-                title={`Словари ${k.of}`}
-                settings={settings}
-                base={defaults}
-                usage={tableUsage(table, catalog)}
-                onChange={(dictionaries) => onChange({ ...settings, dictionaries })}
-            />
-        );
-    else
-        body = (
-            <div className="mp-d mp-pick">
-                <Icon name="eye" size={26} />
-                <b>Выберите блок слева</b>
-                <span>Конфигурация нейросети откроет группы и классы; номера камер и словари — свои таблицы</span>
-            </div>
-        );
+    else body = <DictionaryEditor settings={settings} base={defaults} usage={tableUsage(table, catalog)} onChange={(dictionaries) => onChange({ ...settings, dictionaries })} />;
+
+    const item = (section: Section) => (
+        <button key={section.id} type="button" className={`mod-item${section.id === current.id ? ' is-on' : ''}`} onClick={() => setSelected(section.id)}>
+            <Icon name={section.icon} />
+            <span className="nm">{section.title}</span>
+            <span className="sub">{section.sub}</span>
+            {section.mods && <span className="dot save" title={version ? `изменено с v${version}` : 'изменено'} />}
+        </button>
+    );
+    const models = sections.filter((section) => section.group === 'models');
     return (
-        <div className="mp-m2">
-            <aside className="mp-m2-nav">
-                <span className={`mp-save is-${save.state}${blocked ? ' is-blocked' : ''}`} role="status">
-                    {save.state === 'saving' ? <span className="spin" /> : <span className={`dot${save.state === 'error' || blocked ? ' err' : save.state === 'saved' ? ' ok' : ''}`} />}
-                    <span>{blocked ? `Не сохраняется: ${blocked}` : SAVE_TEXT(save)}</span>
-                    {save.state === 'error' && !blocked && (
-                        <button className="btn btn--sm btn--ghost" onClick={onRetry}>
-                            Повторить
-                        </button>
+        <div className="mp-a">
+            <div className="mp-a-body" ref={detail}>
+                <div className="mp-a-in">
+                    <div className="mod-title">
+                        <h2>{current.title}</h2>
+                        {current.badge}
+                        {current.mods && <span className="pf-acc-mod">{version ? `изменено с v${version}` : 'изменено'}</span>}
+                        <span className="mp-a-save">
+                            <SaveStatus save={save} blocked={blocked} />
+                        </span>
+                    </div>
+                    {blocked ? (
+                        <div className="banner is-err mp-banner">
+                            <Icon name="warn" size={15} />
+                            Правка не сохранится: {blocked}
+                        </div>
+                    ) : (
+                        save.state === 'error' && (
+                            <div className="banner is-err mp-banner">
+                                <Icon name="warn" size={15} />
+                                Правка не сохранена: {save.error}
+                                <button className="btn btn--sm" onClick={onRetry}>
+                                    Повторить
+                                </button>
+                            </div>
+                        )
                     )}
-                </span>
-                <span className="mp-cap">Нейросети</span>
-                {configBlocks.map(nav)}
-                {!configBlocks.length && <span className="mp-cap is-none">Конфигураций нейросети нет: всё уходит по +1</span>}
-                <span className="mp-cap">Для АС КРСПС</span>
-                {sideBlocks.map(nav)}
-            </aside>
-            <div ref={detail} className="mp-detail">
-                {body}
+                    {body}
+                </div>
             </div>
+            <aside className="mod-side mp-side">
+                <div className="blk-h">
+                    <h3>Профиль</h3>
+                </div>
+                <div className="mp-now">
+                    <span className="dot acc" />
+                    <b>{profile.name}</b>
+                    <span className="id">{profile.id}</span>
+                </div>
+                <div className="blk-h">
+                    <h3>Нейросети профиля</h3>
+                </div>
+                <div className="blk-b">
+                    {models.map(item)}
+                    {!models.length && <span className="mp-side-none">Конфигураций нейросети нет: всё уходит по +1</span>}
+                </div>
+                <div className="blk-h">
+                    <h3>Для АС КРСПС</h3>
+                </div>
+                <div className="blk-b">{sections.filter((section) => section.group === 'krsps').map(item)}</div>
+            </aside>
         </div>
     );
 }

@@ -11,8 +11,8 @@
 
 /* Баннеры, которых нет в ui.css */
 .up-screen .banner{line-height:1.5}
-.up-screen .banner.is-ok{border-color:var(--ok-edge);background:var(--ok-bg);box-shadow:inset 3px 0 0 var(--ok);color:var(--ok)}
-.up-screen .banner.is-warn{border-color:var(--warn-edge);background:var(--surface);box-shadow:inset 3px 0 0 var(--warn);color:var(--warn)}
+.up-screen .banner.is-ok{border-color:var(--ok-edge);background:var(--ok-bg);color:var(--ok)}
+.up-screen .banner.is-warn{border-color:var(--warn-edge);background:var(--surface);color:var(--warn)}
 .up-screen .banner .ico{flex:0 0 auto}
 .up-screen .banner .bt{display:flex;flex-direction:column;gap:2px;min-width:0}
 .up-screen .banner .bt span{color:var(--fg-2)}

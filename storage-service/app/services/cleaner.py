@@ -69,8 +69,7 @@ class StorageCleaner:
         if measured is None or not measured["total"]:
             return
 
-        total = measured["total"]
-        percent = measured["used"] / total * 100
+        percent = measured["used"] / measured["total"] * 100
         if percent <= entry["high"]:
             logger.debug("Internal disk OK: %.1f%% used (free %.2fGB)", percent, measured["free"] / 1024 ** 3)
             return
@@ -79,15 +78,21 @@ class StorageCleaner:
             "Internal disk over threshold: %.1f%% > %.1f%%. Freeing down to %.1f%% used",
             percent, entry["high"], entry["low"],
         )
-        need = {entry["id"]: int(total * (1 - entry["low"] / 100)) - measured["free"]}
-
         limit = settings.CLEANUP_MAX_FILES_PER_PASS
-        candidates = index.oldest_files(limit, need)
-        if not candidates:
-            logger.warning("Segment index is empty, falling back to mtime order")
-            candidates = [(str(p), entry["id"]) for p in islice(storage.all_files_oldest_first(), limit)]
-
-        self._free(candidates, need, [storage.root])
+        # Проходы подряд до нижнего порога: ниже верхнего следующая проверка уже не чистит
+        while measured and measured["total"] and not self._stop.is_set():
+            need = {entry["id"]: int(measured["total"] * (1 - entry["low"] / 100)) - measured["free"]}
+            if need[entry["id"]] <= 0:
+                break
+            candidates = index.oldest_files(limit, need)
+            if not candidates:
+                logger.warning("Segment index is empty, falling back to mtime order")
+                candidates = [(str(p), entry["id"]) for p in islice(storage.all_files_oldest_first(), limit)]
+            if not self._free(candidates, need, [storage.root]):
+                break
+            measured = internal_usage(fresh=True)
+        if measured and measured["total"]:
+            logger.info("Internal disk after cleanup: %.1f%% used", measured["used"] / measured["total"] * 100)
 
     def _check_ring(self):
         # Внешние диски чистятся кольцом, только когда писать уже некуда
@@ -95,16 +100,25 @@ class StorageCleaner:
         if not ring:
             return
 
-        need: dict[str, int] = {}
         for entry, mount, _root in ring:
             usage = self._disk(mount)
             if usage is None or usage.used / usage.total * 100 < entry["high"]:
                 return
-            need[entry["id"]] = usage.used - int(usage.total * entry["low"] / 100)
 
         logger.warning("All write disks are over their thresholds, freeing the oldest recordings")
-        candidates = index.oldest_files(settings.CLEANUP_MAX_FILES_PER_PASS, need)
-        self._free(candidates, need, [root for _entry, _mount, root in ring])
+        # Проходы подряд, пока хоть один диск не опустится до своего нижнего порога
+        while not self._stop.is_set():
+            need: dict[str, int] = {}
+            for entry, mount, _root in ring:
+                usage = self._disk(mount)
+                if usage is None:
+                    return
+                need[entry["id"]] = usage.used - int(usage.total * entry["low"] / 100)
+            if any(n <= 0 for n in need.values()):
+                break
+            candidates = index.oldest_files(settings.CLEANUP_MAX_FILES_PER_PASS, need)
+            if not self._free(candidates, need, [root for _entry, _mount, root in ring]):
+                break
 
     @staticmethod
     def _disk(path: str):
@@ -115,9 +129,11 @@ class StorageCleaner:
         return usage if usage.total else None
 
     @staticmethod
-    def _free(candidates: list[tuple[str, str]], need: dict[str, int], roots: list[Optional[Path]]):
-        # Самые старые файлы удаляются, пока хоть один том не освободит своё
+    def _free(candidates: list[tuple[str, str]], need: dict[str, int], roots: list[Optional[Path]]) -> int:
+        # Самые старые файлы удаляются, пока хоть один том не освободит своё; ответ — сколько строк индекса ушло
         deleted: list[str] = []
+        # Файла уже нет на диске: строка индекса уходит, иначе каждый проход снова упирается в неё
+        gone: list[str] = []
         freed: dict[str, int] = {}
         freed_total = 0
 
@@ -131,6 +147,9 @@ class StorageCleaner:
             try:
                 size = path.stat().st_size
                 path.unlink()
+            except FileNotFoundError:
+                gone.append(file_path)
+                continue
             except OSError as e:
                 logger.warning("Failed to delete %s: %s", path, e)
                 continue
@@ -140,7 +159,9 @@ class StorageCleaner:
             logger.info("Deleted old recording: %s (%.2fMB)", path, size / 1024 ** 2)
 
         # Файлы и их строки уходят вместе, иначе индекс начнёт врать
-        index.forget_files(deleted)
+        index.forget_files(deleted + gone)
+        if gone:
+            logger.warning("Forgot %d index rows of files already missing on disk, first %s", len(gone), gone[0])
 
         removed_dirs = sum(storage.remove_empty_subdirs(root) for root in roots if root)
 
@@ -148,6 +169,7 @@ class StorageCleaner:
             "Cleanup pass done: %d files (%.2fGB freed), %d empty dirs removed",
             len(deleted), freed_total / 1024 ** 3, removed_dirs,
         )
+        return len(deleted) + len(gone)
 
 
 cleaner = StorageCleaner()

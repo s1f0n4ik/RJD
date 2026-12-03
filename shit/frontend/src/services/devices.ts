@@ -116,10 +116,16 @@ let profileDevicesCache: Record<string, ProfileDevice> | null | undefined;
 let devicesRequest = 0;
 let appliedDevicesRequest = 0;
 
+// Обрыв связи браузер называет «Failed to fetch», пустой ответ — statusText по-английски; оператору — по-русски
+const send = (url: string, init?: RequestInit): Promise<Response> =>
+    fetch(url, init).catch((error: unknown) => {
+        throw error instanceof DOMException && error.name === 'AbortError' ? error : new Error('Нет связи с мастером — проверьте сеть');
+    });
+
 async function json<T>(res: Response): Promise<T> {
     if (!res.ok) {
         // Оператор видит причину без кода HTTP
-        let detail = 'Сервер не выполнил запрос';
+        let detail = res.status >= 500 ? 'мастер не ответил' : 'запрос отклонён';
         try {
             const body = await res.json();
             const reason = body?.detail ?? body?.error;
@@ -136,7 +142,7 @@ const applyProfileDevices = (next: Record<string, ProfileDevice> | null | undefi
 
 export async function loadDevices(signal?: AbortSignal): Promise<{ devices: Device[]; routing: RoutingTable }> {
     const request = ++devicesRequest;
-    const data = await fetch('/api/devices', { signal })
+    const data = await send('/api/devices', { signal })
         .then(json<{ devices: Device[]; routing: RoutingTable; profile_devices?: Record<string, ProfileDevice> | null }>);
     if (request > appliedDevicesRequest) {
         appliedDevicesRequest = request;
@@ -208,12 +214,12 @@ export const devicesApi = {
     load: loadDevices,
 
     scan(): Promise<{ found: ScanResult[] }> {
-        return fetch('/api/devices/scan', { method: 'POST' }).then(json<{ found: ScanResult[] }>);
+        return send('/api/devices/scan', { method: 'POST' }).then(json<{ found: ScanResult[] }>);
     },
 
     // conflicts — id камер устройства, занятые на других; duplicates — его камеры, уже добавленные на других
     probe(ip: string): Promise<{ device: DevicePassport; conflicts?: string[]; duplicates?: string[] }> {
-        return fetch('/api/devices/probe', {
+        return send('/api/devices/probe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ip }),
@@ -221,7 +227,7 @@ export const devicesApi = {
     },
 
     async poll(deviceId: string): Promise<Device> {
-        const data = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/poll`, {
+        const data = await send(`/api/devices/${encodeURIComponent(deviceId)}/poll`, {
             method: 'POST',
         }).then(json<{ device: Device }>);
         appliedDevicesRequest = ++devicesRequest;
@@ -234,7 +240,7 @@ export const devicesApi = {
         id: string; ip: string; name: string; modules: string[]; force?: boolean;
         use: 'new' | 'replace'; replace?: string | null;
     }): Promise<UseResult> {
-        const data = await fetch('/api/devices', {
+        const data = await send('/api/devices', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(device),
@@ -245,14 +251,14 @@ export const devicesApi = {
 
     // «Забрать плату»: добавленная плата под другим мастером переходит к этому; ответ — ошибка загрузки профиля или null
     async claim(deviceId: string): Promise<string | null> {
-        const data = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/claim`, { method: 'POST' })
+        const data = await send(`/api/devices/${encodeURIComponent(deviceId)}/claim`, { method: 'POST' })
             .then(json<{ transition_error?: string | null }>);
         await loadDevices();
         return data.transition_error ?? null;
     },
 
     async rename(deviceId: string, name: string): Promise<void> {
-        await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, {
+        await send(`/api/devices/${encodeURIComponent(deviceId)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name }),
@@ -262,14 +268,14 @@ export const devicesApi = {
 
     // «Удалить»: устройство уходит из загруженного профиля и останавливается; ответ — предупреждение об остановке или null
     async remove(deviceId: string): Promise<string | null> {
-        const data = await fetch(`/api/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' })
+        const data = await send(`/api/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' })
             .then(json<{ transition_error?: string | null }>);
         await loadDevices();
         return data.transition_error ?? null;
     },
 
     async saveRouting(routing: RoutingTable): Promise<void> {
-        await fetch('/api/devices/routing', {
+        await send('/api/devices/routing', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(routing),

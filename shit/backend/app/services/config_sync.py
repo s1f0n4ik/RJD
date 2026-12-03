@@ -84,20 +84,25 @@ def _strip_place(body: dict) -> dict:
     return {k: v for k, v in body.items() if k != "place"}
 
 
-# Конфигурации — все, видеопотоки и слоты — своего места
+# Слот без поля enabled — работающий, как до появления запуска по слоту
+def slot_enabled(body: dict) -> bool:
+    return body.get("enabled", True) is not False
+
+
+# Видеопотоки и слоты своего места; на плату уходят только включённые слоты.
+# Конфигурации — только те, что стоят в слотах места (включённых и нет) или в зонах его потоков
 def _neural_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[dict]:
     if not _has_module(bodies, place, "neural"):
         return None
+    streams = {key: body for key, body in sorted(bodies.get("video_stream", {}).items()) if body.get("place") == place}
+    slots = [body for _, body in sorted(bodies.get("neural_slot", {}).items()) if body.get("place") == place]
+    used = {slot.get("config_id") for slot in slots}
+    for stream in streams.values():
+        used |= set(stream.get("zones") or {}) | {stream.get("config_id")}
     return {
-        "configurations": dict(sorted(bodies.get("neural_config", {}).items())),
-        "streams": {
-            key: _strip_place(body) for key, body in sorted(bodies.get("video_stream", {}).items())
-            if body.get("place") == place
-        },
-        "slots": [
-            _strip_place(body) for _, body in sorted(bodies.get("neural_slot", {}).items())
-            if body.get("place") == place
-        ],
+        "configurations": {key: body for key, body in sorted(bodies.get("neural_config", {}).items()) if key in used},
+        "streams": {key: _strip_place(body) for key, body in streams.items()},
+        "slots": [{k: v for k, v in body.items() if k not in ("place", "enabled")} for body in slots if slot_enabled(body)],
     }
 
 
@@ -186,15 +191,21 @@ def build_service_packages(store: ConfigStore, profile_id: Optional[str] = None)
     offset = store.machine_card()["tz_offset_min"]
     if type(offset) is not int or not -720 <= offset <= 840:
         raise ValueError("tz_offset_min must be an integer in -720..840")
+    detection = {"active": active, "rules": bodies.get("rules", {})}
+    # Раскладка камер профиля: мастеру — только склейки; нет раскладки — пакет прежний
+    layout = bodies.get("camera_layout", {}).get("main")
+    if isinstance(layout, dict):
+        detection["layout"] = {"links": layout.get("links") or []}
     source = {"gateway": {"active": active, "integrations": bodies.get("integration", {}), "time": {"tz_offset_min": offset}},
-              "detection": {"active": active, "rules": bodies.get("rules", {})}}
+              "detection": detection}
     return {name: {"revision": digest(body), **body} for name, body in source.items()}
 
 
 class ConfigSync:
     def __init__(self):
         self._status: dict[str, dict] = {}
-        self._inflight: set[str] = set()
+        # Идущая отправка устройства: повторная отправка ждёт её, а не пропадает
+        self._inflight: dict[str, asyncio.Future] = {}
         self._client: Optional[httpx.AsyncClient] = None
         self._task: Optional[asyncio.Task] = None
 
@@ -266,7 +277,7 @@ class ConfigSync:
             return
         push = self._prepare(device, packages.get(device["id"]), info.get("config_revision") or "", retry=False)
         if push:
-            asyncio.create_task(push)
+            asyncio.ensure_future(push)
 
     async def push_now(self) -> list[dict]:
         transition = get_store().profile_transition()
@@ -313,13 +324,26 @@ class ConfigSync:
         if applied == expected:
             status.update({"state": "ok", "error": None})
             return None
-        if device["id"] in self._inflight:
-            return None
+        running = self._inflight.get(device["id"])
+        if running:
+            # Правка во время отправки: дождаться её и отправить свежую ревизию; опрос просто придёт ещё раз
+            return self._after(running, device) if retry else None
         recent_failure = status.get("failed_revision") == expected and time.time() - status.get("failed_at", 0) < RETRY_AFTER_S
         if recent_failure and not retry:
             return None
-        self._inflight.add(device["id"])
-        return self._push(device, entry["package"], status)
+        task = asyncio.ensure_future(self._push(device, entry["package"], status))
+        self._inflight[device["id"]] = task
+        return task
+
+    async def _after(self, running: asyncio.Future, device: dict) -> None:
+        await asyncio.shield(running)
+        if "base" in device:
+            # Пакет службы мастера собирает push_services
+            await self.push_services()
+            return
+        push = self._prepare(device, build_packages(get_store()).get(device["id"]), self._status.get(device["id"], {}).get("applied", ""), retry=True)
+        if push:
+            await push
 
     async def _push(self, device: dict, package: dict, status: dict) -> None:
         base = device["base"] if "base" in device else f"http://{device['ip']}:{settings.DEVICE_MC_PORT}"
@@ -349,7 +373,7 @@ class ConfigSync:
             })
             logger.error(f"Config push to {device['id']} failed: {e}")
         finally:
-            self._inflight.discard(device["id"])
+            self._inflight.pop(device["id"], None)
 
 
 sync = ConfigSync()

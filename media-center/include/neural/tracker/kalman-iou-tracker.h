@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -33,6 +35,13 @@ namespace neural {
         float std_position = 0.05f;       // шум положения в долях размера рамки
         float std_velocity = 0.00625f;    // шум скорости в долях размера рамки
         float confidence = 0.5f;          // основной порог уверенности конфигурации
+        // Старт треков по движению сцены: новый трек без своей скорости ищется с раздутыми рамками —
+        // сначала как движущийся вместе со всеми детекциями кадра, затем как движущийся сам
+        bool  scene_motion = false;
+        float start_inflate = 2.0f;       // во сколько раз раздуваются рамки при сопоставлении нового трека
+        int   scene_min_pairs = 3;        // согласных пар детекций соседних кадров, чтобы принять движение сцены
+        float scene_margin = 1.5f;        // во сколько раз лучшая модель сцены должна набрать больше пар, чем другая
+        float scene_radius = 0.25f;       // поиск пар между кадрами в долях диагонали кадра
         std::vector<int> group_of_class;  // группа сопоставления по номеру класса; -1 — сам класс
     };
 
@@ -91,6 +100,13 @@ namespace neural {
             return d;
         }
 
+        // Заново от рамки со скоростью центра за шаг: первая скорость нового трека
+        void restart(const FDetection& box, cv::Point2f velocity) {
+            *this = UKalmanBoxFilter(box, m_sp, m_sv);
+            m_x(4) = velocity.x;
+            m_x(5) = velocity.y;
+        }
+
     private:
         // Коррекция по первым N компонентам состояния с шумом измерения s
         template <int N> void correct(const cv::Matx<float, N, 1>& z, const float (&s)[N]) {
@@ -114,6 +130,13 @@ namespace neural {
         cv::Matx<float, 8, 8> m_p = cv::Matx<float, 8, 8>::zeros();
     };
 
+    // Движение сцены между соседними кадрами: p' = s·p + t; s — масштаб от перспективы, 1 у камеры вбок
+    struct FSceneMotion {
+        float s = 1.f;
+        cv::Point2f t{ 0.f, 0.f };
+        cv::Point2f apply(cv::Point2f p) const { return p * s + t; }
+    };
+
     // Трекер Калман + IoU: сопоставление с предсказанной рамкой в два прохода — уверенные, затем слабые детекции
     class UKalmanIoUTracker : public IDetectionTracker {
     public:
@@ -133,6 +156,7 @@ namespace neural {
 
             const float dt = m_last == clock::time_point{} ? 0.f : std::max(0.f, seconds(frame.at - m_last));
             m_last = frame.at;
+            m_dt = dt;
             for (auto& t : m_state) {
                 t.filter.predict(dt, t.out.state == ETrackState::LOST);
                 t.out.age++;
@@ -146,7 +170,8 @@ namespace neural {
             }
 
             std::vector<bool> matched(m_state.size(), false);
-            const auto fresh = match(detections, high, matched, m_config.iou_threshold, true, frame, events);
+            auto fresh = match(detections, high, matched, m_config.iou_threshold, true, frame, events);
+            if (m_config.scene_motion) fresh = start_by_scene(detections, high, fresh, matched, frame, events);
             match(detections, low, matched, m_config.low_iou_threshold, false, frame, events);
 
             // Несопоставленный трек идёт по предсказанию, подтверждённый сразу становится потерянным
@@ -196,6 +221,8 @@ namespace neural {
                 m_state.push_back(std::move(t));
             }
 
+            if (m_config.scene_motion) m_prev = samples(detections, high);
+
             m_tracks.clear();
             for (const auto& t : m_state) m_tracks.push_back(t.out);
             return filter_events(std::move(events));
@@ -209,6 +236,8 @@ namespace neural {
             m_state.clear();
             m_tracks.clear();
             m_last = {};
+            m_prev.clear();
+            m_scene.reset();
         }
 
     private:
@@ -294,6 +323,8 @@ namespace neural {
             std::vector<FCandidate> candidates;
             for (size_t t = 0; t < m_state.size(); ++t) {
                 if (matched[t] || (!strong && m_state[t].out.state == ETrackState::TENTATIVE)) continue;
+                // Новый трек без своей скорости ждёт прохода по движению сцены: его старое место мог занять сосед
+                if (m_config.scene_motion && is_new(m_state[t])) continue;
                 const FDetection predicted = m_state[t].filter.box();
                 const int track_group = group(m_state[t].out.class_id);
                 for (int d : pool) {
@@ -358,12 +389,312 @@ namespace neural {
             }
         }
 
+        // ── Старт треков по движению сцены ──
+
+        // Уверенная детекция кадра для оценки движения сцены
+        struct FSample {
+            cv::Point2f c;
+            cv::Size2f size;
+            int group;
+        };
+
+        // Мало детекций для оценки, спорная модель, модель найдена
+        enum class EScene { FEW, AMBIGUOUS, FOUND };
+
+        // Проб модели сцены на кадр: через одну — перенос по одной паре и перенос с масштабом по двум
+        static constexpr int kSceneTries = 200;
+        // Детекций кадра в оценке не больше этого числа, самые уверенные
+        static constexpr size_t kMaxSamples = 64;
+        // Масштаб сцены за кадр вне пределов — случайное сочетание пар, а не перспектива
+        static constexpr float kMinSceneScale = 0.8f;
+        static constexpr float kMaxSceneScale = 1.25f;
+        // Модели разные, если расходятся больше чем на полрамки; продолжение ожидаемого движения — ближе четверти рамки
+        static constexpr float kApart = 0.5f;
+        static constexpr float kNear = 0.25f;
+        // Второй кандидат нового трека не ближе этой доли от лучшего, иначе пара спорная
+        static constexpr float kUniqueRatio = 0.5f;
+
+        static float extent(const cv::Size2f& s) {
+            return std::sqrt(s.width * s.height);
+        }
+
+        // Новый трек: пробный с одним совпадением, своей скорости ещё нет
+        static bool is_new(const FKalmanTrack& t) {
+            return t.out.state == ETrackState::TENTATIVE && t.out.hits == 1;
+        }
+
+        static FDetection box_at(cv::Point2f c, float w, float h, FDetection d) {
+            d.x1_coord = static_cast<int>(std::lround(c.x - w / 2));
+            d.y1_coord = static_cast<int>(std::lround(c.y - h / 2));
+            d.x2_coord = static_cast<int>(std::lround(c.x + w / 2));
+            d.y2_coord = static_cast<int>(std::lround(c.y + h / 2));
+            return d;
+        }
+
+        // Рамка, перенесённая моделью сцены: центр по модели, размер в её масштабе
+        static FDetection moved(const FDetection& d, const FSceneMotion& m) {
+            const cv::Size2f s = size_of(d);
+            return box_at(m.apply(center(d)), s.width * m.s, s.height * m.s, d);
+        }
+
+        static FDetection inflated(const FDetection& d, float k) {
+            const cv::Size2f s = size_of(d);
+            return box_at(center(d), s.width * k, s.height * k, d);
+        }
+
+        std::vector<FSample> samples(const std::vector<FDetection>& dets, const std::vector<int>& idx) const {
+            std::vector<int> order = idx;
+            if (order.size() > kMaxSamples) {
+                std::partial_sort(order.begin(), order.begin() + kMaxSamples, order.end(),
+                    [&](int a, int b) { return dets[a].confidence > dets[b].confidence; });
+                order.resize(kMaxSamples);
+            }
+            std::vector<FSample> out;
+            out.reserve(order.size());
+            for (int d : order) out.push_back({ center(dets[d]), size_of(dets[d]), group(dets[d].class_id) });
+            return out;
+        }
+
+        // Пары «прошлый → текущий кадр», согласные с моделью: одна группа, центр не дальше полрамки от места по модели; один к одному
+        std::vector<std::pair<int, int>> agreeing(const FSceneMotion& m, const std::vector<FSample>& cur) const {
+            struct FPair { float dist; int i; int j; };
+            std::vector<FPair> pairs;
+            for (int i = 0; i < static_cast<int>(m_prev.size()); ++i) {
+                const auto& p = m_prev[i];
+                const cv::Point2f at = m.apply(p.c);
+                const float tol = 0.5f * m.s * extent(p.size);
+                for (int j = 0; j < static_cast<int>(cur.size()); ++j) {
+                    if (cur[j].group != p.group) continue;
+                    const float dist = static_cast<float>(cv::norm(cur[j].c - at));
+                    if (dist <= tol) pairs.push_back({ dist, i, j });
+                }
+            }
+            std::sort(pairs.begin(), pairs.end(), [](const FPair& a, const FPair& b) { return a.dist < b.dist; });
+            std::vector<bool> used_i(m_prev.size(), false);
+            std::vector<bool> used_j(cur.size(), false);
+            std::vector<std::pair<int, int>> out;
+            for (const auto& p : pairs) {
+                if (used_i[p.i] || used_j[p.j]) continue;
+                used_i[p.i] = true;
+                used_j[p.j] = true;
+                out.emplace_back(p.i, p.j);
+            }
+            return out;
+        }
+
+        int agreeing_count(const FSceneMotion& m, const std::vector<FSample>& cur) const {
+            return static_cast<int>(agreeing(m, cur).size());
+        }
+
+        // Модель по согласным с ней парам методом наименьших квадратов; одна пара — только перенос
+        FSceneMotion refine(FSceneMotion m, const std::vector<FSample>& cur) const {
+            const auto pairs = agreeing(m, cur);
+            if (pairs.empty()) return m;
+            cv::Point2f mp(0.f, 0.f), mq(0.f, 0.f);
+            for (const auto& [i, j] : pairs) {
+                mp += m_prev[i].c;
+                mq += cur[j].c;
+            }
+            const float n = static_cast<float>(pairs.size());
+            mp *= 1.f / n;
+            mq *= 1.f / n;
+            float num = 0.f, den = 0.f;
+            for (const auto& [i, j] : pairs) {
+                const cv::Point2f a = m_prev[i].c - mp;
+                const cv::Point2f b = cur[j].c - mq;
+                num += a.dot(b);
+                den += a.dot(a);
+            }
+            m.s = pairs.size() > 1 && den > 1.f ? std::clamp(num / den, kMinSceneScale, kMaxSceneScale) : 1.f;
+            m.t = mq - mp * m.s;
+            return m;
+        }
+
+        // Расхождение моделей на центрах прошлого кадра в долях среднего размера рамки
+        float apart(const FSceneMotion& a, const FSceneMotion& b) const {
+            float diff = 0.f, size = 0.f;
+            for (const auto& p : m_prev) {
+                diff += static_cast<float>(cv::norm(a.apply(p.c) - b.apply(p.c)));
+                size += extent(p.size);
+            }
+            return size > 0.f ? diff / size : 0.f;
+        }
+
+        // Сколько помнится последнее найденное движение сцены
+        float scene_memory_s() const {
+            return std::max(1.f, m_config.max_lost_s);
+        }
+
+        // Ожидаемое движение сцены: последнее найденное с поправкой на длительность кадра; давно не было — стоянка
+        FSceneMotion expected(const FTrackerFrame& frame) const {
+            if (!m_scene || m_scene_dt <= 0.f || seconds(frame.at - m_scene_at) > scene_memory_s()) return {};
+            const float k = m_dt / m_scene_dt;
+            return { 1.f + (m_scene->s - 1.f) * k, m_scene->t * k };
+        }
+
+        // Движение сцены по уверенным детекциям соседних кадров: пробы моделей по случайным парам, побеждает собравшая
+        // больше согласных пар. Спорный выбор решает продолжение ожидаемого движения, иначе отказ
+        EScene estimate(const std::vector<FSample>& cur, const FTrackerFrame& frame, FSceneMotion& found) {
+            const float radius = m_config.scene_radius * std::hypot(float(frame.width), float(frame.height));
+            std::vector<std::pair<int, int>> candidates;
+            std::vector<bool> paired(m_prev.size(), false);
+            for (int i = 0; i < static_cast<int>(m_prev.size()); ++i) {
+                for (int j = 0; j < static_cast<int>(cur.size()); ++j) {
+                    if (cur[j].group != m_prev[i].group) continue;
+                    if (cv::norm(cur[j].c - m_prev[i].c) > radius) continue;
+                    if (size_similarity(m_prev[i].size, cur[j].size) < m_config.min_size_similarity) continue;
+                    candidates.emplace_back(i, j);
+                    paired[i] = true;
+                }
+            }
+            const int min_pairs = std::max(1, m_config.scene_min_pairs);
+            if (std::count(paired.begin(), paired.end(), true) < min_pairs) return EScene::FEW;
+
+            const FSceneMotion prior = expected(frame);
+            struct FTry { FSceneMotion m; int n; };
+            std::vector<FTry> tries;
+            const auto add = [&](const FSceneMotion& m) { tries.push_back({ m, agreeing_count(m, cur) }); };
+            add(FSceneMotion{});
+            add(prior);
+            const int n = static_cast<int>(candidates.size());
+            for (int k = 0; k < kSceneTries; ++k) {
+                const auto [i1, j1] = candidates[m_rng.uniform(0, n)];
+                FSceneMotion m;
+                m.t = cur[j1].c - m_prev[i1].c;
+                if (k % 2) {
+                    // Вторая пара других объектов задаёт и масштаб
+                    const auto [i2, j2] = candidates[m_rng.uniform(0, n)];
+                    const float span = static_cast<float>(cv::norm(m_prev[i2].c - m_prev[i1].c));
+                    if (i1 == i2 || j1 == j2 || span < 1.f) continue;
+                    m.s = static_cast<float>(cv::norm(cur[j2].c - cur[j1].c)) / span;
+                    if (m.s < kMinSceneScale || m.s > kMaxSceneScale) continue;
+                    m.t = (cur[j1].c + cur[j2].c - (m_prev[i1].c + m_prev[i2].c) * m.s) * 0.5f;
+                }
+                add(m);
+            }
+
+            // Лучшая модель — больше согласных пар, при равенстве ближе к ожидаемой
+            const auto better = [&](const FTry& a, const FTry& b) {
+                return a.n != b.n ? a.n > b.n : apart(a.m, prior) < apart(b.m, prior);
+            };
+            FTry best = *std::min_element(tries.begin(), tries.end(), better);
+            best.m = refine(best.m, cur);
+            best.n = agreeing_count(best.m, cur);
+            if (best.n < min_pairs) return EScene::AMBIGUOUS;
+
+            // Сильнейшая из моделей, заметно отличных от лучшей
+            const FTry* rival = nullptr;
+            for (const auto& t : tries)
+                if (apart(t.m, best.m) > kApart && (!rival || better(t, *rival))) rival = &t;
+            if (!rival || best.n >= m_config.scene_margin * rival->n) {
+                found = best.m;
+                return EScene::FOUND;
+            }
+
+            // Спорные модели: принимается та, что продолжает ожидаемое движение
+            FTry other{ refine(rival->m, cur), 0 };
+            other.n = agreeing_count(other.m, cur);
+            const bool best_near = apart(best.m, prior) <= kNear;
+            const bool other_near = apart(other.m, prior) <= kNear;
+            if (best_near == other_near) return EScene::AMBIGUOUS;
+            const FTry& pick = best_near ? best : other;
+            if (pick.n < min_pairs) return EScene::AMBIGUOUS;
+            found = pick.m;
+            return EScene::FOUND;
+        }
+
+        // Новые треки: сначала как движущиеся со сценой, затем как движущиеся сами. При спорном движении сцены
+        // новые треки не сопоставляются: лучше пересоздать трек, чем отдать ему соседа
+        std::vector<int> start_by_scene(const std::vector<FDetection>& dets, const std::vector<int>& high, std::vector<int> pool,
+            std::vector<bool>& matched, const FTrackerFrame& frame, std::vector<FTrackEventRecord>& events)
+        {
+            const auto cur = samples(dets, high);
+            FSceneMotion scene;
+            EScene state = m_prev.empty() ? EScene::FEW : estimate(cur, frame, scene);
+            if (state == EScene::FOUND) {
+                m_scene = scene;
+                m_scene_dt = m_dt;
+                m_scene_at = frame.at;
+            }
+            // Детекций мало для оценки: движение берётся из недавнего прошлого
+            else if (state == EScene::FEW && m_scene && seconds(frame.at - m_scene_at) <= scene_memory_s()) {
+                scene = expected(frame);
+                state = EScene::FOUND;
+            }
+            if (state == EScene::FOUND) pool = start_new(dets, pool, matched, scene, frame, events);
+            if (state != EScene::AMBIGUOUS) pool = start_new(dets, pool, matched, FSceneMotion{}, frame, events);
+            return pool;
+        }
+
+        // Новые треки по гипотезе движения m: раздутые рамки, принимается только взаимно лучшая пара без близкого второго кандидата
+        std::vector<int> start_new(const std::vector<FDetection>& dets, const std::vector<int>& pool, std::vector<bool>& matched,
+            const FSceneMotion& m, const FTrackerFrame& frame, std::vector<FTrackEventRecord>& events)
+        {
+            std::vector<size_t> fresh;
+            for (size_t t = 0; t < m_state.size(); ++t)
+                if (!matched[t] && is_new(m_state[t])) fresh.push_back(t);
+            if (fresh.empty() || pool.empty()) return pool;
+
+            const float k = std::max(1.f, m_config.start_inflate);
+            std::vector<std::vector<float>> score(fresh.size(), std::vector<float>(pool.size(), 0.f));
+            for (size_t a = 0; a < fresh.size(); ++a) {
+                const auto& track = m_state[fresh[a]].out;
+                const FDetection predicted = moved(track.detection, m);
+                const int track_group = group(track.class_id);
+                for (size_t b = 0; b < pool.size(); ++b) {
+                    const auto& det = dets[pool[b]];
+                    if (group(det.class_id) != track_group) continue;
+                    if (size_similarity(size_of(predicted), size_of(det)) < m_config.min_size_similarity) continue;
+                    const float iou = box_iou(inflated(predicted, k), inflated(det, k));
+                    if (iou >= m_config.iou_threshold) score[a][b] = iou;
+                }
+            }
+
+            std::vector<bool> used(pool.size(), false);
+            for (size_t a = 0; a < fresh.size(); ++a) {
+                size_t b = 0;
+                for (size_t x = 1; x < pool.size(); ++x) if (score[a][x] > score[a][b]) b = x;
+                const float s = score[a][b];
+                if (s <= 0.f || used[b]) continue;
+                // Близкий второй кандидат у трека или у детекции — пара спорная
+                bool unique = true;
+                for (size_t x = 0; x < pool.size() && unique; ++x) if (x != b && score[a][x] >= kUniqueRatio * s) unique = false;
+                for (size_t y = 0; y < fresh.size() && unique; ++y) if (y != a && score[y][b] >= kUniqueRatio * s) unique = false;
+                if (!unique) continue;
+                used[b] = true;
+                matched[fresh[a]] = true;
+                start(m_state[fresh[a]], dets[pool[b]], frame, events);
+            }
+
+            std::vector<int> rest;
+            for (size_t b = 0; b < pool.size(); ++b) if (!used[b]) rest.push_back(pool[b]);
+            return rest;
+        }
+
+        // Второе совпадение нового трека: фильтр заново со скоростью от рождения до этой детекции
+        void start(FKalmanTrack& t, const FDetection& det, const FTrackerFrame& frame, std::vector<FTrackEventRecord>& events) {
+            const float steps = m_dt * UKalmanBoxFilter::STEPS_PER_SECOND;
+            const cv::Point2f v = steps > 0.f ? (center(det) - center(t.out.detection)) * (1.f / steps) : cv::Point2f(0.f, 0.f);
+            t.filter.restart(det, v);
+            hit(t, det, true, frame, events);
+        }
+
     private:
         FKalmanIoUTrackerConfig m_config;
         std::vector<FKalmanTrack> m_state;
         // Зеркало внешней части треков для tracks()
         std::vector<FTrack> m_tracks;
         clock::time_point m_last;
+        // Длительность текущего кадра, с
+        float m_dt = 0.f;
+        // Уверенные детекции прошлого кадра для оценки движения сцены
+        std::vector<FSample> m_prev;
+        // Последнее найденное движение сцены, длительность и время его кадра
+        std::optional<FSceneMotion> m_scene;
+        float m_scene_dt = 0.f;
+        clock::time_point m_scene_at;
+        // Пробы моделей сцены воспроизводимы от запуска к запуску
+        cv::RNG m_rng{ 0x5eed };
         // Счётчик номеров треков загрузчика, общий для всех слотов
         std::atomic<std::int64_t>* m_track_ids;
     };

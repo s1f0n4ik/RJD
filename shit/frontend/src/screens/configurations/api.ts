@@ -76,7 +76,10 @@ export interface IskraCamera {
 
 export interface IskraTable {
     models: Record<string, ModelTable>;
+    // Четыре камеры по битам 1–4, состав постоянный
     cameras: IskraCamera[];
+    // Места профиля устройств 1 и 2; пусто — не закреплено; нет у мастера старше
+    devices?: string[];
 }
 
 export interface KztTable {

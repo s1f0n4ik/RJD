@@ -101,6 +101,7 @@ export const KIND_LABELS: Record<string, string> = {
     surround_output: 'Вывод 360',
     projection: 'Рендер 360',
     rules: 'Словари и соответствия мастера',
+    camera_layout: 'Раскладка камер',
     integration: 'АС КРСПС',
     layout: 'Раскладка',
     machine: 'Машина',
@@ -160,6 +161,7 @@ export const SECTION_OF: Record<string, SectionId> = {
     projection: 'surround',
     surround_output: 'surround',
     rules: 'master',
+    camera_layout: 'master',
     integration: 'gateway',
     machine: 'gateway',
     layout: 'display',
@@ -186,6 +188,7 @@ function fieldLabel(field: string): string {
     if (field === 'preset') return 'Пресет проекции';
     if (field === 'place' || field === 'key') return 'Устройство';
     if (field === 'table.cameras') return 'Камера в таблице соответствий';
+    if (field === 'table.devices') return 'Место устройства Искры';
     if (field.startsWith('table.')) return 'Нейроконфигурация в таблице соответствий';
     if (field.startsWith('activeCells')) return `Ячейка ${field.split('.')[1] ?? ''} раскладки`.trim();
     if (field.startsWith('zones')) return 'Зона видеопотока';

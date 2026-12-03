@@ -110,6 +110,11 @@ namespace neural {
 						if (auto* v = zo.if_contains("color"); v && v->is_string()) z.color = v->as_string().c_str();
 						if (auto* v = zo.if_contains("threshold"); v && v->is_number())
 							z.threshold = std::clamp(static_cast<float>(v->to_number<double>()), 0.f, 1.f);
+						// Ключ класса строкой, как в "classes"
+						if (auto* v = zo.if_contains("class"); v && v->is_string()) {
+							try { z.class_id = std::stoi(std::string(v->as_string())); }
+							catch (...) { z.class_id = -1; }
+						}
 						info.zones.push_back(std::move(z));
 					}
 				}
@@ -133,6 +138,17 @@ namespace neural {
 					}
 					std::sort(info.classes.begin(), info.classes.end(),
 						[](const auto& a, const auto& b) { return a.id < b.id; });
+				}
+
+				// Класс зоны есть в конфигурации и не занят зоной выше; иначе зона остаётся рисуемой
+				std::vector<int> taken;
+				for (auto& z : info.zones) {
+					if (!is_class_zone(z)) continue;
+					const bool known = std::any_of(info.classes.begin(), info.classes.end(), [&](const FClassInfo& c) { return c.id == z.class_id; });
+					const bool repeat = std::find(taken.begin(), taken.end(), z.class_id) != taken.end();
+					if (known && !repeat) { taken.push_back(z.class_id); continue; }
+					log_warn("load_config(): zone " + std::to_string(z.id) + " class " + std::to_string(z.class_id) + (known ? " is used by another zone" : " not found") + "; zone is drawn");
+					z.class_id = -1;
 				}
 
 				if (auto* track_config = obj.if_contains("tracker"); track_config && track_config->is_object()) {

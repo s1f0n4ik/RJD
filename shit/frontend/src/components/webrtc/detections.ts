@@ -41,6 +41,15 @@ export interface Track {
     mark?: string;
 }
 
+/** Зона из класса на кадре (slot.cpp zones_json): маска класса цветом зоны каталога */
+export interface FrameZone {
+    id:       number;
+    name:     string;
+    color:    string;
+    /** Внешние контуры маски: плоские [x1, y1, x2, y2, ...], нормированы к кадру */
+    polygons: number[][];
+}
+
 const FONT_SIZE    = 12;
 const FONT_FAMILY  = 'monospace';
 const RECT_LINE_W  = 2;
@@ -49,6 +58,9 @@ const LABEL_PAD_W  = 6;
 const LABEL_OFFSET = -2;
 const MARK_SIZE    = 6;
 const FILL_ALPHA   = 0.28;
+// Зона из класса: заливка как у нарисованных зон на плате, тонкий контур без подложки
+const ZONE_ALPHA   = 0.2;
+const ZONE_LINE_W  = 1.5;
 
 const FALLBACK_COLORS = [
     '#f44336', '#e91e63', '#9c27b0', '#3f51b5',
@@ -80,6 +92,7 @@ export function drawDetections(
     video: HTMLVideoElement | null,
     detections: Detection[],
     tracks: Track[],
+    zones: FrameZone[] = [],
 ): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -87,7 +100,7 @@ export function drawDetections(
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
-    if (detections.length === 0 && tracks.length === 0) return;
+    if (detections.length === 0 && tracks.length === 0 && zones.length === 0) return;
 
     const frame = getVideoContentRect(video);
     if (!frame) return;
@@ -159,6 +172,27 @@ export function drawDetections(
         ctx.textAlign = 'left';
         ctx.fillText(label, x1 + LABEL_PAD_W + markW, labelY + LABEL_PAD_H);
     };
+
+    // Зоны из классов — под объектами: заливка и контур цветом зоны, без рамки и подписи
+    for (const z of zones) {
+        if (!Array.isArray(z.polygons) || !z.polygons.length) continue;
+        const path = new Path2D();
+        for (const flat of z.polygons) {
+            for (let i = 0; i + 1 < flat.length; i += 2) {
+                const x = frame.x + flat[i] * frame.width, y = frame.y + flat[i + 1] * frame.height;
+                if (i === 0) path.moveTo(x, y); else path.lineTo(x, y);
+            }
+            path.closePath();
+        }
+        const color = z.color || colorForId(z.id);
+        ctx.globalAlpha = ZONE_ALPHA;
+        ctx.fillStyle = color;
+        ctx.fill(path);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = ZONE_LINE_W;
+        ctx.stroke(path);
+    }
 
     for (const det of detections) {
         const [x1, y1, bw, bh] = toPx(det.rect);

@@ -49,7 +49,7 @@ export const NAV: NavItem[] = [
     },
     {
         to: '/settings', label: 'Настройки системы', icon: 'tune', desc: 'Диски записи, пороги очистки, обновление системы, удалённый доступ', admin: true,
-        sub: SETTINGS_SECTIONS.map((s, i) => ({ to: `/settings/${s.id}`, label: s.label, n: String(i + 1).padStart(2, '0') })),
+        sub: SETTINGS_SECTIONS.map(s => ({ to: `/settings/${s.id}`, label: s.label, n: '' })),
     },
 
     { to: '/cameras',  label: 'Камеры',              icon: 'cam',   group: 'Видео', desc: 'Источники, потоки, разрешение', profile: true },

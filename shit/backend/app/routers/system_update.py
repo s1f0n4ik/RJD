@@ -18,6 +18,14 @@ class StartUpdate(BaseModel):
     confirm: bool = False
 
 
+class Toggle(BaseModel):
+    on: bool
+
+
+class LedLevel(BaseModel):
+    active_low: bool
+
+
 def _reply(response: httpx.Response) -> dict:
     try:
         body = response.json()
@@ -83,3 +91,39 @@ async def revert_update():
 @router.get("/update/board-log", dependencies=ADMIN)
 async def board_log(id: Optional[str] = Query(None)):
     return await _call("GET", "/board-log", params={"id": id or ""})
+
+
+@router.get("/update/machine", dependencies=ADMIN)
+async def machine():
+    """Машина мастера: модель платы, роли, светодиоды статуса и UART6 (Orange Pi 5 Max)."""
+    return await _call("GET", "/machine", timeout=httpx.Timeout(30, connect=2))
+
+
+@router.post("/update/machine/leds", dependencies=ADMIN)
+async def machine_leds(body: Toggle):
+    """Включить или выключить индикацию статуса на светодиодах XS5."""
+    return await _call("POST", "/machine/leds", json=body.model_dump(), timeout=httpx.Timeout(60, connect=2))
+
+
+@router.post("/update/machine/leds/test", dependencies=ADMIN)
+async def machine_leds_test():
+    """Проверка светодиодов: LED_0, затем LED_1 по 2 с."""
+    return await _call("POST", "/machine/leds/test", json={}, timeout=httpx.Timeout(30, connect=2))
+
+
+@router.post("/update/machine/leds/level", dependencies=ADMIN)
+async def machine_leds_level(body: LedLevel):
+    """Уровень выходов XS5: светодиод горит при высоком (SPARK) или при низком уровне на ножке."""
+    return await _call("POST", "/machine/leds/level", json=body.model_dump(), timeout=httpx.Timeout(60, connect=2))
+
+
+@router.post("/update/machine/uart6", dependencies=ADMIN)
+async def machine_uart6(body: Toggle):
+    """Включить или выключить UART6: оверлей в /boot/orangepiEnv.txt, действует после перезагрузки."""
+    return await _call("POST", "/machine/uart6", json=body.model_dump(), timeout=httpx.Timeout(60, connect=2))
+
+
+@router.post("/update/machine/reboot", dependencies=ADMIN)
+async def machine_reboot():
+    """Перезагрузить машину мастера."""
+    return await _call("POST", "/machine/reboot", json={})

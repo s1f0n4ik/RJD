@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '../../app/Icons';
 import { Switch, Seg } from '../../app/Modal';
 import { EASE_OUT, reducedMotion } from '../../app/motion';
@@ -6,25 +6,40 @@ import { Select } from '../../app/Select';
 import type { ClassDef, ModelFile, ModelPackage, NeuralConfig, SuperclassDef, TrackerConfig, TrackerType, ZoneDef } from '../../features/neural/api/types';
 import { ClassModal } from './ClassModal';
 import { ColorSwatch } from './ColorPicker';
-import { modelClasses, modelMb, modelOf, modelOfPackage, modelQuant, modelSize, modelTask } from './model-desc';
+import { isSegModel, modelMb, modelOf, modelOfPackage, modelQuant, modelTask } from './model-desc';
 
 // Поле трекера: ключ конфигурации, подпись, знаков после запятой, пределы
 interface TrackerField { key: string; label: string; digits: number; min?: number; max?: number }
 
 const F = (key: string, label: string, digits: number, min?: number, max?: number): TrackerField => ({ key, label, digits, min, max });
 
+// Раздел под раскрытием; toggle — логическое поле переключателем перед числовыми
+interface TrackerSection { label: string; fields: TrackerField[]; toggle?: { key: string; caption: string; label: string; tip: string } }
+
 // Поля по типу трекера: на виду и под раскрытием; значения по умолчанию приходят с сервера
-const TRACKER_FIELDS: Record<string, { matchBy?: boolean; main: TrackerField[]; more?: { label: string; fields: TrackerField[] } }> = {
+const TRACKER_FIELDS: Record<string, { matchBy?: boolean; main: TrackerField[]; more?: TrackerSection[] }> = {
     iou: {
         main: [F('iou_threshold', 'Порог IoU', 2, 0, 1), F('move_threshold', 'Порог сдвига', 2, 0, 1), F('min_hits', 'Мин. совпадений', 0, 1), F('max_lost', 'Макс. пропусков', 0, 0)],
     },
     kalman_iou: {
         matchBy: true,
         main: [F('iou_threshold', 'Порог IoU', 2, 0, 1), F('min_size_similarity', 'Похожесть размеров', 2, 0, 1), F('min_hits', 'Мин. совпадений', 0, 1), F('max_lost_s', 'Срок потери, с', 1, 0.1), F('class_window_s', 'Окно класса, с', 1, 0), F('class_switch_ratio', 'Порог смены класса', 2, 1), F('move_threshold', 'Порог сдвига', 2, 0, 1)],
-        more: {
-            label: 'Слабые детекции и фильтр',
-            fields: [F('low_confidence', 'Уверенность слабых', 2, 0, 1), F('low_iou_threshold', 'Порог IoU слабых', 2, 0, 1), F('std_position', 'Шум положения', 3, 0), F('std_velocity', 'Шум скорости', 5, 0)],
-        },
+        more: [
+            {
+                label: 'Слабые детекции и фильтр',
+                fields: [F('low_confidence', 'Уверенность слабых', 2, 0, 1), F('low_iou_threshold', 'Порог IoU слабых', 2, 0, 1), F('std_position', 'Шум положения', 3, 0), F('std_velocity', 'Шум скорости', 5, 0)],
+            },
+            {
+                label: 'Быстрые объекты',
+                toggle: {
+                    key: 'scene_motion',
+                    caption: 'Старт треков',
+                    label: 'по движению сцены',
+                    tip: 'Новый трек без своей скорости ищется с раздутыми рамками: сначала как сдвинувшийся вместе со всеми обнаружениями кадра, затем как движущийся сам. Спорную пару не сопоставляет. Для съёмки с движущейся машины, когда рамки соседних кадров не пересекаются',
+                },
+                fields: [F('start_inflate', 'Раздувание рамки', 1, 1), F('scene_min_pairs', 'Мин. согласных пар', 0, 1), F('scene_margin', 'Запас модели сцены', 1, 1), F('scene_radius', 'Радиус поиска', 2, 0, 1)],
+            },
+        ],
     },
 };
 
@@ -59,7 +74,17 @@ export type OwnClasses = Pick<NeuralConfig, 'classes' | 'superclasses'>;
 
 const fmtSize = (bytes: number) => bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(1)} МБ` : `${Math.round(bytes / 1024)} КБ`;
 
-export function ConfigEditor({ value, onChange, creating, id, onIdChange, idError, models, onUploadModel, trackerTypes, saved, own, onOwn }: ConfigEditorProps) {
+// Зона без класса: ключа нет совсем, мастер принимает только существующий класс
+const withoutClass = ({ class: _, ...zone }: ZoneDef): ZoneDef => zone;
+
+// Класс удалили или его унесла новая модель — зона снова рисуется в потоках
+const dropLostZoneClasses = (cfg: NeuralConfig): NeuralConfig =>
+    cfg.zones?.some(z => z.class != null && !(z.class in cfg.classes))
+        ? { ...cfg, zones: cfg.zones.map(z => (z.class != null && !(z.class in cfg.classes) ? withoutClass(z) : z)) }
+        : cfg;
+
+export function ConfigEditor({ value, onChange: emit, creating, id, onIdChange, idError, models, onUploadModel, trackerTypes, saved, own, onOwn }: ConfigEditorProps) {
+    const onChange = (next: NeuralConfig) => emit(dropLostZoneClasses(next));
     const fileRef = useRef<HTMLInputElement>(null);
     const [uploading, setUploading] = useState(false);
     const [uploadErr, setUploadErr] = useState<string | null>(null);
@@ -74,6 +99,9 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
 
     // Описание из манифеста .rjdm выбранной модели
     const pkg = models.find(m => m.path === value.model_path)?.package;
+    // Задача модели для зон из классов: null — модель не прочитана
+    const desc = modelOf(value.model, value.model_path) ?? (pkg ? modelOfPackage(pkg, value.model_path) : null);
+    const task: ModelTask = !desc ? null : isSegModel(desc) ? 'seg' : 'det';
 
     // Классы и суперклассы из манифеста, свои откладываются; название конфигурации — только если его ещё нет
     const fromPackage = (cfg: NeuralConfig, p: ModelPackage): NeuralConfig => {
@@ -110,7 +138,7 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
     };
 
     const tracker = value.tracker ?? null;
-    const [moreOpen, setMoreOpen] = useState(false);
+    const [openMore, setOpenMore] = useState<string[]>([]);
     const defaultsOf = (type: string) => trackerTypes.find(t => t.type === type)?.defaults ?? {};
     // Выключенный трекер показывает поля первого типа приглушёнными
     const shownType = tracker?.type ?? trackerTypes[0]?.type ?? '';
@@ -119,7 +147,8 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
     const fieldValue = (key: string) => tracker?.[key] ?? shownDefaults[key];
     const differs = (key: string) => key in shownDefaults && fieldValue(key) !== shownDefaults[key];
     const canReset = !!tracker && Object.keys(shownDefaults).some(differs);
-    const moreChanged = !!tracker && !!fields?.more?.fields.some(f => differs(f.key));
+    const sectionKeys = (s: TrackerSection) => [...(s.toggle ? [s.toggle.key] : []), ...s.fields.map(f => f.key)];
+    const sectionChanged = (s: TrackerSection) => !!tracker && sectionKeys(s).some(differs);
 
     const setTrackerType = (type: string) => {
         if (type === tracker?.type) return;
@@ -153,8 +182,8 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
             <div className="nv-blocks">
                 <div className="nvb">
                     <div className="blk-h"><h3>Основное</h3></div>
-                    <div className="blk-b">
-                        <div className="tf-row">
+                    <div className="blk-b nv-basic">
+                        <div className="nv-basic-f">
                             <div className="tf id">
                                 <span className="tf-cap">Идентификатор</span>
                                 {creating
@@ -165,27 +194,26 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
                                 <span className="tf-cap">Название</span>
                                 <input className="tf-in" value={value.name} onChange={e => patch({ name: e.target.value })} placeholder="Название" />
                             </div>
-                        </div>
-                        <div className="tf-row ctl">
-                            <div className="tf">
-                                <span className="tf-cap">Модель</span>
-                                <Select
-                                    value={value.model_path}
-                                    options={modelOptions}
-                                    onChange={pickModel}
-                                    placeholder="Не выбрана"
-                                    emptyText="Файлов .rknn и .rjdm нет"
-                                />
+                            <div className="tf-row ctl">
+                                <div className="tf">
+                                    <span className="tf-cap">Модель</span>
+                                    <Select
+                                        value={value.model_path}
+                                        options={modelOptions}
+                                        onChange={pickModel}
+                                        placeholder="Не выбрана"
+                                        emptyText="Файлов .rknn и .rjdm нет"
+                                    />
+                                </div>
+                                <button className="icon-btn" data-tip="Загрузить файл .rknn или .rjdm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                                    <Icon name="down" size={14} />
+                                </button>
+                                <input ref={fileRef} type="file" accept=".rknn,.rjdm" style={{ display: 'none' }} onChange={e => handleFile(e.target.files?.[0])} />
                             </div>
-                            <button className="icon-btn" data-tip="Загрузить файл .rknn или .rjdm" disabled={uploading} onClick={() => fileRef.current?.click()}>
-                                <Icon name="down" size={14} />
-                            </button>
-                            <input ref={fileRef} type="file" accept=".rknn,.rjdm" style={{ display: 'none' }} onChange={e => handleFile(e.target.files?.[0])} />
+                            {idError && <span className="hint is-err">{idError}</span>}
+                            {uploadErr && <span className="hint is-err">{uploadErr}</span>}
                         </div>
-                        <ModelLine value={value} saved={saved} pkg={pkg} />
-                        {pkg && <PackageLine pkg={pkg} value={value} onFill={() => onChange(fromPackage(value, pkg))} />}
-                        {idError && <span className="hint is-err">{idError}</span>}
-                        {uploadErr && <span className="hint is-err">{uploadErr}</span>}
+                        <ModelSheet value={value} pkg={pkg} size={models.find(m => m.path === value.model_path)?.size} onFill={pkg ? () => onChange(fromPackage(value, pkg)) : undefined} />
                     </div>
                 </div>
 
@@ -210,7 +238,7 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
                                 </div>
                             </div>
                         </div>
-                        <Zones value={value} onChange={onChange} saved={saved} />
+                        <Zones value={value} onChange={onChange} saved={saved} task={task} />
                     </div>
                     <div className="nvb">
                         <div className="blk-h">
@@ -238,16 +266,30 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
                                 </div>
                             )}
                             {fields && pairs(fields.main)}
-                            {fields?.more && (
-                                <>
-                                    <button className={`trk-more${moreOpen ? ' is-open' : ''}`} onClick={() => setMoreOpen(o => !o)}>
-                                        <Icon name="chev" size={12} />
-                                        {fields.more.label}
-                                        <span className={`tag${moreChanged ? ' is-acc' : ''}`}>{fields.more.fields.length}</span>
-                                    </button>
-                                    {moreOpen && pairs(fields.more.fields)}
-                                </>
-                            )}
+                            {fields?.more?.map(s => {
+                                const open = openMore.includes(s.label);
+                                return (
+                                    <Fragment key={s.label}>
+                                        <button className={`trk-more${open ? ' is-open' : ''}`}
+                                            onClick={() => setOpenMore(o => (open ? o.filter(x => x !== s.label) : [...o, s.label]))}>
+                                            <Icon name="chev" size={12} />
+                                            {s.label}
+                                            <span className={`tag${sectionChanged(s) ? ' is-acc' : ''}`}>{sectionKeys(s).length}</span>
+                                        </button>
+                                        {open && s.toggle && (
+                                            <div className="tf-row">
+                                                <div className="tf" data-tip={s.toggle.tip}>
+                                                    <span className="tf-cap">{s.toggle.caption}</span>
+                                                    <Switch on={!!fieldValue(s.toggle.key)} disabled={!tracker}
+                                                        onToggle={v => patchTracker({ [s.toggle!.key]: v })}>{s.toggle.label}</Switch>
+                                                </div>
+                                                <div className="tf" />
+                                            </div>
+                                        )}
+                                        {open && pairs(s.fields)}
+                                    </Fragment>
+                                );
+                            })}
                         </div>
                     </div>
                 </div>
@@ -264,59 +306,109 @@ export function ConfigEditor({ value, onChange, creating, id, onIdChange, idErro
     );
 }
 
-// ── Описание модели, записанное устройством при сохранении ──
-function ModelLine({ value, saved, pkg }: { value: NeuralConfig; saved: NeuralConfig | null; pkg?: ModelPackage }) {
-    // Устройство модель ещё не читало, а манифест о ней уже всё сказал
+// ── Паспорт модели: у .rjdm — манифест, у .rknn — то, что прочла плата; не прочитана — размер полотна задаётся вручную ──
+const canon = (o: object) => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+
+function ModelSheet({ value, pkg, size, onFill }: { value: NeuralConfig; pkg?: ModelPackage; size?: number; onFill?: () => void }) {
+    const file = value.model_path.split('/').pop() ?? '';
+    if (!file) return <div className="nv-sheet is-empty"><span>Модель не выбрана</span></div>;
     const m = modelOf(value.model, value.model_path) ?? (pkg ? modelOfPackage(pkg, value.model_path) : null);
-    if (!m) {
-        if (!value.model_path) return null;
-        // Файл сохранён, а описания нет — устройство модель не открыло
-        if (saved?.model_path === value.model_path) {
-            return <div className="nv-model is-bad" data-tip="Слот с этой конфигурацией не ставится"><Icon name="warn" />модель не прочитана</div>;
-        }
-        return <div className="nv-model is-idle">модель прочитается при сохранении</div>;
-    }
     const described = Object.keys(value.classes).length;
-    const mismatch = m.class_count !== described;
+    const cell = (k: string, v: React.ReactNode, warn = false) => (
+        <div><span className="k">{k}</span><span className={`v${m ? '' : ' is-unknown'}${warn ? ' w' : ''}`}>{m ? v : '—'}</span></div>
+    );
+    const filled = !!pkg && canon(value.classes) === canon(pkg.classes) && canon(value.superclasses) === canon(pkg.superclasses);
+    const about = pkg ? [pkg.description, pkg.notes].filter(Boolean).join('\n\n') : '';
     return (
-        <div className="nv-model">
-            <span className="seps">
-                <span>{modelSize(m)}</span>
-                <span>{modelQuant(m)}</span>
-                <span>{modelTask(m)}</span>
-                <span className={mismatch ? 'w' : undefined}>{modelClasses(m.class_count)}</span>
-                <span>{modelMb(m)}</span>
-            </span>
-            {mismatch && <span className="tag is-warn">описано {described}</span>}
+        <div className={`nv-sheet${m ? '' : ' is-unknown'}`}>
+            <div className="nv-sheet-h">
+                <span className="nv-file">{file}</span>
+                <span>{file.endsWith('.rjdm') ? 'пакет .rjdm' : 'файл .rknn'}</span>
+                <span className="nv-mb">{m ? modelMb(m) : size ? fmtSize(size) : ''}</span>
+            </div>
+            <div className="nv-cells">
+                {cell('Вход', m && <>{m.input_width}<small>×</small>{m.input_height}</>)}
+                {cell('Квантование', m && modelQuant(m))}
+                {cell('Задача', m && modelTask(m))}
+                {cell('Классов в модели', m && m.class_count, !!m && m.class_count !== described)}
+            </div>
+            {pkg ? (
+                <div className="nv-sheet-f">
+                    <span className="seps" data-tip={about || undefined}>
+                        <span>{pkg.name}</span>
+                        {pkg.version && <span>{pkg.version}</span>}
+                        {pkg.author && <span>{pkg.author}</span>}
+                    </span>
+                    {filled
+                        ? <span className="tag is-ok">классы из модели</span>
+                        : <button className="tag is-acc" data-tip="Заменить классы и суперклассы описанием из модели" onClick={onFill}>Заполнить из модели</button>}
+                </div>
+            ) : m ? (
+                <div className="nv-sheet-f">
+                    <span>{value.model?.board ? `Прочитано платой «${value.model.board}» при работе в слоте` : 'Прочитано платой при работе в слоте'}</span>
+                    {m.class_count !== described && <span className="tag is-warn">описано {described}</span>}
+                </div>
+            ) : (
+                <div className="nv-sheet-f is-warn">
+                    <Icon name="warn" size={14} />
+                    <span>Файл .rknn не описывает себя. Параметры прочитает плата, когда нейросеть впервые встанет в слот; до этого размер полотна для неё задаётся вручную.</span>
+                </div>
+            )}
         </div>
     );
 }
 
-// ── Манифест контейнера .rjdm: кто собрал и как заполнить конфигурацию ──
-const canon = (o: object) => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+// Задача модели: сегментация, детекция, null — модель не прочитана
+type ModelTask = 'seg' | 'det' | null;
 
-function PackageLine({ pkg, value, onFill }: { pkg: ModelPackage; value: NeuralConfig; onFill: () => void }) {
-    const filled = canon(value.classes) === canon(pkg.classes) && canon(value.superclasses) === canon(pkg.superclasses);
-    const about = [pkg.description, pkg.notes].filter(Boolean).join('\n\n');
+const ZONE_THR_TIP = 'Доля рамки или маски внутри зоны; 0 % — хватает пикселя';
+const CLASS_THR_TIP = 'Доля полосы у низа рамки объекта в зоне; 0 % — хватает пикселя';
+const CLASS_LOCK_TIP: Record<'det' | 'unknown', string> = {
+    det: 'Модель без масок: зона из класса работает только с сегментацией',
+    unknown: 'Задача модели неизвестна: класс можно назначить, когда плата прочтёт модель в слоте',
+};
+const CLASS_LOST_TIP: Record<'det' | 'unknown', string> = {
+    det: 'Модель без масок: класс зоны не сработает. Снимите его или верните модель сегментации',
+    unknown: 'Задача модели неизвестна: класс зоны сработает, только если это сегментация',
+};
+
+// ── Класс зоны: зона — маска класса на каждом кадре; выбрать можно только у модели сегментации ──
+function ZoneClass({ zones, i, classes, task, onPick }: { zones: ZoneDef[]; i: number; classes: NeuralConfig['classes']; task: ModelTask; onPick: (cls: string) => void }) {
+    const zone = zones[i];
+    const own = zone.class ?? '';
+    const cls = own ? classes[own] : undefined;
+    const why = task === 'seg' ? null : task === 'det' ? 'det' : 'unknown';
+    const ids = Object.keys(classes).sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+    const options = [
+        { value: '', label: 'Рисуется в потоках', hint: 'многоугольники в видеопотоках' },
+        ...ids.map(id => {
+            const other = zones.findIndex((z, j) => j !== i && z.class === id);
+            return {
+                value: id,
+                label: classes[id].name || 'без названия',
+                color: classes[id].color,
+                hint: why ? (why === 'det' ? 'модель без масок' : 'задача модели неизвестна') : other >= 0 ? `уже у зоны ${other + 1} «${zones[other].name}»` : `класс ${id}`,
+                disabled: !!why || other >= 0,
+            };
+        }),
+    ];
+    // Цветную метку выбранного класса ставит сам выбор
+    const display = cls ? cls.name || 'без названия' : <span className="muted">рисуется в потоках</span>;
+    // Без сегментации класс не выбрать; уже стоящий подсвечен и снимается
+    const tip = why ? (own ? CLASS_LOST_TIP[why] : CLASS_LOCK_TIP[why]) : undefined;
     return (
-        <div className="nv-model">
-            <span className="seps" data-tip={about || undefined}>
-                <span>{pkg.name}</span>
-                {pkg.version && <span>{pkg.version}</span>}
-                {pkg.author && <span>{pkg.author}</span>}
-            </span>
-            {filled
-                ? <span className="tag is-ok">классы из модели</span>
-                : <button className="tag is-acc" data-tip="Заменить классы и суперклассы описанием из модели" onClick={onFill}>Заполнить из модели</button>}
-        </div>
+        <span className={`nv-zcls${why && own ? ' is-warn' : ''}`} data-tip={tip}>
+            <Select value={own} options={options} display={display} disabled={!!why && !own} onChange={onPick} />
+        </span>
     );
 }
 
 // ── Зоны: приоритет — место в списке, id с 1 не меняется ──
-function Zones({ value, onChange, saved }: { value: NeuralConfig; onChange: (next: NeuralConfig) => void; saved: NeuralConfig | null }) {
+function Zones({ value, onChange, saved, task }: { value: NeuralConfig; onChange: (next: NeuralConfig) => void; saved: NeuralConfig | null; task: ModelTask }) {
     const zones = value.zones ?? [];
     const set = (next: ZoneDef[]) => onChange({ ...value, zones: next });
     const patchZone = (i: number, p: Partial<ZoneDef>) => set(zones.map((z, j) => (j === i ? { ...z, ...p } : z)));
+    const pickClass = (i: number, cls: string) => set(zones.map((z, j) => (j !== i ? z : cls ? { ...z, class: cls } : withoutClass(z))));
     const move = (i: number, d: number) => {
         const next = [...zones];
         [next[i], next[i + d]] = [next[i + d], next[i]];
@@ -335,16 +427,18 @@ function Zones({ value, onChange, saved }: { value: NeuralConfig; onChange: (nex
                 {zones.length === 0 ? <div className="nv-zempty">Зон нет</div> : (
                     <div className="nv-zl">
                         <div className="nv-zh">
-                            <span>№</span><span /><span>Название</span><span />
-                            <span data-tip="Доля рамки или маски внутри зоны; 0 % — хватает пикселя">Порог</span><span /><span />
+                            <span>№</span><span /><span>Название</span>
+                            <span data-tip="Класс модели, маска которого и есть зона. Такую зону не рисуют в видеопотоках">Класс</span><span />
+                            <span data-tip={ZONE_THR_TIP}>Порог</span><span /><span />
                         </div>
                         {zones.map((z, i) => (
                             <div key={z.id} className="nv-zr" style={{ '--z': z.color } as React.CSSProperties}>
                                 <span className="no">{i + 1}</span>
                                 <ColorSwatch color={z.color} onChange={color => patchZone(i, { color })} />
                                 <input className="nm" value={z.name} placeholder="Название" aria-label="Название зоны" onChange={e => patchZone(i, { name: e.target.value })} />
+                                <ZoneClass zones={zones} i={i} classes={value.classes} task={task} onPick={cls => pickClass(i, cls)} />
                                 <span className="zid">id {z.id}</span>
-                                <span className="thr">
+                                <span className="thr" data-tip={z.class != null ? CLASS_THR_TIP : undefined}>
                                     <NumField bare label="Порог, %" value={Math.round(z.threshold * 100)} step={1} min={0} max={100} digits={0}
                                         onCommit={v => patchZone(i, { threshold: v / 100 })} />
                                     <em>%</em>
@@ -620,6 +714,7 @@ function Classes({ value, onChange }: { value: NeuralConfig; onChange: (next: Ne
                                                 key={id}
                                                 id={id}
                                                 cls={c}
+                                                zone={(value.zones ?? []).find(z => z.class === id)}
                                                 selected={editing?.id === id}
                                                 dragging={dragId === id}
                                                 onOpen={origin => setEditing({ id, origin })}
@@ -652,6 +747,8 @@ function Classes({ value, onChange }: { value: NeuralConfig; onChange: (next: Ne
 interface ClassChipProps {
     id: string;
     cls: ClassDef;
+    /** Зона, которую задаёт класс */
+    zone?: ZoneDef;
     selected: boolean;
     dragging: boolean;
     onOpen: (origin: HTMLElement) => void;
@@ -659,7 +756,7 @@ interface ClassChipProps {
     onDragEnd: () => void;
 }
 
-function ClassChip({ id, cls, selected, dragging, onOpen, onDragStart, onDragEnd }: ClassChipProps) {
+function ClassChip({ id, cls, zone, selected, dragging, onOpen, onDragStart, onDragEnd }: ClassChipProps) {
     return (
         <button
             type="button"
@@ -672,6 +769,11 @@ function ClassChip({ id, cls, selected, dragging, onOpen, onDragStart, onDragEnd
         >
             <i className="sw-col" style={{ background: cls.color }} />
             <span className={`t${cls.name ? '' : ' is-empty'}`}>{cls.name || 'без названия'}</span>
+            {zone && (
+                <span className="zone-tag" style={{ '--z': zone.color } as React.CSSProperties} data-tip={`Класс задаёт зону «${zone.name}»: в трекер, журнал и протоколы не уходит`}>
+                    <i className="zone-g" />зона · {zone.name}
+                </span>
+            )}
             <span className="num">{id.padStart(2, '0')}</span>
         </button>
     );

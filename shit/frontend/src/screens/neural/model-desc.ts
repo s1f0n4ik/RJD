@@ -1,4 +1,4 @@
-import type { ModelDesc, ModelPackage, ZoneDef } from '../../features/neural/api/types';
+import type { ModelDesc, ModelPackage, NeuralConfig, ZoneDef } from '../../features/neural/api/types';
 
 // Подписи описания модели и каталога зон для экранов техзрения
 
@@ -11,7 +11,9 @@ export const plural = (n: number, one: string, few: string, many: string) => {
 
 export const modelSize = (m: ModelDesc) => `${m.input_width}×${m.input_height}`;
 export const modelQuant = (m: ModelDesc) => (m.quantized ? 'int8' : 'fp16');
-export const modelTask = (m: ModelDesc) => (m.layout.endsWith('_SEG') ? 'сегментация' : 'детекция');
+// Раскладка — имя из манифеста (SINGLE_SEG) или описание платы («… with masks …»)
+export const isSegModel = (m: ModelDesc) => m.layout.endsWith('_SEG') || /mask/i.test(m.layout);
+export const modelTask = (m: ModelDesc) => (isSegModel(m) ? 'сегментация' : 'детекция');
 export const modelStem = (m: ModelDesc) => m.file.replace(/\.(rknn|rjdm)$/i, '');
 export const modelClasses = (n: number) => `${n} ${plural(n, 'класс', 'класса', 'классов')}`;
 export const modelMb = (m: ModelDesc) => `${(m.weight_bytes / (1 << 20)).toFixed(1).replace('.', ',')} МБ`;
@@ -32,6 +34,15 @@ export const modelOfPackage = (p: ModelPackage, modelPath: string): ModelDesc =>
 });
 
 export const zoneCount = (n: number) => (n ? `${n} ${plural(n, 'зона', 'зоны', 'зон')}` : 'зон нет');
+
+/** Зона задана классом модели: в видеопотоках её не рисуют */
+export const isClassZone = (z: ZoneDef) => z.class != null;
+
+/** Зона каталога для редактора потока: у зоны из класса — имя класса для подсказки */
+export type CatalogZone = ZoneDef & { className?: string };
+
+export const catalogOf = (cfg: NeuralConfig): CatalogZone[] =>
+    (cfg.zones ?? []).map(z => (z.class != null ? { ...z, className: cfg.classes[z.class]?.name || `класс ${z.class}` } : z));
 
 /** Место зоны в каталоге с 1; 0 — зоны нет в каталоге */
 export const zoneRank = (zones: ZoneDef[], id: number) => zones.findIndex(z => z.id === id) + 1;
