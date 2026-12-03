@@ -124,18 +124,26 @@ type Dialog = 'import' | 'export' | 'load' | 'delete' | 'versions' | 'new' | 'sa
 // Модули места, которые профиль может включать у устройства
 const PLACE_MODULES = ['neural', 'birdview'];
 const NO_CARD: MachineCard = { series: '', serial: '', imei: '', tz_offset_min: 180 };
+// Последние данные экрана: при возврате на «Профили» он сразу рисуется готовым, без смены
+// «загрузка → скелет → обзор»; свежие данные приходят первым же опросом
+const last: { profiles: Profile[]; active: string | null; status: ConfigStatus | null; workspace: Workspace | null } = {
+    profiles: [],
+    active: null,
+    status: null,
+    workspace: null,
+};
 
 export default function ConfigurationsScreen() {
     const section = useParams().section ?? '';
     const navigate = useNavigate();
-    const [profiles, setProfiles] = useState<Profile[]>([]);
-    const [selected, setSelected] = useState('');
-    const [active, setActive] = useState<string | null>(null);
-    const [status, setStatus] = useState<ConfigStatus | null>(null);
-    const [workspace, setWorkspace] = useState<Workspace | null>(null);
-    const [draft, setDraft] = useState<Definition>({});
+    const [profiles, setProfiles] = useState<Profile[]>(last.profiles);
+    const [selected, setSelected] = useState(last.active ?? '');
+    const [active, setActive] = useState<string | null>(last.active);
+    const [status, setStatus] = useState<ConfigStatus | null>(last.status);
+    const [workspace, setWorkspace] = useState<Workspace | null>(last.workspace);
+    const [draft, setDraft] = useState<Definition>(() => (last.workspace ? structuredClone(effectiveDefinition(last.workspace)) : {}));
     const [resets, setResets] = useState<Set<string>>(new Set());
-    const [ready, setReady] = useState(false);
+    const [ready, setReady] = useState(!!last.status);
     const [offline, setOffline] = useState(false);
     const [loadError, setLoadError] = useState<Error | null>(null);
     const [busy, setBusy] = useState(false);
@@ -158,7 +166,7 @@ export default function ConfigurationsScreen() {
     // Когда новый профиль загрузился: отсюда считается ожидание камер
     const swapLoadedAt = useRef(0);
     const alive = useRef(true);
-    const currentContext = useRef('');
+    const currentContext = useRef(last.status?.context ?? '');
     const request = useRef(0);
     const selectedRef = useRef(selected);
     selectedRef.current = selected;
@@ -176,6 +184,11 @@ export default function ConfigurationsScreen() {
     const dirtyRef = useRef(dirty);
     dirtyRef.current = dirty;
     const selectedVersion = profiles.find((profile) => profile.id === selected)?.version_id;
+    // Чужой черновой профиль в кеш не идёт: при возврате экран открывает загруженный
+    useEffect(() => {
+        Object.assign(last, { profiles, active, status });
+        if (!workspace || workspace.profile.id === active) last.workspace = workspace;
+    }, [profiles, active, status, workspace]);
 
     useEffect(() => {
         alive.current = true;

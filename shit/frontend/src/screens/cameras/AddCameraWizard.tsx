@@ -6,7 +6,7 @@ import { api } from '../../services/api';
 import { defaultCameraDeviceId, getDevices, mcPath, signalingWsUrl } from '../../services/devices';
 import { MODULE_LABEL } from '../devices/model';
 import type { LocalCamera, StreamPurpose } from '../../types';
-import { AddStreamModal, type FoundStream } from './AddStreamModal';
+import { useStreamSweep, type FoundStream } from './stream-sweep';
 import { PurposePicker, useDeviceModules } from './CameraFields';
 import { EncodeFields, LocalCameraList, ModeFields, useLocalCameras } from './LocalCameraFields';
 import { LivePreview } from './LivePreview';
@@ -16,15 +16,17 @@ import {
     LOCAL_STREAM,
     PRODUCTION_NAMES,
     VENDOR_TO_PRODUCTION,
+    cameraIdFrom,
     findNextFreeCameraId,
     formToPayload,
     formatError,
+    lastCameraPassword,
     makeStream,
     modeError,
     modeFor,
     nextStreamKey,
+    rememberCameraPassword,
     togglePurpose,
-    validateCameraName,
     validateIp,
     validatePort,
     validateStreams,
@@ -48,6 +50,16 @@ const PREVIEW_STREAM = 'stream_1';
 const READY_POLL_MS = 700;
 const READY_TIMEOUT_MS = 20_000;
 const STATUS_PLAYING = 3;
+// Камеры блокируют вход после пяти неудачных попыток подряд. Счёт — по адресу камеры, пока открыта страница:
+// переоткрытие мастера его не сбрасывает, удачный вход обнуляет
+const MAX_LOGIN_ATTEMPTS = 5;
+const loginFailures = new Map<string, number>();
+
+// Подключение сетевой камеры, которое уходит в опрос и превью
+const connectionOf = (form: CameraFormData) =>
+    ({ ip_adress: form.ip_adress, port: form.port, user: form.user, password: form.password });
+const sameConnection = (a: ReturnType<typeof connectionOf>, b: CameraFormData) =>
+    a.ip_adress === b.ip_adress && a.port === b.port && a.user === b.user && a.password === b.password;
 
 /** Поле с подписью сверху — локальный близнец Cell из CameraFields. */
 function F({ cap, children }: { cap: string; children: React.ReactNode }) {
@@ -56,6 +68,19 @@ function F({ cap, children }: { cap: string; children: React.ReactNode }) {
             <span className="fcap">{cap}</span>
             {children}
         </label>
+    );
+}
+
+/** Плитка превью до запуска: уголки видоискателя, по центру — что окажется в кадре. */
+function PreviewIdle({ tone, title, meta }: { tone: '' | 'dim' | 'busy' | 'err'; title: string; meta?: string }) {
+    return (
+        <div className={`cam-preview cam-idle${tone ? ` is-${tone}` : ''}`} style={{ flex: 'none', width: '100%' }} role="status">
+            <span className="ci-ico">
+                {tone === 'busy' ? <span className="spin" /> : <Icon name={tone === 'err' ? 'warn' : 'cam'} size={17} />}
+            </span>
+            <b>{title}</b>
+            {meta && <span className="ci-meta" title={meta}>{meta}</span>}
+        </div>
     );
 }
 
@@ -68,13 +93,13 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
 
     const [form, setForm] = useState<CameraFormData>({
         ...DEFAULT_FORM,
+        password: lastCameraPassword(),
         device_id: defaultDevice,
         ...initial,
     });
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const [scanOpen, setScanOpen] = useState(false);
-    const [addStreamOpen, setAddStreamOpen] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
 
     // Что опрос узнал о добавленных субпотоках: показывается в карточках
@@ -119,7 +144,8 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
 
     const autoName = useMemo(() => findNextFreeCameraId(cameras), [cameras]);
     const existingNames = useMemo(() => cameras.map(c => c.id), [cameras]);
-    const nameCheck = useMemo(() => validateCameraName(form.id, existingNames, false), [form.id, existingNames]);
+    // Идентификатор — из названия, как у видеопотоков; без названия — camera_N
+    const cameraId = useMemo(() => cameraIdFrom(form.display_name, existingNames, autoName), [form.display_name, existingNames, autoName]);
     const ipCheck = useMemo(() => validateIp(form.ip_adress), [form.ip_adress]);
     const portCheck = useMemo(() => validatePort(form.port), [form.port]);
 
@@ -134,10 +160,65 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
     const modeProblem = picked ? modeError(picked, form.v4l2) : '';
     const localReady = !!picked && v4l2Check.valid && !modeProblem;
 
-    // Опрашивать нечего, пока не известно куда идти и с какого устройства
-    const canProbe = ipCheck.valid && portCheck.valid && !!form.device_id;
     const sourceValid = local ? localReady : ipCheck.valid && portCheck.valid;
-    const isValid = nameCheck.valid && sourceValid && streamsCheck.valid && !!form.device_id;
+    const isValid = sourceValid && streamsCheck.valid && !!form.device_id;
+
+    // ── Поиск потоков ─────────────────────────────────────────────────────
+    // Сетевая камера опрашивается сама. Адрес, порт, логин и пароль уходят в камеру, только когда их ввели —
+    // Enter или уход с поля, — а не на каждой букве: неполный пароль или чужой адрес по пути — неудачный вход,
+    // после пяти камера блокирует вход
+    const [creds, setCreds] = useState(() => connectionOf(form));
+    const commitCreds = () => setCreds(prev => (sameConnection(prev, form) ? prev : connectionOf(form)));
+    const credsPending = !sameConnection(creds, form);
+    const credsValid = validateIp(creds.ip_adress).valid && validatePort(creds.port).valid;
+    const connectionKey = !local && credsValid && form.device_id
+        ? [creds.ip_adress, creds.port, creds.user, creds.password, form.production, form.device_id].join('|')
+        : '';
+    const [retry, setRetry] = useState(0);
+    const sweepKey = connectionKey && `${connectionKey}|${retry}`;
+    // Субпотоки, найденные текущим поиском: только с них превью идёт само
+    const foundKeyRef = useRef('');
+    // Превью открывается по первому найденному потоку; пока оно поднимается, остальные субпотоки ждут:
+    // параллельные подключения к той же камере рвут поток превью, и оно мигает
+    const previewHoldRef = useRef(false);
+    // Новое подключение — новая камера: прежние потоки к ней не относятся
+    useEffect(() => {
+        if (form.source !== 'rtsp') return;
+        // Новый поиск — новая попытка автопревью, даже если ключ подключения прежний
+        autoPreviewRef.current = '';
+        foundKeyRef.current = '';
+        previewHoldRef.current = false;
+        setProbed({});
+        setForm(prev => (prev.streams.length ? { ...prev, streams: [] } : prev));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sweepKey]);
+    // Найденный субпоток сразу становится потоком камеры; пароль, с которым камера ответила, запоминается
+    const sweep = useStreamSweep({
+        deviceId: form.device_id,
+        connection: { ...creds, production: form.production },
+        skip: [],
+        runKey: sweepKey,
+        paused: () => previewHoldRef.current,
+        onFatal: reason => {
+            if (reason === 'auth') loginFailures.set(creds.ip_adress, (loginFailures.get(creds.ip_adress) ?? 0) + 1);
+        },
+        onFound: found => {
+            // Первый поток текущего поиска: дальше обход ждёт, пока по нему поднимется превью
+            if (foundKeyRef.current !== sweepKey) previewHoldRef.current = true;
+            foundKeyRef.current = sweepKey;
+            // Камера впустила — её счётчик неудачных входов обнуляется
+            loginFailures.delete(creds.ip_adress);
+            rememberCameraPassword(creds.password);
+            setProbed(prev => ({ ...prev, [found.substream]: found }));
+            setForm(prev => (prev.streams.some(s => s.substream === found.substream)
+                ? prev
+                : { ...prev, streams: [...prev.streams, makeStream(nextStreamKey(prev.streams), found.substream, ['view'])] }));
+        },
+    });
+    const searching = !!connectionKey && !sweep.done;
+    // Камера не приняла введённые логин и пароль; пока их правят, отметка держится
+    const authRejected = !searching && sweep.fatal === 'auth';
+    const failedLogins = loginFailures.get(creds.ip_adress) ?? 0;
 
     const viewStream = form.streams.find(s => s.purposes.includes('view')) ?? null;
 
@@ -194,8 +275,10 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
 
         const name = `__probe_${Date.now()}`;
         const single: StreamForm = { ...viewStream, key: PREVIEW_STREAM, purposes: ['view'] };
-        const payload = formToPayload({ ...form, streams: [single] }, name);
-        payload.display_name = `Проверка ${local ? picked?.name ?? form.v4l2.device : form.ip_adress}`;
+        // Только проверенные опросом логин и пароль: временная камера с неверным паролем сама переподключается
+        // и тратит попытки входа
+        const payload = formToPayload({ ...form, ...creds, streams: [single] }, name);
+        payload.display_name = `Проверка ${local ? picked?.name ?? form.v4l2.device : creds.ip_adress}`;
         payload.description = 'Временная камера предпросмотра';
 
         try {
@@ -215,7 +298,7 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
 
             if (!ready) {
                 await stopPreview('поток так и не пошёл');
-                setPreviewError('Поток не пошёл — камера не отдала видео по этому субпотоку');
+                setPreviewError('Камера не отдала видео');
                 return;
             }
 
@@ -223,13 +306,15 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
         } catch (err) {
             if (previewRunRef.current === run) setPreviewError(formatError(err));
         } finally {
+            // Превью поднялось или сдалось — опрос остальных субпотоков продолжается
+            previewHoldRef.current = false;
             if (previewRunRef.current === run) setPreviewBusy(false);
         }
     };
 
     // Смена подключения или пропажа смотрибельного потока обесценивают сессию
     const previewKey = [
-        form.source, form.ip_adress, form.port, form.user, form.password, form.production,
+        form.source, creds.ip_adress, creds.port, creds.user, creds.password, form.production,
         form.device_id, viewStream?.substream ?? 0, local ? JSON.stringify(form.v4l2) : '',
     ].join('|');
 
@@ -239,6 +324,21 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
             void stopPreview('изменились параметры подключения');
         }
     }, [previewKey, stopPreview]);
+
+    // Поток просмотра появился — превью идёт само, один раз на подключение: остановленное оператором
+    // или упавшее само не перезапускается
+    const autoPreviewRef = useRef('');
+    const previewReady = !!viewStream && !!form.device_id && (local ? localReady : !!connectionKey);
+    useEffect(() => {
+        if (autoPreviewRef.current !== previewKey) setPreviewError('');
+        if (!previewReady || previewName || previewBusy || autoPreviewRef.current === previewKey) return;
+        // У сетевой камеры поток должен быть найден текущим поиском: в кадре смены подключения в форме ещё
+        // прежний поток, а превью с ним на новом адресе — лишняя попытка входа
+        if (!local && foundKeyRef.current !== sweepKey) return;
+        autoPreviewRef.current = previewKey;
+        void startPreview();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [previewKey, previewReady, previewName, previewBusy]);
 
     useEffect(() => () => { void stopPreview('окно закрыто'); }, [stopPreview]);
 
@@ -262,21 +362,6 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
             ...prev,
             streams: prev.streams.map(s => (s.key === key ? { ...s, ...patch } : s)),
         }));
-
-    // Номер субпотока приходит из опроса камеры, а не назначается по порядку
-    const pickStreams = (found: FoundStream[]) => {
-        setAddStreamOpen(false);
-        setProbed(prev => Object.fromEntries([...Object.entries(prev), ...found.map(f => [f.substream, f])]));
-        setForm(prev => {
-            const streams = [...prev.streams];
-            for (const f of found) streams.push(makeStream(nextStreamKey(streams), f.substream, ['view']));
-            return { ...prev, streams };
-        });
-    };
-
-    // Уже заведённые потоки в модалке: что опрос узнал, иначе только номер
-    const existingStreams = (): FoundStream[] => form.streams.map(s =>
-        probed[s.substream] ?? { substream: s.substream, width: 0, height: 0, codec: '', fps: 0 });
 
     const removeStream = (key: string) =>
         setForm(prev => ({ ...prev, streams: prev.streams.filter(s => s.key !== key) }));
@@ -305,10 +390,10 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
         if (!isValid) return;
         setSaving(true);
         setError('');
-        const cameraId = form.id || autoName;
         try {
             await stopPreview('камера сохраняется');
             await api.createCamera(formToPayload(form, cameraId), form.device_id);
+            if (!local) rememberCameraPassword(form.password);
             onSaved(`Камера ${cameraId} добавлена`);
         } catch (err) {
             setError(formatError(err));
@@ -326,6 +411,8 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
     const pickFromScan = (found: { ip: string; vendor: string | null }) => {
         const production = found.vendor ? VENDOR_TO_PRODUCTION[found.vendor] : undefined;
         onChange({ ip_adress: found.ip, ...(production ? { production } : {}) });
+        // Адрес из скана готовый — в опрос сразу; недописанные логин и пароль не подхватываются
+        setCreds(prev => ({ ...prev, ip_adress: found.ip }));
         setScanOpen(false);
     };
 
@@ -367,35 +454,18 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                                     : viewStream ? `субпоток ${viewStream.substream}` : undefined}
                                 style={{ flex: 'none', width: '100%' }}
                             />
+                        ) : previewBusy ? (
+                            <PreviewIdle tone="busy" title="Поднимаем поток" meta={deviceName} />
+                        ) : previewError ? (
+                            <PreviewIdle tone="err" title="Превью не запустилось" meta={previewError} />
+                        ) : local ? (
+                            picked
+                                ? <PreviewIdle tone="" title={picked.name || picked.device} meta={`${picked.kind.toUpperCase()} · ${form.v4l2.format} ${form.v4l2.width}×${form.v4l2.height}`} />
+                                : <PreviewIdle tone="dim" title="Камера не выбрана" meta="выберите камеру платы" />
+                        ) : viewStream ? (
+                            <PreviewIdle tone="" title={`Субпоток ${viewStream.substream}`} meta={describe(viewStream).join(' · ')} />
                         ) : (
-                            <div className="cam-preview" style={{ flex: 'none', width: '100%' }}>
-                                <div className="state">
-                                    {previewBusy
-                                        ? <><span className="spin" />поднимаем поток на устройстве…</>
-                                        : previewError
-                                            ? previewError
-                                            : local
-                                                ? picked
-                                                    ? (
-                                                        <>
-                                                            <span className="seps">
-                                                                <span>{picked.kind.toUpperCase()}</span>
-                                                                <span>{form.v4l2.format} {form.v4l2.width}×{form.v4l2.height}</span>
-                                                            </span>
-                                                            <span>нажмите «Показать превью»</span>
-                                                        </>
-                                                    )
-                                                    : 'Появится, когда будет выбрана камера'
-                                            : viewStream
-                                                ? (
-                                                    <span className="seps">
-                                                        <span>Субпоток {viewStream.substream}</span>
-                                                        <span>нажмите «Показать превью»</span>
-                                                    </span>
-                                                )
-                                                : 'Появится, когда у камеры будет поток с назначением «Просмотр»'}
-                                </div>
-                            </div>
+                            <PreviewIdle tone="dim" title="Нет потока для просмотра" meta="добавьте поток «Просмотр»" />
                         )}
 
                         <button
@@ -467,10 +537,13 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                                                     value={form.ip_adress}
                                                     placeholder="192.168.1.52"
                                                     onChange={e => onChange({ ip_adress: e.target.value.trim() })}
+                                                    onBlur={commitCreds}
+                                                    onKeyDown={e => { if (e.key === 'Enter') commitCreds(); }}
                                                 />
                                                 <button
                                                     type="button"
                                                     className="eye"
+                                                    onMouseDown={e => e.preventDefault()}
                                                     onClick={() => setScanOpen(true)}
                                                     data-tip="Найти в сети"
                                                     aria-label="Найти камеру в сети"
@@ -484,27 +557,35 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                                                 className={`inp inp--num${portCheck.valid ? '' : ' is-err'}`}
                                                 value={form.port}
                                                 onChange={e => onChange({ port: e.target.value.trim() })}
+                                                onBlur={commitCreds}
+                                                onKeyDown={e => { if (e.key === 'Enter') commitCreds(); }}
                                             />
                                         </F>
                                         <F cap="Логин">
                                             <input
-                                                className="inp"
+                                                className={`inp${authRejected ? ' is-err' : ''}`}
                                                 value={form.user}
                                                 onChange={e => onChange({ user: e.target.value })}
+                                                onBlur={commitCreds}
+                                                onKeyDown={e => { if (e.key === 'Enter') commitCreds(); }}
                                             />
                                         </F>
                                         <div className="fcell">
                                             <span className="fcap">Пароль</span>
                                             <span className="pwd">
                                                 <input
-                                                    className="inp"
+                                                    className={`inp${authRejected ? ' is-err' : ''}`}
                                                     type={showPassword ? 'text' : 'password'}
                                                     value={form.password}
                                                     onChange={e => onChange({ password: e.target.value })}
+                                                    onBlur={commitCreds}
+                                                    onKeyDown={e => { if (e.key === 'Enter') commitCreds(); }}
                                                 />
+                                                {/* Фокус остаётся в поле: иначе уход с поля отправил бы недописанный пароль */}
                                                 <button
                                                     type="button"
                                                     className="eye"
+                                                    onMouseDown={e => e.preventDefault()}
                                                     onClick={() => setShowPassword(v => !v)}
                                                     aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
                                                 >
@@ -514,24 +595,19 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                                         </div>
                                     </div>
                                 )}
-                                <div className="add-row add-row--meta" style={local ? { marginBottom: 0, gridTemplateColumns: '1fr 1.4fr 1.2fr' } : { marginBottom: 0 }}>
-                                    <F cap="Имя (id)">
-                                        <input
-                                            className={`inp${nameCheck.valid ? '' : ' is-err'}`}
-                                            style={{ fontFamily: 'var(--mono)' }}
-                                            value={form.id}
-                                            placeholder={autoName}
-                                            onChange={e => onChange({ id: e.target.value })}
-                                        />
-                                    </F>
-                                    <F cap="Отображаемое имя">
+                                <div className="add-row add-row--meta" style={local ? { marginBottom: 0, gridTemplateColumns: '1.4fr 1.2fr' } : { marginBottom: 0 }}>
+                                    <label className="fcell">
+                                        <span className="fcap add-idcap">
+                                            Название
+                                            <span className="add-id" data-tip="Идентификатор камеры — из названия, закрепится при добавлении">{cameraId}</span>
+                                        </span>
                                         <input
                                             className="inp"
                                             value={form.display_name}
-                                            placeholder="как id"
+                                            placeholder="Например, Кабина слева"
                                             onChange={e => onChange({ display_name: e.target.value })}
                                         />
-                                    </F>
+                                    </label>
                                     {!local && (
                                         <F cap="Производитель">
                                             <Select
@@ -556,7 +632,6 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                                         />
                                     </F>
                                 </div>
-                                {!nameCheck.valid && <p className="hint is-err" style={{ marginTop: 10 }}>{nameCheck.error}</p>}
                                 {!local && !ipCheck.valid && form.ip_adress !== '' && (
                                     <p className="hint is-err" style={{ marginTop: 10 }}>{ipCheck.error}</p>
                                 )}
@@ -620,19 +695,64 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                                     <span className="t">Потоки</span>
                                     <span className="count">{form.streams.length}</span>
                                     <span className="spacer" />
-                                    <button
-                                        className="btn btn--sm btn--acc"
-                                        disabled={!canProbe}
-                                        data-tip={canProbe ? undefined : 'Сначала укажите адрес, порт и устройство'}
-                                        onClick={() => setAddStreamOpen(true)}
-                                    >
-                                        Добавить поток
-                                    </button>
+                                    {searching ? (
+                                        <span className="add-sweep" role="status">
+                                            <span className="spin" />
+                                            {sweep.current ? `Ищем · ${sweep.checked} из ${sweep.total}` : 'Ищем потоки'}
+                                        </span>
+                                    ) : connectionKey ? (
+                                        <button
+                                            type="button"
+                                            className="btn btn--sm btn--ghost"
+                                            data-tip={authRejected ? 'Ещё одна попытка входа в камеру' : undefined}
+                                            onClick={() => setRetry(n => n + 1)}
+                                        >
+                                            <Icon name="refresh" size={13} />Искать заново
+                                        </button>
+                                    ) : null}
                                 </div>
                                 <div className="add-block-b">
+                                    {authRejected && failedLogins >= MAX_LOGIN_ATTEMPTS && (
+                                        <div className="banner add-lock" role="alert">
+                                            <Icon name="warn" size={15} />
+                                            <span className="bt">
+                                                <b>Возможно, превышено число попыток входа</b>
+                                                <span>Камера блокирует вход после {MAX_LOGIN_ATTEMPTS} неудачных попыток — даже с верным паролем. Перезапустите камеру и проверьте пароль.</span>
+                                            </span>
+                                        </div>
+                                    )}
                                     {form.streams.length === 0 ? (
                                         <div className="add-empty">
-                                            <b>Потоков нет</b>
+                                            {!connectionKey ? (
+                                                <>
+                                                    <b>Потоков пока нет</b>
+                                                    <span>{credsPending && ipCheck.valid && portCheck.valid
+                                                        ? 'Нажмите Enter — начнём искать'
+                                                        : 'Укажите адрес камеры и нажмите Enter — потоки найдутся сами'}</span>
+                                                </>
+                                            ) : searching ? (
+                                                <><b>Ищем потоки</b><span>Найденные добавятся сюда сами</span></>
+                                            ) : authRejected ? (
+                                                <>
+                                                    <b>{failedLogins >= MAX_LOGIN_ATTEMPTS ? 'Камера не впускает' : 'Неверный логин или пароль'}</b>
+                                                    <span
+                                                        className="add-tries"
+                                                        role="meter"
+                                                        aria-label="Неудачные попытки входа"
+                                                        aria-valuenow={failedLogins}
+                                                        aria-valuemin={0}
+                                                        aria-valuemax={MAX_LOGIN_ATTEMPTS}
+                                                    >
+                                                        {Array.from({ length: MAX_LOGIN_ATTEMPTS }, (_, i) => <i key={i} className={i < failedLogins ? 'is-used' : ''} />)}
+                                                        <em>{failedLogins > MAX_LOGIN_ATTEMPTS ? `${failedLogins} подряд` : `${failedLogins} из ${MAX_LOGIN_ATTEMPTS}`}</em>
+                                                    </span>
+                                                    <span>{credsPending
+                                                        ? 'Нажмите Enter, чтобы проверить'
+                                                        : 'Исправьте и нажмите Enter — каждая проверка тратит попытку входа'}</span>
+                                                </>
+                                            ) : (
+                                                <><b>Потоки не найдены</b><span>{sweep.error || 'Камера не отдала видео ни по одному субпотоку'}</span></>
+                                            )}
                                         </div>
                                     ) : (
                                         <div className="scards">
@@ -694,7 +814,7 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                             <div className="add-block-b">
                                 <div className="banner is-err">
                                     <Icon name="warn" size={15} />
-                                    {error}
+                                    <span>{error}</span>
                                 </div>
                             </div>
                         )}
@@ -721,22 +841,6 @@ export function AddCameraWizard({ cameras, initial, onClose, onSaved }: AddCamer
                     </button>
                 </div>
             </Modal>
-
-            {addStreamOpen && (
-                <AddStreamModal
-                    deviceId={form.device_id}
-                    connection={{
-                        ip_adress: form.ip_adress,
-                        port: form.port,
-                        user: form.user,
-                        password: form.password,
-                        production: form.production,
-                    }}
-                    existing={existingStreams()}
-                    onPick={pickStreams}
-                    onClose={() => setAddStreamOpen(false)}
-                />
-            )}
 
             {scanOpen && (
                 <ScanModal

@@ -12,7 +12,7 @@
 .pf-h-name{font-size:13.5px;color:var(--fg-2)}
 .pf-h-name .num{font-size:12px;color:var(--fg-3)}
 .pf-h-machine{position:relative;margin:16px -6px 4px;padding-bottom:10px}
-.pf-h-machine img{display:block;width:100%;height:auto;filter:drop-shadow(0 14px 18px rgba(0,0,0,.45))}
+.pf-h-machine img{display:block;width:100%;height:auto;aspect-ratio:1800/560;filter:drop-shadow(0 14px 18px rgba(0,0,0,.45))}
 .pf-h-machine.is-plan img{filter:none;opacity:.85}
 .pf-h-machine::after{content:'';position:absolute;left:-18px;right:-18px;bottom:6px;height:6px;background:repeating-linear-gradient(90deg,var(--line-hi) 0 3px,transparent 3px 22px) bottom/100% 4px no-repeat,linear-gradient(var(--fg-3),var(--fg-3)) top/100% 1.5px no-repeat;opacity:.7}
 .pf-h-left.is-empty .pf-h-machine img{filter:grayscale(1) brightness(.6);opacity:.5}

@@ -80,8 +80,40 @@
 
 .mods-line{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 
-.add-dev-modal{--modal-w:460px}
+.add-dev-modal{--modal-w:460px;transition:width var(--t-slow) var(--ease-out)}
+/* Выбрана плата: окно расширяется, справа выезжает карточка; левая колонка держит ширину и не перестраивается */
+.add-dev-modal.has-card{--modal-w:840px}
+.add-dev-split{display:flex;flex:1;min-height:0}
+.add-dev-split>.add-dev{flex:0 0 min(458px,100%);min-width:0}
 .add-dev{display:flex;flex-direction:column;gap:14px}
+/* Длинные предупреждения переносятся, значок держится у первой строки */
+.add-dev-modal .banner{align-items:flex-start;line-height:1.45}
+.add-dev-modal .banner .ico{flex:0 0 auto;margin-top:2px}
+
+.add-dev-card{flex:1;min-width:0;display:flex;flex-direction:column;gap:14px;padding:18px;overflow-y:auto;border-left:1px solid var(--line);background:var(--surface);animation:adc-in var(--t-slow) var(--ease-out)}
+@keyframes adc-in{from{opacity:0;transform:translateX(28px)}}
+.adc-h{display:flex;align-items:center;gap:11px}
+.adc-ico{flex:0 0 36px;height:36px;display:grid;place-items:center;border-radius:9px;background:rgba(var(--acc-rgb),.13);color:var(--acc)}
+.adc-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.adc-t b{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adc-t .skel{display:block;height:15px}
+.adc-h .x{flex:0 0 28px;height:28px;display:grid;place-items:center;border-radius:7px;color:var(--fg-3)}
+.adc-h .x:hover:not([disabled]){background:var(--panel-2);color:var(--fg)}
+.adc-state{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg-2)}
+.add-dev-card .pass-g{padding:12px 14px;border:1px solid var(--line-hi);border-radius:var(--r);background:var(--input);gap:9px 14px}
+.add-dev-card .pass-g .v.is-wrap{white-space:normal;word-break:break-all;line-height:1.45}
+.add-dev-card .pass-g.is-skel .skel{display:block}
+.add-dev-card .fcap{font-size:11px;color:var(--fg-3)}
+.adc-name{display:flex;flex-direction:column;gap:5px}
+.adc-name .inp{width:100%;flex:none;box-sizing:border-box;text-align:left}
+
+/* Узкий экран: карточка встаёт под список, окно прокручивается целиком */
+@media (max-width:900px){
+    .add-dev-split{flex-direction:column;overflow-y:auto}
+    .add-dev-split>.add-dev{flex:none;overflow:visible}
+    .add-dev-card{flex:none;overflow:visible;border-left:0;border-top:1px solid var(--line);animation-name:adc-up}
+}
+@keyframes adc-up{from{opacity:0;transform:translateY(16px)}}
 .add-dev .inp.mono{font-family:var(--mono);font-size:12.5px}
 
 .addr{display:flex;flex-direction:column;gap:6px}
@@ -129,5 +161,6 @@
 
 
 @media (prefers-reduced-motion:reduce){
-    .dev-side,.dev-grip,.dev-grip svg{transition:none}
+    .dev-side,.dev-grip,.dev-grip svg,.add-dev-modal{transition:none}
+    .add-dev-card{animation:none}
 }

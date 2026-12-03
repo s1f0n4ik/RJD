@@ -263,6 +263,8 @@
 @keyframes lb-pulse{0%,100%{box-shadow:0 0 0 0 rgba(var(--acc-rgb),.5)}50%{box-shadow:0 0 0 5px rgba(var(--acc-rgb),0)}}
 @keyframes lb-blink{50%{opacity:.35}}
 .lb-view>*:not(.flash){animation:lb-fade var(--t-slow) var(--ease-out) backwards}
+/* Заглушки загрузки проявляются с задержкой: быстрый ответ мастера сразу сменяет их содержимым, без вспышки */
+.lb-view>:is(.mod-loading,.lb-skel){animation-delay:240ms}
 .lb-detail{animation:lb-detail-in var(--t-mid) var(--ease-out)}
 .lb-notices>*,.lb-trans{animation:lb-drop var(--t-mid) var(--ease-out)}
 .lb-trans .step.is-on .n{animation:lb-pulse 1.6s ease-out infinite}

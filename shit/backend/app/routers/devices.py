@@ -61,7 +61,7 @@ async def probe_device(body: DeviceProbeRequest):
     """Паспорт устройства по адресу: id, имя, версия, модули."""
     passport = await registry.probe_address(body.ip.strip())
     if not passport:
-        raise HTTPException(status_code=502, detail="No media-center answered at this address")
+        raise HTTPException(status_code=502, detail="По этому адресу устройство не ответило")
     conflicts, duplicates = await _probe_conflicts(passport)
     return {"device": passport, "conflicts": conflicts, "duplicates": duplicates}
 
@@ -94,7 +94,7 @@ async def add_device(body: DeviceAddRequest):
 async def rename_device(device_id: str, body: DeviceRenameRequest):
     device = await registry.rename(device_id, body.name)
     if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
     return {"device": device}
 
 
@@ -102,7 +102,7 @@ async def rename_device(device_id: str, body: DeviceRenameRequest):
 async def remove_device(device_id: str):
     device = registry.snapshot_one(device_id)
     if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
     transition, error = None, None
     if device.get("status") == "online":
         # Плата на связи останавливается переходом; места на ней у профилей пропадают, их камеры остаются ошибками
@@ -117,7 +117,7 @@ async def poll_device(device_id: str):
     """Внеочередной опрос устройства вне цикла поллера."""
     device = await registry.poll_now(device_id)
     if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
     return {"device": device}
 
 

@@ -23,6 +23,16 @@ interface ModalProps {
 
 export function Modal({ title, onClose, children, footer, size = 'default', head, className }: ModalProps) {
     const idRef = useRef(Symbol('modal'));
+    const overlayRef = useRef<HTMLDivElement>(null);
+
+    // Окно сменило другое в том же кадре (скан → мастер камеры): прежнее ещё числится в стеке, но его
+    // затемнения в DOM уже нет. Затемнение не проявляется с нуля — иначе экран под ним мигает
+    useLayoutEffect(() => {
+        const overlay = overlayRef.current;
+        if (overlay && modalStack.length > 0 && document.querySelectorAll('[data-modal-overlay]').length === 1) {
+            overlay.classList.add('is-handoff');
+        }
+    }, []);
 
     useEffect(() => {
         const id = idRef.current;
@@ -42,7 +52,9 @@ export function Modal({ title, onClose, children, footer, size = 'default', head
 
     return (
         <div
+            ref={overlayRef}
             className="overlay"
+            data-modal-overlay
             onMouseDown={e => {
                 if (e.target === e.currentTarget) onClose();
             }}

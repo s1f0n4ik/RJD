@@ -27,7 +27,7 @@
   .cam-grid{--cam-cols:minmax(100px,1fr) 160px}
   .c-dev,.c-cnt,.c-ip,.c-purp{display:none}
 }
-.cam-head,.cam-row{display:grid;grid-template-columns:var(--cam-cols);align-items:center}
+.cam-head,.cam-row,.cam-sub{display:grid;grid-template-columns:var(--cam-cols);align-items:center}
 .cam-head{position:sticky;top:0;z-index:2;background:var(--surface);border-bottom:1px solid var(--line)}
 .cam-head span{padding:9px 12px;font-size:10px;font-weight:800;letter-spacing:.11em;text-transform:uppercase;color:var(--fg-3);white-space:nowrap}
 .cam-row{min-height:46px;border-bottom:1px solid var(--line);cursor:pointer;transition:var(--tr-ui)}
@@ -65,50 +65,51 @@
 @keyframes streams-in{from{grid-template-rows:0fr;opacity:.4}to{grid-template-rows:1fr;opacity:1}}
 @keyframes streams-out{from{grid-template-rows:1fr;opacity:1}to{grid-template-rows:0fr;opacity:.3}}
 
-/* Подтаблица потоков: тише основной, чтобы читалась как вложенная */
-.streams{position:relative;background:rgba(var(--acc-rgb),.05);border-bottom:1px solid var(--line);padding:2px 14px 14px 34px}
-.streams::before{content:'';position:absolute;left:21px;top:0;bottom:30px;width:1px;background:var(--acc-edge)}
-.sx{position:relative;border:1px solid var(--line-hi);border-radius:var(--r);background:var(--input)}
-.sx::before{content:'';position:absolute;left:-13px;top:17px;width:13px;height:1px;background:var(--acc-edge)}
-.stab{width:100%;table-layout:fixed;border-collapse:collapse}
-/* Ширины колонок и порядок ухода по ширине списка */
-.stab .s-n{width:66px}.stab .s-sub{width:84px}.stab .s-res{width:112px}.stab .s-fps{width:70px}.stab .s-cod{width:74px}.stab .s-st{width:150px}.stab .s-link{width:308px}
-@container cams (max-width:1099px){.s-link{display:none}}
-@container cams (max-width:819px){.s-cod{display:none}}
-@container cams (max-width:739px){.s-sub{display:none}}
-@container cams (max-width:659px){.s-fps{display:none}}
-@container cams (max-width:579px){.s-res{display:none}}
-@container cams (max-width:459px){.s-purp{display:none}.stab .s-st{width:auto}}
-.stab th{text-align:left;background:transparent;border-bottom:1px solid var(--line);padding:8px 10px 6px;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;font-weight:700;color:var(--fg-3);white-space:nowrap}
-.stab td{height:38px;padding:0 10px;border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent);font-size:12px;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.stab tr:last-child td{border-bottom:none}
-.stab tbody tr{cursor:pointer}
-.stab tbody tr.is-on td{background:var(--acc-bg);color:var(--fg)}
-.stab tbody tr:last-child td:first-child{border-bottom-left-radius:7px}
-.stab tbody tr:last-child td:last-child{border-bottom-right-radius:7px}
-.stab .rtsp{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
-.chnum{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:22px;padding:0 6px;border-radius:6px;border:1px solid var(--line);font-family:var(--mono);font-size:11.5px;color:var(--fg-2)}
-.stab tbody tr.is-on .chnum{border-color:rgba(var(--acc-rgb),.5);color:var(--acc);background:rgba(var(--acc-rgb),.12)}
+/* Потоки открытой камеры: строки того же грида, колонки совпадают с камерой.
+   Ветка идёт от шеврона камеры (центр 18px) к каждому потоку */
+.streams{background:rgba(var(--acc-rgb),.05);border-bottom:1px solid var(--line)}
+.cam-sub{position:relative;min-height:36px;cursor:pointer;transition:var(--tr-ui)}
+.cam-sub+.cam-sub{border-top:1px solid color-mix(in srgb,var(--line) 55%,transparent)}
+.cam-sub:hover{background:rgba(var(--acc-rgb),.05)}
+.cam-sub.is-on{background:rgba(var(--acc-rgb),.11)}
+.cam-sub::before{content:'';position:absolute;left:18px;top:0;bottom:0;width:1px;background:var(--acc-edge)}
+.cam-sub:last-child::before{bottom:50%}
+.cam-sub::after{content:'';position:absolute;left:18px;top:50%;width:9px;height:1px;background:var(--acc-edge)}
+.cam-sub.is-on::after{background:var(--acc);height:2px;margin-top:-.5px}
+.cam-sub > span{padding:0 12px;font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cam-sub > span.cell-purp{white-space:normal;overflow:visible;padding-top:6px;padding-bottom:6px}
+.cam-sub .mono{font-family:var(--mono);font-size:11.5px}
+.cam-sub .c-ip{color:var(--fg-2)}
+/* Текст потока встаёт под текст названия камеры: шеврон 12px и зазор 9px */
+.cam-sub > span.c-nm{padding-left:33px}
+.sub-n{font-size:12.5px;font-weight:500;color:var(--fg-2)}
+.sub-ss{margin-left:8px;font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.cam-sub.is-on .sub-n{color:var(--fg)}
+.cam-sub-empty{padding:10px 12px 10px 33px;font-size:12px;color:var(--fg-3)}
 
 /* Шторка настроек: колонка справа растёт вместе с таблицей, содержимое прижато вправо; конец закрытия ловит код по flex-basis */
 .drawer{flex:0 0 420px;min-height:0;overflow:hidden;align-items:flex-end;background:var(--surface);border-left:1px solid var(--line-hi);box-shadow:-8px 0 24px rgba(0,0,0,.35);display:flex;flex-direction:column;transition:flex-basis var(--t-mid) var(--ease-out)}
 .drawer>*{width:420px;min-width:420px;flex-shrink:0}
 @starting-style{.drawer{flex-basis:0}}
+/* Развёрнутое превью: карточка камеры расширяется тем же переходом ширины, кадр 16:9 растёт с ней */
+.drawer.is-wide{flex-basis:min(880px,62%)}
+.drawer.is-wide:not(.is-closing)>*{width:100%}
 .drawer.is-closing{flex-basis:0;transition-duration:160ms;transition-timing-function:var(--ease-in)}
-.drawer-h{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
-.drawer-h h2{font-size:14px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.drawer-h .sub{display:block;font-size:11px;color:var(--fg-3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.drawer-who{min-width:0;display:flex;flex-direction:column;gap:2px}
+.drawer-h{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+/* Обрезку и показ целиком держит FitText: свой overflow здесь срезал бы раскрытый текст */
+.drawer-h h2{font-size:14px;font-weight:600;line-height:1.35;min-width:0}
+.drawer-h .cd-sub{display:block;min-width:0;font-size:11px;color:var(--fg-3);font-family:var(--mono)}
+.drawer-who{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 /* Блоки идут сверху вниз встык: превью, камера, потоки; отступы у каждого свои */
 /* Единственное место с резервом желоба: поля формы не должны сдвигаться, когда шторка начинает прокручиваться */
 .drawer-b{flex:1;display:flex;flex-direction:column;padding:0;min-height:0;overflow-y:auto;scrollbar-gutter:stable}
 /* Прижатый подвал шторки */
-.drawer-f{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:var(--surface)}
+.drawer-f{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--line);background:var(--surface)}
 /* Превью на всю ширину колонки */
 .drawer-b .cam-preview{flex:none;width:100%;align-self:stretch}
 
 /* Панель камеры: состояние, модули «Камера» и «Потоки», правка */
-.cd-sum{display:flex;align-items:center;gap:12px;min-height:46px;padding:8px 14px;background:var(--surface);border-bottom:1px solid var(--line);box-shadow:inset 3px 0 0 var(--fg-3)}
+.cd-sum{display:flex;align-items:center;gap:12px;min-height:38px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--line);box-shadow:inset 3px 0 0 var(--fg-3)}
 .cd-sum.is-ok{box-shadow:inset 3px 0 0 var(--ok)}
 .cd-sum.is-warn{box-shadow:inset 3px 0 0 var(--warn)}
 .cd-sum.is-err{box-shadow:inset 3px 0 0 var(--err)}
@@ -116,11 +117,12 @@
 .cd-why{min-width:0;font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cd-n{margin-left:auto;flex:none;font-family:var(--mono);font-size:11.5px;color:var(--fg-3)}
 .cd-n b{color:var(--fg-2);font-weight:500}
-.cd-editbar{display:flex;align-items:center;gap:8px;padding:9px 14px;background:rgba(var(--acc-rgb),.1);border-bottom:1px solid var(--acc-edge);font-size:12px;color:var(--acc);animation:uisel-in var(--t-mid) var(--ease-out)}
-.cd-editbar b,.cd-editbar span{white-space:nowrap}
-.cd-editbar span{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg-2)}
-.cd-pad{padding:14px 14px 0}
-.cd-prev{display:flex;flex-direction:column;gap:10px;padding:14px}
+.cd-pad{padding:10px 12px 0}
+.cd-prev{display:flex;flex-direction:column;gap:8px;padding:10px 12px}
+.cd-prev-tile{position:relative}
+.cd-prev-wide{position:absolute;top:8px;right:8px;z-index:2;width:30px;height:30px;display:grid;place-items:center;border-radius:7px;border:1px solid rgba(255,255,255,.14);background:rgba(10,12,16,.62);color:var(--fg-2);opacity:.7;transition:opacity var(--t-fast) var(--ease-out),color var(--t-fast) var(--ease-out),background-color var(--t-fast) var(--ease-out)}
+.cd-prev-tile:hover .cd-prev-wide,.cd-prev-wide:focus-visible,.cd-prev-wide[aria-pressed=true]{opacity:1}
+.cd-prev-wide:hover{color:var(--fg);background:rgba(10,12,16,.85)}
 /* Статистика потока: четыре ячейки на всю ширину, как показатели в карточке потока */
 .cd-pst{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
 .cd-pst>div{padding:8px 12px;border-right:1px solid var(--line);min-width:0}
@@ -129,24 +131,24 @@
 .cd-pst .v{display:block;font-family:var(--mono);font-size:12.5px;color:var(--fg);white-space:nowrap}
 .cd-pst .v.dim{color:var(--fg-3)}
 .cd-sec{display:flex;flex-direction:column;min-width:0}
-.cd-sec-h{display:flex;align-items:center;gap:10px;height:48px;padding:0 14px;background:var(--input);border-top:1px solid var(--line);border-bottom:1px solid var(--line);flex:none}
+.cd-sec-h{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;background:var(--input);border-top:1px solid var(--line);border-bottom:1px solid var(--line);flex:none}
 .cd-sec-h .t{font-size:10px;font-weight:800;letter-spacing:.11em;text-transform:uppercase;color:var(--fg-3)}
 .cd-sec-h .btn{margin-left:auto}
 .cd-sec--cam .cd-sec-h{box-shadow:inset 3px 0 0 var(--acc)}
-.cd-sec-b{padding:14px}
+.cd-sec-b{padding:10px 12px}
 /* Смена просмотра и правки проявляется так же, как смена экрана */
 .cd-swap{animation:uisel-in var(--t-mid) var(--ease-out)}
 .cd-mod{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;flex:none;border:1px solid var(--line-hi);background:var(--panel-2);color:var(--fg-2)}
 .cd-mod--cam{border-color:var(--acc-edge);background:var(--acc-bg);color:var(--acc)}
 .cam-count{font-family:var(--mono);font-size:11px;color:var(--fg-2);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:1px 9px}
-.cd-kv{display:grid;grid-template-columns:1fr 1fr;gap:13px 14px}
+.cd-kv{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px}
 .cd-kv>div{min-width:0}
 .cd-kv .k{display:block;font-size:11px;color:var(--fg-3);margin-bottom:3px}
 .cd-kv .v{display:block;font-size:13px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cd-kv .v.m{font-family:var(--mono);font-size:12.5px}
 .cd-kv .span2{grid-column:1/-1}
 /* Потоки: линия от модуля к карточкам, как в списке */
-.cd-sec--str .cd-sec-b{position:relative;display:flex;flex-direction:column;gap:12px;padding:14px 14px 16px 34px}
+.cd-sec--str .cd-sec-b{position:relative;display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px 34px}
 .cd-sec--str .cd-sec-b::before{content:'';position:absolute;left:21px;top:-1px;bottom:34px;width:1px;background:var(--acc-edge)}
 .cd-sc{position:relative;border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
 .cd-sc::before{content:'';position:absolute;left:-13px;top:28px;width:13px;height:1px;background:var(--acc-edge)}
@@ -157,7 +159,8 @@
 .cd-plate i{font-style:normal;font-size:8px;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-3);margin-top:1px}
 .cd-sc .who{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .cd-sc .who b{font-size:13px;font-weight:600;color:var(--fg);font-family:var(--mono);white-space:nowrap}
-.cd-sc .who .sub{font-size:11px;color:var(--fg-3);font-family:var(--mono)}
+/* Не .sub: глобальный .sub — вкладка подменю со своими отступами и высотой */
+.cd-sc .who .cd-sub{font-size:11px;color:var(--fg-3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cd-sc-p{padding:0 12px 10px}
 .cd-sc-kv{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line)}
 .cd-sc-kv>div{padding:8px 12px;border-right:1px solid var(--line);min-width:0}
@@ -210,6 +213,25 @@
 .cam-preview{position:relative;flex:0 0 248px;align-self:flex-start;aspect-ratio:16/9;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center}
 .cam-preview video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
 .cam-preview .cap{position:absolute;left:10px;bottom:8px;font-family:var(--mono);font-size:11px;color:var(--fg-2);text-shadow:0 1px 3px rgba(0,0,0,.85)}
+/* Превью до запуска — видоискатель: уголки кадра, по центру что попадёт в кадр; тон уголков — состояние */
+.cam-idle{--ci:var(--fg-3);flex-direction:column;gap:5px;padding:16px 22px;text-align:center;font-family:var(--ui);background:radial-gradient(120% 90% at 50% 40%,#141922,#07090c 75%)}
+.cam-idle::before{content:'';position:absolute;inset:10px;pointer-events:none;opacity:.6;background:
+  linear-gradient(var(--ci),var(--ci)) top left/14px 1.5px,linear-gradient(var(--ci),var(--ci)) top left/1.5px 14px,
+  linear-gradient(var(--ci),var(--ci)) top right/14px 1.5px,linear-gradient(var(--ci),var(--ci)) top right/1.5px 14px,
+  linear-gradient(var(--ci),var(--ci)) bottom left/14px 1.5px,linear-gradient(var(--ci),var(--ci)) bottom left/1.5px 14px,
+  linear-gradient(var(--ci),var(--ci)) bottom right/14px 1.5px,linear-gradient(var(--ci),var(--ci)) bottom right/1.5px 14px;background-repeat:no-repeat}
+.cam-idle .ci-ico{width:34px;height:34px;display:grid;place-items:center;margin-bottom:3px;border-radius:50%;border:1px solid var(--line-hi);background:var(--panel);color:var(--fg-2)}
+.cam-idle .ci-ico .spin{width:15px;height:15px;border-width:1.5px}
+.cam-idle b{font-size:13px;font-weight:600;color:var(--fg);line-height:1.3}
+.cam-idle .ci-meta{max-width:100%;font-family:var(--mono);font-size:11px;line-height:1.45;color:var(--fg-3);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.cam-idle.is-dim b{color:var(--fg-2)}
+.cam-idle.is-dim .ci-ico{color:var(--fg-3);background:transparent}
+.cam-idle.is-busy{--ci:var(--acc)}
+.cam-idle.is-busy::before{animation:ci-pulse 1.6s ease-in-out infinite}
+.cam-idle.is-err{--ci:var(--err)}
+.cam-idle.is-err .ci-ico{border-color:var(--err-edge);background:var(--err-bg);color:var(--err)}
+@keyframes ci-pulse{50%{opacity:.2}}
+@media (prefers-reduced-motion:reduce){.cam-idle.is-busy::before{animation:none}}
 
 /* Скан сети (вариант С-2): фиксированное окно, слева ход, справа находки */
 .scan-modal{--modal-w:880px;height:min(560px,84vh);gap: 0; padding: 0;}
@@ -237,8 +259,8 @@
 .scan-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;border:1px solid var(--line);font-size:10.5px;color:var(--fg-2);white-space:nowrap}
 .scan-chip.ok{border-color:var(--ok-edge);color:var(--ok)}
 .scan-row{animation:uisel-in var(--t-mid) var(--ease-out)}
-/* Строка прошлого поиска, свежий её ещё не подтвердил */
-.scan-row.is-stale{opacity:.6}
+/* Строка прошлого поиска, свежий её ещё не подтвердил: гаснет описание, кнопка остаётся рабочей на вид */
+.scan-row.is-stale .who{opacity:.6}
 .scan-row.is-added .who{opacity:.65}
 .scan-old{display:block;margin-top:4px;font-size:11px}
 .scan-sync{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:7px 14px;background:var(--surface);border-bottom:1px solid var(--line);font-size:11.5px;color:var(--fg-3);animation:uisel-in var(--t-mid) var(--ease-out)}
@@ -277,15 +299,29 @@ body.ui-new .add-main::-webkit-scrollbar{display:none}
 .add-block-b{padding:14px 16px}
 .add-row{display:grid;gap:10px;margin-bottom:10px}
 .add-row--conn{grid-template-columns:1.5fr .7fr 1fr 1.2fr}
-.add-row--meta{grid-template-columns:1fr 1.4fr 1fr 1fr}
+.add-row--meta{grid-template-columns:1.4fr 1fr 1fr}
+/* Название камеры: справа в подписи — идентификатор, который из него получится */
+.add-idcap{display:flex;align-items:baseline;gap:8px}
+.add-id{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);font-size:10.5px;color:var(--fg-2)}
+/* Неудачные входы в камеру: отметка на каждую, камера блокирует вход после пятой */
+.add-tries{display:inline-flex;align-items:center;gap:4px}
+.add-tries i{width:14px;height:4px;border-radius:2px;background:var(--line-hi)}
+.add-tries i.is-used{background:var(--err)}
+.add-tries em{margin-left:6px;font-style:normal;font-family:var(--mono);font-size:11px;color:var(--fg-2)}
+.add-lock{align-items:flex-start;margin-bottom:10px;line-height:1.45}
+.add-lock .ico{flex:0 0 auto;margin-top:2px}
+.add-lock .bt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.add-lock .bt span{color:var(--fg-2)}
+/* Ход автопоиска потоков в шапке блока */
+.add-sweep{display:inline-flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.add-sweep .spin{width:12px;height:12px;border-width:1.5px}
 .add-chan{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px}
 .add-chan .fcell .inp{width:64px}
 .add-sect{margin-bottom:16px}
 .add-sect > .eyebrow{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 
-/* Назначения потока: в списке камер плашки переносятся, в подтаблице нет */
+/* Назначения: плашки переносятся по ширине колонки */
 .purps{display:flex;align-items:center;gap:5px;flex-wrap:wrap;row-gap:4px}
-.stab .purps{flex-wrap:nowrap;overflow:hidden}
 .purp{display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:999px;border:1px solid;font-size:10.5px;font-weight:600;letter-spacing:.01em;white-space:nowrap}
 .purp--view{color:var(--info);border-color:var(--info-edge);background:var(--info-bg)}
 .purp--record{color:var(--save);border-color:var(--save-edge);background:transparent}
@@ -363,7 +399,7 @@ body.ui-new .add-main::-webkit-scrollbar{display:none}
 .dup-card{display:flex;align-items:center;gap:10px}
 .dup-card .who{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .dup-card .who b{font-size:13px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dup-card .sub{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.dup-card .cd-sub{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
 .dup-acts{display:flex;gap:8px;flex-wrap:wrap}
 
 /* Камера на плате: список камер платы, состояния опроса, поля режима */

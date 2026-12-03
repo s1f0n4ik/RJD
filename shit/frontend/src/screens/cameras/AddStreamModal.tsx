@@ -1,17 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Icon } from '../../app/Icons';
 import { Modal } from '../../app/Modal';
-import { api } from '../../services/api';
-import type { ProbeReason, ProbeResult } from '../../types';
-import { MAX_SUBSTREAM, MIN_SUBSTREAM, formatError } from './model';
+import { useStreamSweep, type FoundStream, type ProbeConnection } from './stream-sweep';
 
-export interface ProbeConnection {
-    ip_adress: string;
-    port: string;
-    user: string;
-    password: string;
-    production: number;
-}
+export type { FoundStream, ProbeConnection } from './stream-sweep';
 
 interface AddStreamModalProps {
     deviceId: string;
@@ -22,112 +14,20 @@ interface AddStreamModalProps {
     onClose: () => void;
 }
 
-/** Что опрос узнал о субпотоке; уходит вызывающему вместе с выбором. */
-export interface FoundStream {
-    substream: number;
-    width: number;
-    height: number;
-    codec: string;
-    fps: number;
-}
-
-const PROBE_TIMEOUT = 3;
-
-// Отказы, после которых опрос прекращается
-const FATAL_REASONS: ProbeReason[] = ['auth', 'unreachable'];
-
-const FATAL_TEXT: Partial<Record<ProbeReason, string>> = {
-    auth: 'Камера отклонила логин или пароль — опрос остановлен',
-    unreachable: 'Камера не отвечает по этому адресу и порту — опрос остановлен',
-};
-
 const plural = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? 'поток' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'потока' : 'потоков');
 
 /** Опрос камеры и выбор субпотоков: последовательно по всем свободным номерам, добавляются сразу несколько. */
 export function AddStreamModal({ deviceId, connection, existing, onPick, onClose }: AddStreamModalProps) {
-    const [found, setFound] = useState<FoundStream[]>([]);
     const [picked, setPicked] = useState<number[]>([]);
-    const [current, setCurrent] = useState<number | null>(null);
-    const [error, setError] = useState('');
-    const [done, setDone] = useState(false);
-
-    // Номер серии опроса; по нему чужая серия себя опознаёт
-    const runRef = useRef(0);
-
     const used = existing.map(s => s.substream);
-    const targets: number[] = [];
-    for (let n = MIN_SUBSTREAM; n <= MAX_SUBSTREAM; n++) {
-        if (!used.includes(n)) targets.push(n);
-    }
-    const targetsKey = targets.join(',');
-
-    useEffect(() => {
-        const run = ++runRef.current;
-        const alive = () => runRef.current === run;
-
-        setFound([]);
-        setPicked([]);
-        setError('');
-        setDone(false);
-
-        const sweep = async () => {
-            for (const substream of targets) {
-                if (!alive()) return;
-                setCurrent(substream);
-
-                try {
-                    const result: ProbeResult = await api.probeStream(deviceId, {
-                        ...connection,
-                        substream,
-                        timeout: PROBE_TIMEOUT,
-                    });
-
-                    if (!alive()) return;
-
-                    if (result.result === 'success') {
-                        // Номер попадает в список только один раз; найденное сразу отмечено
-                        setFound(prev => prev.some(f => f.substream === substream)
-                            ? prev
-                            : [...prev, {
-                                substream,
-                                width: result.width ?? 0,
-                                height: result.height ?? 0,
-                                codec: result.codec ?? '',
-                                fps: result.fps ?? 0,
-                            }]);
-                        setPicked(prev => (prev.includes(substream) ? prev : [...prev, substream]));
-                    }
-                    else if (result.reason && FATAL_REASONS.includes(result.reason)) {
-                        setError(FATAL_TEXT[result.reason] ?? result.details ?? 'Опрос остановлен');
-                        break;
-                    }
-                    // Молчащий субпоток не показываем
-                }
-                catch (err) {
-                    if (!alive()) return;
-                    setError(formatError(err));
-                    break;
-                }
-            }
-
-            if (alive()) {
-                setCurrent(null);
-                setDone(true);
-            }
-        };
-
-        void sweep();
-
-        // Смена номера отменяет серию
-        return () => { runRef.current++; };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [deviceId, targetsKey]);
-
-    const stop = () => {
-        runRef.current++;
-        setCurrent(null);
-        setDone(true);
-    };
+    // Найденное сразу отмечено
+    const { found, current, error, done, checked, total, stop } = useStreamSweep({
+        deviceId,
+        connection,
+        skip: used,
+        runKey: `${deviceId}|${used.join(',')}`,
+        onFound: f => setPicked(prev => (prev.includes(f.substream) ? prev : [...prev, f.substream])),
+    });
 
     const toggle = (substream: number) =>
         setPicked(prev => (prev.includes(substream) ? prev.filter(n => n !== substream) : [...prev, substream]));
@@ -136,11 +36,6 @@ export function AddStreamModal({ deviceId, connection, existing, onPick, onClose
         const chosen = found.filter(f => picked.includes(f.substream));
         if (chosen.length) onPick(chosen);
     };
-
-    const total = targets.length;
-    const checked = current === null
-        ? total
-        : targets.indexOf(current) + 1;
 
     // Заведённые и найденные — один список по номеру субпотока
     const rows = [
@@ -184,7 +79,7 @@ export function AddStreamModal({ deviceId, connection, existing, onPick, onClose
                 {error && (
                     <div className="banner is-err" style={{ marginBottom: 12 }}>
                         <Icon name="warn" size={15} />
-                        {error}
+                        <span>{error}</span>
                     </div>
                 )}
 
