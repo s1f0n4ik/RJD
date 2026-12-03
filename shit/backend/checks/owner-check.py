@@ -172,7 +172,7 @@ async def main():
 
     # Пакет 360 чужого места не держит переход своих плат
     store = get_store()
-    store.create_version("surround", "surround", {("projection", "p1"): {"place": "stolen"}})
+    store.create_version("surround", "surround", {("projection", "p1"): {"place": "stolen"}, ("place", "mine"): {"off": []}})
     participants = {item["id"]: item for item in lifecycle._participants("surround", {}, {})}
     assert participants["stolen"].get("foreign") and not participants["mine"].get("foreign")
 

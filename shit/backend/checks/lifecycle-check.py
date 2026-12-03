@@ -34,7 +34,7 @@ class Records(logging.Handler):
 async def main():
     records = Records()
     lifecycle_module.logger.addHandler(records)
-    # Места профилей — устройства системы; участников первых переходов задаёт подмена
+    # Места профилей — их записи и устройства машины; участников первых переходов задаёт подмена
     devices: list[dict] = []
     store = ConfigStore(str(Path(temporary.name) / "config.db"), str(Path(temporary.name) / "assets"), lambda: devices)
     atexit.register(store.close)
@@ -168,9 +168,11 @@ async def main():
         seen_previous.extend(previous)
         return copy.deepcopy(participants)
 
+    # Прежние участники — устройства профиля до правки: правка, которая убирает место, их не меняет
     devices.append({"id": "new-board", "name": "new-board", "modules": []})
+    store.put("new", "place", "new-board", {"off": []})
     resumed_again._participants = changed_participants
-    await resumed_again.switch("new", edit=lambda: store.put("new", "layout", "x", {"name": "x"}))
+    await resumed_again.switch("new", edit=lambda: store.remove("new", "place", "new-board"))
     assert seen_previous == ["new-board"]
     await resumed_again.advance()
     assert resumed_again.status()["phase"] == "complete"

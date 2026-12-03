@@ -177,6 +177,19 @@ class ProfileLifecycle:
             raise ConfigError("Нет перехода профиля для восстановления")
         return await self.switch(profile_id or current["profile_id"], expected_transition_id=transition_id)
 
+    # Плата, которую профиль не использует, стоит в удержании: остановка только её, остальные платы и службы не трогаются
+    async def stop_board(self, device_id: str) -> None:
+        device = registry.get(device_id)
+        if not device:
+            raise ConfigError(f"Устройство {device_id} не зарегистрировано")
+        async with self._lock:
+            current = self._store().profile_transition()
+            if current and current["phase"] != "complete":
+                raise ConfigError("Уже идёт другой переход профиля")
+            item = {"id": device_id, "name": device.get("name"), "base": f"http://{device['ip']}:{settings.DEVICE_MC_PORT}",
+                    "package": None, "modules": []}
+            await self._step(item, "stop", self._board_command({"id": uuid.uuid4().hex}, item, "stop"))
+
     # Ошибка шага называет участника и шаг; отказ загрузки остаётся LoadRejected для счёта повторов
     async def _step(self, item: dict, action: str, step) -> None:
         try:

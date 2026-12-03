@@ -18,7 +18,7 @@ os.environ.setdefault("AUTH_SECRET_FILE", str(Path(tempfile.gettempdir()) / "rjd
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from app.routers import devices as devices_router, machine_config
-from app.services import config_pull
+from app.services import config_pull, device_use
 from app.services.config_store import SCHEMA, ConfigStore, canon
 from app.services.config_sync import build_packages, build_service_packages
 
@@ -159,7 +159,8 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
     with patch.object(machine_config, "get_store", lambda: store), patch.object(machine_config, "sync", sync), \
          patch.object(machine_config, "lifecycle", lifecycle), patch.object(machine_config, "_master", master), \
          patch.object(machine_config, "_integration_defaults", defaults), patch.object(machine_config.registry, "get", registry_get), \
-         patch.object(config_pull.registry, "get", registry_get), TestClient(app, headers=admin_headers()) as client:
+         patch.object(config_pull.registry, "get", registry_get), patch.object(machine_config.registry, "snapshot", lambda foreign=False: list(devices)), \
+         TestClient(app, headers=admin_headers()) as client:
         def workspace(profile="profile-a"):
             response = client.get(f"/api/config/profiles/{profile}/workspace")
             assert response.status_code == 200, response.text
@@ -287,7 +288,9 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
         created = client.post("/api/config/profiles", json={"name": "РСМ-2000 № 017", "core": "rsm-2000"}).json()
         assert created["profile_id"] == "rsm-2000-017" and created["error"] is None and store.active_profile() == "rsm-2000-017"
         empty = store.working("rsm-2000-017")
-        assert empty == {("machine", "settings"): {"active_integration": "rsm-2000"}, ("integration", "rsm-2000"): {"modules": {"can": {"enabled": False, "bitrate": 250000}}}}
+        # Пустой профиль использует все устройства машины явными записями
+        assert empty == {("machine", "settings"): {"active_integration": "rsm-2000"}, ("integration", "rsm-2000"): {"modules": {"can": {"enabled": False, "bitrate": 250000}}},
+                         ("place", "board-a"): {"off": [], "name": "Стенд UI"}, ("place", "board-r"): {"off": [], "name": "Задний пост"}}
         assert set(store.effective("rsm-2000-017")["entities"]["place"]) == {"board-a", "board-r"}
         assert client.post("/api/config/profiles", json={"name": "РСМ-2000 № 017", "core": ""}).json()["profile_id"] == "rsm-2000-017-2"
         # Копия того же ядра — всё, включая правила; другого ядра — камеры, тех. зрение, 360 и отображения, правила — по ядру
@@ -304,11 +307,12 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
         assert [v["label"] for v in listing[moved["profile_id"]]["versions"]] == ["копия «Профиль А»"]
         assert client.post("/api/config/profiles", json={"name": "X", "core": "", "copy_from": "missing"}).status_code == 404
 
-        # Устройства: на связи — появление и уход проводятся переходом загруженного профиля; не на связи — без перехода
+        # Устройства: добавленное входит в загруженный профиль; удаление убирает его из загруженного профиля правкой без перехода,
+        # другие профили не меняются, а устройство, которое они помнят, остаётся в машине
         states = {"board-n": "online", "board-r": "offline"}
-        added = []
+        added, stopped = [], []
 
-        async def add(device_id, ip, name, modules):
+        async def add(device_id, ip, name, modules, force=False):
             device = {"id": device_id, "ip": ip, "name": name, "modules": modules}
             devices.append(device)
             added.append(device_id)
@@ -325,17 +329,43 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
         async def remove(device_id):
             return forget(device_id)
 
-        with patch.object(devices_router, "get_store", lambda: store), patch.object(devices_router, "lifecycle", lifecycle), \
-             patch.object(devices_router.registry, "add", add), patch.object(devices_router.registry, "snapshot_one", snapshot_one), \
-             patch.object(devices_router.registry, "forget", forget), patch.object(devices_router.registry, "remove", remove):
+        async def stop(device_id):
+            stopped.append(device_id)
+            return None
+
+        async def probe(ip):
+            return None
+
+        used = []
+
+        async def use(device_id, replace=None):
+            used.append((device_id, replace))
+            return {"transition": None, "renamed": []}
+
+        async def release_at(ip, device_id):
+            return True
+
+        with ExitStack() as stack:
+            for target, name, value in ((devices_router, "get_store", lambda: store), (devices_router, "lifecycle", lifecycle),
+                                        (devices_router.registry, "add", add), (devices_router.registry, "snapshot_one", snapshot_one),
+                                        (devices_router.registry, "forget", forget), (devices_router.registry, "remove", remove),
+                                        (devices_router.registry, "probe_address", probe), (devices_router.registry, "release_at", release_at),
+                                        (device_use, "stop", stop), (device_use, "get_store", lambda: store), (device_use, "use", use)):
+                stack.enter_context(patch.object(target, name, value))
             switches = len(lifecycle.switches)
+            active = store.active_profile()
+            assert "board-r" in store.effective()["entities"]["place"]
             response = client.post("/api/devices", json={"id": "board-n", "ip": "192.168.20.5", "name": "Кабина", "modules": ["birdview"]})
-            assert response.status_code == 200 and response.json()["transition"] == {"phase": "complete"} and len(lifecycle.switches) == switches + 1
-            assert store.effective()["entities"]["place"]["board-n"]["body"] == {"name": "Кабина", "available": ["birdview"], "modules": ["birdview"]}
-            assert client.delete("/api/devices/board-r").json()["transition"] is None and len(lifecycle.switches) == switches + 1
-            assert client.delete("/api/devices/board-n").json()["transition"] == {"phase": "complete"} and len(lifecycle.switches) == switches + 2
-            assert {d["id"] for d in devices} == {"board-a"} and client.delete("/api/devices/board-n").status_code == 404
-            # Убранное устройство: место пропало, его камеры и вывод 360 у профиля КЖТ — ошибки ссылок
-            lost = {(item["kind"], item["key"], item["field"]) for item in store.effective("kzt")["broken"]}
-            assert ("camera", "camera_1", "place") in lost and ("surround_output", "board-r", "key") in lost, lost
+            assert response.status_code == 200 and response.json()["transition"] is None and response.json()["transition_error"] is None
+            assert used == [("board-n", None)]
+            # board-r помнит профиль КЖТ: из загруженного уходит, в машине остаётся
+            assert client.delete("/api/devices/board-r").json()["transition"] is None
+            assert "board-r" not in store.effective(active)["entities"]["place"] and ("place", "board-r") not in store.working(active)
+            assert client.delete("/api/devices/board-n").json()["transition"] is None and stopped == ["board-r", "board-n"]
+            assert len(lifecycle.switches) == switches
+            assert {d["id"] for d in devices} == {"board-a", "board-r"} and client.delete("/api/devices/board-n").status_code == 404
+            # Другие профили не меняются: у КЖТ устройство и ссылки его камер и вывода 360 на месте
+            kzt = store.effective("kzt")
+            assert kzt["entities"]["place"]["board-r"]["body"] == {"name": "Задний пост", "available": ["neural"], "modules": ["neural"]}
+            assert kzt["entities"]["camera"]["camera_1"]["body"]["place"] == "board-r" and kzt["broken"] == [], kzt["broken"]
 print("profile-model-check: OK")

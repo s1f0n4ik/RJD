@@ -313,12 +313,20 @@ async def main():
         await call("DELETE", f"/config/profiles/{RSM}/versions/{versions[3]}")
         await call("DELETE", f"/config/profiles/{RSM}", expect=409)
 
-        # Сбои: место на устройстве, которого нет в реестре, отказывает до остановки модулей
-        devices.append({"id": "ghost-board", "name": "Призрак", "modules": []})
-        calls = len(fake.log)
-        response = await call("POST", "/config/active", json={"profile_id": ISKRA}, expect=409)
-        assert "не зарегистрировано" in response.json()["detail"] and len(fake.log) == calls and store.active_profile() == RSM
-        devices.pop()
+        # Профиль помнит устройство, которого нет в машине: профиль загружается на остальных, устройство — отсутствующее
+        store.put(ISKRA, "place", "ghost-board", {"off": [], "name": "Призрак"})
+        store.put(ISKRA, "camera", "ghost_cam", {**(await workspace(ISKRA))["entities"]["camera"]["camera_1"]["body"], "place": "ghost-board"})
+        await call("POST", "/config/active", json={"profile_id": ISKRA})
+        state = await settle()
+        assert state["error"] is None and "ghost-board" not in [item["id"] for item in state["participants"]]
+        assert store.active_profile() == ISKRA and board_cameras() == ISKRA_CAMERAS
+        ghost = await workspace(ISKRA)
+        assert ghost["entities"]["place"]["ghost-board"]["body"] == {"name": "Призрак", "available": [], "modules": [], "missing": True}
+        assert not any(item["key"] == "ghost_cam" for item in ghost["broken"])
+        store.reset(ISKRA, "place", "ghost-board")
+        store.reset(ISKRA, "camera", "ghost_cam")
+        await call("POST", "/config/active", json={"profile_id": RSM})
+        await settle()
 
         # Плата не отвечает: переход встаёт на остановке с ошибкой, профиль не меняется; после возврата платы повтор доводит до конца
         fake.down = True

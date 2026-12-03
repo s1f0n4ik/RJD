@@ -154,7 +154,12 @@ class RuntimeState:
                  "revision": None, "expected_revision": revision, "held": None, "items": []}
         device = registry.get(device_id)
         info = registry.snapshot_one(device_id)
-        if not device or not info or info["status"] != "online":
+        # Профиль помнит устройство, которого нет в машине: это ошибка профиля, а не связь
+        if not device:
+            self._online_at[device_id] = None
+            entry["error"] = "missing"
+            return entry
+        if not info or info["status"] != "online":
             self._online_at[device_id] = None
             entry["error"] = "offline"
             return entry
@@ -216,7 +221,8 @@ class RuntimeState:
         applying = False
         for device in devices:
             if device["error"]:
-                problems.append({"device": device["id"], "kind": "device", "id": device["id"], "state": "unknown", "code": device["error"], "detail": ""})
+                state = "failed" if device["error"] == "missing" else "unknown"
+                problems.append({"device": device["id"], "kind": "device", "id": device["id"], "state": state, "code": device["error"], "detail": ""})
                 continue
             if device["held"]:
                 problems.append({"device": device["id"], "kind": "device", "id": device["id"], "state": "failed", "code": "held", "detail": ""})

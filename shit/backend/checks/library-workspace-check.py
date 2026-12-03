@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         listed = {item["id"]: item for item in client.get("/api/config/profiles").json()["profiles"]}
         assert listed["profile-a"]["integration"] == "rsm-2000" and listed["profile-b"]["integration"] == "iskra"
         assert listed["profile-a"]["changes"] == len(store.changes("profile-a")) > 0
-        # Места — устройства системы: профиль только выключает модули, которые устройство умеет
+        # Места — устройства профиля: профиль только выключает модули, которые устройство умеет
         assert save([{"kind": "place", "key": "rear", "body": {"off": []}}]).status_code == 422
         assert save([{"kind": "place", "key": "main", "body": {"off": ["record"]}}]).status_code == 422
         assert save([{"kind": "place", "key": "main", "body": {"name": "Основной модуль", "modules": ["neural"]}}]).status_code == 422
@@ -218,8 +218,9 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         # Все модули снова включены — как по умолчанию: записи места нет
         assert save([{"kind": "place", "key": "main", "body": {"off": []}}]).status_code == 200
         assert lifecycle.switches == 2 and ("place", "main") not in store.changes("profile-a")
-        # Устройство убрали из системы: места нет, его камеры, потоки и 360 остаются ошибками ссылок
+        # Устройство убрали из машины: профиль помнит его отсутствующим, ссылки его камер, потоков и 360 целы
         devices.clear()
-        lost = {(item["kind"], item["field"]) for item in workspace()["broken"]}
-        assert {("camera", "place"), ("video_stream", "place"), ("projection", "place"), ("surround_output", "key")} <= lost, lost
+        snapshot = workspace()
+        assert snapshot["entities"]["place"]["main"]["body"] == {"name": "main", "available": [], "modules": [], "missing": True}
+        assert not any(item["field"] in ("place", "key") for item in snapshot["broken"]), snapshot["broken"]
 print("library-workspace-check: OK")

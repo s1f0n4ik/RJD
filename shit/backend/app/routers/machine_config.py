@@ -24,7 +24,7 @@ from app.services.config_import import import_backups
 from app.services.config_merge import merge, only_weights
 from app.services.config_neural import model_name, zones_error
 from app.services.config_pull import board_diff
-from app.services.config_store import KINDS, PLACE_MODULES, ConfigError, digest, get_store, nest
+from app.services.config_store import KINDS, PLACE_MODULES, PLACED_KINDS, ConfigError, digest, get_store, nest, used_places
 from app.services.config_sync import sync
 from app.services.devices import registry
 from app.services import remote_card
@@ -204,6 +204,9 @@ def _validate_change(change: Change, current: dict, snapshot: dict) -> None:
         return
     if body is None:
         raise HTTPException(422, "Entity body must be an object")
+    # Правка не заводит в профиль новое устройство: сущность стоит на устройстве профиля
+    if change.kind in PLACED_KINDS and body.get("place") is not None and body["place"] not in snapshot["entities"].get("place", {}):
+        raise HTTPException(422, "Entity must stay on a device of the profile")
 
     def number(value, low, high, integer=False):
         return type(value) in (int, float) and math.isfinite(value) and low <= value <= high and (not integer or type(value) is int)
@@ -265,12 +268,13 @@ def _validate_change(change: Change, current: dict, snapshot: dict) -> None:
             if any(not number(value, 1, 16384, True) for key, value in resolution.items() if key in ("width", "height")):
                 raise HTTPException(422, "Invalid render resolution")
     elif change.kind == "place":
-        # Место — устройство системы; профиль только выключает модули, которые устройство умеет
+        # Место — устройство профиля; профиль выключает модули, которые устройство умеет, и помнит имя устройства
         if change.key not in snapshot["entities"].get("place", {}):
-            raise HTTPException(422, "Place must be a device of the system")
+            raise HTTPException(422, "Place must be a device of the profile")
         off = body.get("off")
-        if set(body) != {"off"} or not isinstance(off, list) or len(set(map(str, off))) != len(off) or any(module not in PLACE_MODULES for module in off):
-            raise HTTPException(422, "Place body must be {off: [modules of neural and birdview]}")
+        if not {"off"} <= set(body) <= {"off", "name"} or not isinstance(body.get("name", ""), str) or not isinstance(off, list) \
+                or len(set(map(str, off))) != len(off) or any(module not in PLACE_MODULES for module in off):
+            raise HTTPException(422, "Place body must be {off: [modules of neural and birdview], name?}")
     elif change.kind != "rules":
         raise HTTPException(422, "Entity is edited in its module")
 
@@ -320,9 +324,16 @@ async def save_changes(profile_id: str, request: SaveChanges):
                         if target.get("active_integration") != current.get("active_integration"):
                             raise HTTPException(409, "Use the profile lifecycle to reset integration")
                     store.reset(profile_id, change.kind, change.key)
-                elif change.kind == "place" and not change.body["off"] and change.key not in latest["base"].get("place", {}):
-                    # Все модули устройства включены — как по умолчанию, отдельной записи не нужно
-                    store.reset(profile_id, change.kind, change.key)
+                elif change.kind == "place":
+                    working = store.working(profile_id)
+                    held = used_places(nest({ref: body for ref, body in working.items() if ref != ("place", change.key)}))
+                    if not change.body["off"] and change.key not in latest["base"].get("place", {}) and change.key in held:
+                        # Все модули включены, а устройство в профиле по своим сущностям: отдельной записи не нужно
+                        store.reset(profile_id, change.kind, change.key)
+                    else:
+                        # Запись места держит устройство в профиле и помнит его имя
+                        name = (working.get(("place", change.key)) or {}).get("name")
+                        store.put(profile_id, change.kind, change.key, {**({"name": name} if name else {}), **change.body})
                 else:
                     store.put(profile_id, change.kind, change.key, change.body)
             result = _library_snapshot(profile_id)
@@ -444,6 +455,10 @@ async def create_profile(body: NewProfile):
         entities[("machine", "settings")] = {"active_integration": body.core}
         if body.core:
             entities[("integration", body.core)] = await _integration_defaults(body.core)
+    if not body.copy_from:
+        # Пустой профиль использует все устройства машины, кроме плат под другим мастером
+        for device in registry.snapshot():
+            entities[("place", device["id"])] = {"off": [], "name": device.get("name") or device["id"]}
     profile_id = _new_profile_id(name, {profile["id"] for profile in store.profiles()})
     try:
         store.create_version(profile_id, name, entities, label=f"копия «{source_name}»" if body.copy_from else "новый профиль")

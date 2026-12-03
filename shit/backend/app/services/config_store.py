@@ -104,6 +104,14 @@ def place_body(body: Any) -> Any:
     return body
 
 
+# Устройства профиля: запись места либо хоть одна сущность на нём (так читаются и профили до явных мест)
+def used_places(bodies: dict[str, dict[str, Any]], stored: Iterable[str] = ()) -> set[str]:
+    places = set(stored) | set(bodies.get("place", {})) | set(bodies.get("surround_output", {}))
+    for kind in PLACED_KINDS:
+        places |= {body["place"] for body in bodies.get(kind, {}).values() if isinstance(body, dict) and isinstance(body.get("place"), str) and body["place"]}
+    return places
+
+
 # Места переводятся на устройства: ключ места, вывод 360 места и поле place сущностей
 def rename_places(entities: dict[tuple[str, str], Any], mapping: dict[str, str]) -> dict[tuple[str, str], Any]:
     out: dict[tuple[str, str], Any] = {}
@@ -131,7 +139,7 @@ class ConfigStore:
         self._assets = Path(assets_dir)
         self._assets.mkdir(parents=True, exist_ok=True)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        # Устройства системы: из них строятся места всех профилей
+        # Устройства машины: по ним места профиля получают имя и модули
         self._devices = devices
         # Одно соединение на процесс: чтения и записи из любых потоков идут под этой блокировкой
         self._lock = threading.RLock()
@@ -526,17 +534,22 @@ class ConfigStore:
                 continue
             entities.setdefault(kind, {})[key] = {"body": ov["body"], "state": "replaced" if in_profile else "added"}
 
-        # Места — устройства системы: модули по отчёту устройства без выключенных в профиле; убранное устройство — места нет
+        # Места — устройства, которые профиль использует: модули по отчёту устройства без выключенных в профиле.
+        # Устройства нет в машине — место отсутствующее, без модулей
         stored = entities.pop("place", {})
+        devices = {device["id"]: device for device in self._devices()}
         places = {}
-        for device in self._devices():
-            entry = stored.get(device["id"])
-            available = [module for module in PLACE_MODULES if module in (device.get("modules") or [])]
-            off = set(((entry or {}).get("body") or {}).get("off") or [])
-            places[device["id"]] = {
-                "body": {"name": device.get("name") or device["id"], "available": available, "modules": [m for m in available if m not in off]},
-                "state": entry["state"] if entry else "profile",
-            }
+        for key in sorted(used_places({kind: {k: e["body"] for k, e in items.items()} for kind, items in entities.items()}, stored)):
+            entry = stored.get(key)
+            body = (entry or {}).get("body") or {}
+            device = devices.get(key)
+            if device:
+                available = [module for module in PLACE_MODULES if module in (device.get("modules") or [])]
+                off = set(body.get("off") or [])
+                place = {"name": device.get("name") or key, "available": available, "modules": [m for m in available if m not in off]}
+            else:
+                place = {"name": body.get("name") or key, "available": [], "modules": [], "missing": True}
+            places[key] = {"body": place, "state": entry["state"] if entry else "profile"}
         if places:
             entities["place"] = places
 
@@ -579,6 +592,14 @@ class _Transaction:
                 s._db.execute("ROLLBACK" if exc_type else "COMMIT")
         finally:
             s._lock.release()
+
+
+# Что показывает раскладка: камеры и виртуальные камеры отображений — выводы слотов и вывод 360
+def viewable(bodies: dict[str, dict[str, Any]]) -> set[str]:
+    outputs = {cfg["stream_id"] for body in bodies.get("surround_output", {}).values() if isinstance(body, dict)
+               for cfg in (body.get("configs") or {}).values() if isinstance(cfg, dict) and cfg.get("stream_id")}
+    outputs |= {f"stream_{body.get('config_id')}_{body.get('stream_id')}" for body in bodies.get("neural_slot", {}).values()}
+    return set(bodies.get("camera", {})) | outputs
 
 
 def check_refs(bodies: dict[str, dict[str, Any]]) -> list[dict]:
@@ -647,27 +668,21 @@ def check_refs(bodies: dict[str, dict[str, Any]]) -> list[dict]:
         for camera_id, calib in (surround.get("calibration") or {}).items():
             need("projection", key, "calibration", calib, f"surround.calibration.{camera_id}")
 
-    outputs = set()
     for key, body in items("surround_output"):
         for export_id, cfg in (body.get("configs") or {}).items():
             need("surround_output", key, "projection", export_id, "configs")
             for place, camera_id in (cfg.get("cameras") or {}).items():
                 if camera_id:
                     need("surround_output", key, "camera", camera_id, f"configs.{export_id}.cameras.{place}")
-            if cfg.get("stream_id"):
-                outputs.add(cfg["stream_id"])
 
-    # Виртуальные камеры отображений: выводы слотов и вывод 360
-    for body in bodies.get("neural_slot", {}).values():
-        outputs.add(f"stream_{body.get('config_id')}_{body.get('stream_id')}")
-    viewable = set(bodies.get("camera", {})) | outputs
+    shown = viewable(bodies)
     for key, body in items("layout"):
         for cell, camera_id in (body.get("activeCells") or {}).items():
-            if camera_id and camera_id not in viewable:
+            if camera_id and camera_id not in shown:
                 broken.append({"kind": "layout", "key": key, "ref": f"camera/{camera_id}", "field": f"activeCells.{cell}"})
         for field in ("detections", "streams", "corrections"):
             for camera_id in (body.get(field) or {}):
-                if camera_id not in viewable:
+                if camera_id not in shown:
                     broken.append({"kind": "layout", "key": key, "ref": f"camera/{camera_id}", "field": field})
 
     for key, body in items("machine"):

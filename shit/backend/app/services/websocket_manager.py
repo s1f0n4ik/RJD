@@ -201,9 +201,11 @@ class ConnectionManager:
         else:
             cameras = await fetch_cameras()
 
-        # Действующий профиль читается каждый такт; при ошибке чтения остаётся прежнее значение
+        # Действующий профиль и его устройства читаются каждый такт; при ошибке чтения остаётся прежнее значение
         try:
-            self._profile = {"active_profile": _active_profile()}
+            from app.services.device_use import profile_devices
+
+            self._profile = {"active_profile": _active_profile(), "profile_devices": profile_devices()}
         except Exception as e:
             logger.debug(f"Active profile failed: {e}")
 

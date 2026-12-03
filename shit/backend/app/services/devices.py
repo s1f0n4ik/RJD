@@ -30,6 +30,9 @@ EMPTY_ROUTING: dict[str, Any] = {slot: None for slot in ROUTING_SLOTS}
 OFFLINE_AFTER_FAILURES = 2
 # Начало отказа платы чужому мастеру (media-center, служба обновлений)
 OWNED_ELSEWHERE = "board belongs to another master"
+# Возможности media-center: без обязательных плату в машину не добавить, без привязки — с предупреждением
+CAPABILITIES = ("config.read", "config.hold", "owner")
+REQUIRED_CAPABILITIES = ("config.read", "config.hold")
 
 
 def _token(path: Path) -> str:
@@ -154,7 +157,7 @@ class DeviceRegistry:
     def get(self, device_id: str) -> Optional[dict]:
         return self._devices.get(device_id)
 
-    # Устройства системы: из них строятся места профилей
+    # Устройства машины: места профилей берут у них имя и модули
     def devices(self) -> list[dict]:
         return list(self._devices.values())
 
@@ -449,7 +452,20 @@ class DeviceRegistry:
             "known": device_id in self._devices,
             # Под другим мастером: добавить можно только кнопкой «Забрать плату»
             "owner": owner if isinstance(owner := info.get("owner"), dict) and owner.get("id") != MASTER_ID else None,
+            "capabilities": [item for item in info["capabilities"] if item in CAPABILITIES] if isinstance(info.get("capabilities"), list) else None,
         }
+
+    # Плата без списка возможностей (старый media-center): обязательные проверяются запросами, привязка — по полю owner
+    async def _legacy_capabilities(self, ip: str, info: dict) -> list[str]:
+        found = ["owner"] if "owner" in info else []
+        for name, path in (("config.read", "/config"), ("config.hold", "/config/hold")):
+            try:
+                response = await self.client.get(f"http://{ip}:{settings.DEVICE_MC_PORT}{path}")
+                if response.status_code == 200:
+                    found.append(name)
+            except httpx.HTTPError as e:
+                logger.debug(f"Capability probe {path} of {ip} failed: {e}")
+        return found
 
     async def probe_address(self, ip: str) -> Optional[dict]:
         # Ручной ввод адреса: id устройства знает только оно само
@@ -462,7 +478,10 @@ class DeviceRegistry:
         except Exception as e:
             logger.debug(f"Probe of {ip} failed: {e}")
             return None
-        return self._passport(ip, info)
+        passport = self._passport(ip, info)
+        if passport and passport["capabilities"] is None:
+            passport["capabilities"] = await self._legacy_capabilities(ip, info)
+        return passport
 
     async def scan(self) -> list[dict]:
         """TCP-обход /24 подсетей мастера по порту media-center."""

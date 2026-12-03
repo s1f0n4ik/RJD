@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -11,10 +11,11 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.config import settings
+from app.services import device_use
 from app.services.config_cameras import camera_entry, patched_entry
 from app.services.config_store import ConfigError, get_store
 from app.services.config_sync import sync as config_sync
-from app.services.devices import ForeignBoard, WrongBoard, owned_text, registry
+from app.services.devices import REQUIRED_CAPABILITIES, ForeignBoard, WrongBoard, owned_text, registry
 from app.services.access import ADMIN, PUBLIC
 from app.services.lifecycle import lifecycle
 
@@ -29,6 +30,9 @@ class DeviceAddRequest(BaseModel):
     modules: list[str] = []
     # Забрать плату у другого мастера: только после подтверждения оператора
     force: bool = False
+    # Активный профиль: new — забрать конфигурацию платы, replace — встать вместо отсутствующего устройства
+    use: Literal["new", "replace"] = "new"
+    replace: Optional[str] = None
 
 
 class DeviceRenameRequest(BaseModel):
@@ -48,8 +52,8 @@ class DeviceProbeRequest(BaseModel):
 
 @router.get("/devices", dependencies=PUBLIC)
 async def list_devices():
-    """Реестр с телеметрией и статусами из кэша поллера."""
-    return {"devices": registry.snapshot(foreign=True), "routing": registry.get_routing()}
+    """Реестр с телеметрией и статусами из кэша поллера; profile_devices — устройства активного профиля."""
+    return {"devices": registry.snapshot(foreign=True), "routing": registry.get_routing(), "profile_devices": device_use.profile_devices()}
 
 
 @router.post("/devices/scan", dependencies=ADMIN)
@@ -69,31 +73,44 @@ async def probe_device(body: DeviceProbeRequest):
     return {"device": passport, "conflicts": conflicts, "duplicates": duplicates}
 
 
-# Устройство — место всех профилей: у загруженного профиля его появление или уход проводится переходом
-async def _reload_profile(edit=None) -> tuple[Optional[dict], Optional[str]]:
-    active = get_store().active_profile()
-    if not active:
-        if edit:
-            edit()
-        return None, None
+# Устройство в активном профиле: новое забирает конфигурацию платы, replace встаёт вместо отсутствующего; ответ — (переход, ошибка)
+async def _use(device_id: str, replace: Optional[str] = None) -> tuple[Optional[dict], Optional[str], list]:
     try:
-        return await lifecycle.switch(active, edit=edit), None
+        result = await device_use.use(device_id, replace)
     except ConfigError as error:
-        if edit:
-            edit()
-        return None, str(error)
+        return None, str(error), []
+    return result["transition"], None, result["renamed"]
 
 
 @router.post("/devices", dependencies=ADMIN)
 async def add_device(body: DeviceAddRequest):
+    """Плата в машину и сразу в активный профиль: новое устройство или вместо отсутствующего. Плата машины, которую активный
+    профиль не использует (её помнят другие профили), добавляется так же."""
+    if body.use == "replace" and not body.replace:
+        raise HTTPException(status_code=422, detail="Не выбрано отсутствующее устройство")
+    # Ответившая плата без обязательных возможностей не добавляется: машина не сможет ей управлять
+    capabilities = (await registry.probe_address(body.ip) or {}).get("capabilities")
+    if capabilities is not None and any(name not in capabilities for name in REQUIRED_CAPABILITIES):
+        raise HTTPException(status_code=409, detail="Плата устаревшей версии, обновите ее: машина не сможет ею управлять")
     try:
         device = await registry.add(body.id, body.ip, body.name, body.modules, force=body.force)
     except (ForeignBoard, WrongBoard) as error:
         raise HTTPException(status_code=409, detail=str(error))
+    transition, error, renamed = None, None, []
+    active = get_store().active_profile()
     online = (registry.snapshot_one(device["id"]) or {}).get("status") == "online"
-    # Не на связи — переход на нём не остановится; модули он получит со следующим переходом
-    transition, error = await _reload_profile() if online else (None, None)
-    return {"device": device, "routing": registry.get_routing(), "transition": transition, "transition_error": error}
+    if active and device_use.is_used(device["id"]):
+        # Профиль помнил это устройство отсутствующим: оно вернулось и получает профиль
+        if online:
+            try:
+                transition = await lifecycle.switch(active)
+            except ConfigError as failure:
+                error = str(failure)
+    elif active and not online:
+        error = "Устройство не на связи: оно добавлено, но в профиль не взято"
+    elif active:
+        transition, error, renamed = await _use(device["id"], body.replace if body.use == "replace" else None)
+    return {"device": device, "routing": registry.get_routing(), "transition": transition, "transition_error": error, "renamed": renamed}
 
 
 @router.post("/devices/{device_id}/claim", dependencies=ADMIN)
@@ -111,7 +128,17 @@ async def claim_device(device_id: str):
     if await registry.claim(device["ip"], force=True) is None:
         raise HTTPException(status_code=502, detail="Нет связи с устройством")
     device = await registry.poll_now(device_id)
-    transition, error = await _reload_profile() if (device or {}).get("status") == "online" else (None, None)
+    transition, error = None, None
+    active = get_store().active_profile()
+    # Используемая профилем плата получает профиль переходом, неиспользуемая останавливается
+    if (device or {}).get("status") == "online" and active:
+        if device_use.is_used(device_id):
+            try:
+                transition = await lifecycle.switch(active)
+            except ConfigError as failure:
+                error = str(failure)
+        else:
+            error = await device_use.stop(device_id)
     return {"device": device, "transition": transition, "transition_error": error}
 
 
@@ -125,19 +152,14 @@ async def rename_device(device_id: str, body: DeviceRenameRequest):
 
 @router.delete("/devices/{device_id}", dependencies=ADMIN)
 async def remove_device(device_id: str):
-    device = registry.snapshot_one(device_id)
-    if not device:
+    """«Удалить»: устройство и всё, что на нём, уходят из загруженного профиля, плата останавливается; другие профили не меняются."""
+    if not registry.snapshot_one(device_id) and not device_use.is_used(device_id):
         raise HTTPException(status_code=404, detail="Устройство не найдено")
-    transition, error = None, None
-    if device.get("status") == "online":
-        # Плата на связи останавливается переходом; места на ней у профилей пропадают, их камеры остаются ошибками
-        transition, error = await _reload_profile(lambda: registry.forget(device_id))
-    else:
-        await registry.remove(device_id)
-    # Остановленная плата снова ничья: её может забрать другой мастер
-    if device.get("status") == "online":
-        await registry.release_at(device["ip"], device_id)
-    return {"result": "success", "routing": registry.get_routing(), "transition": transition, "transition_error": error}
+    try:
+        error = await device_use.remove(device_id)
+    except ConfigError as failure:
+        raise HTTPException(status_code=409, detail=str(failure))
+    return {"result": "success", "routing": registry.get_routing(), "transition": None, "transition_error": error}
 
 
 @router.post("/devices/{device_id}/poll", dependencies=ADMIN)
@@ -246,11 +268,16 @@ def _device_name(device_id: str) -> str:
 
 # Камеры проверяемого устройства: с занятым id и с адресом, уже добавленным на других устройствах
 async def _probe_conflicts(passport: dict) -> tuple[list[str], list[str]]:
-    _, data = await _fetch_data(passport, "/camera")
-    cameras = {
-        camera_id: camera for camera_id, camera in ((data or {}).get("cameras") or {}).items()
-        if not camera_id.startswith(PROBE_PREFIX)
-    }
+    # Камеры — из применённой конфигурации: она есть и у остановленной платы, у которой список /camera пуст
+    _, applied = await _fetch_data(passport, "/config")
+    parts = ((applied or {}).get("parts") or {}).get("cameras")
+    if isinstance(parts, list):
+        cameras = {str(item["camera"].get("id") or ""): item["camera"] for item in parts
+                   if isinstance(item, dict) and isinstance(item.get("camera"), dict)}
+    else:
+        _, data = await _fetch_data(passport, "/camera")
+        cameras = (data or {}).get("cameras") or {}
+    cameras = {camera_id: camera for camera_id, camera in cameras.items() if camera_id and not camera_id.startswith(PROBE_PREFIX)}
     others = [c for c in _cached_cameras() if c[0] != passport["id"]]
     taken_ids = {camera_id for _, camera_id, _ in others}
     taken_addresses = {_address(camera, device_id) for device_id, _, camera in others}
@@ -327,7 +354,7 @@ async def _save_camera(camera: dict, camera_id: str, device: str, replaces: Opti
     profile_id, cameras, places = _config_cameras()
     place = places.get(device)
     if not place:
-        return _error(409, "Устройство не входит в места загруженного профиля", _device_name(device))
+        return _error(409, "Устройство не используется загруженным профилем", _device_name(device))
     try:
         entry = camera_entry(camera, place)
     except ValueError as e:

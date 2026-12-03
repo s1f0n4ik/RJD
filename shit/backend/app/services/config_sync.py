@@ -150,22 +150,24 @@ def _asset_shas(part: Any) -> set[str]:
     return found
 
 
+# Пакет платы места из тел действующей конфигурации
+def place_package(bodies: dict[str, dict[str, Any]], place: str) -> dict:
+    parts = {name: build(bodies, place) for name, build in PART_BUILDERS.items()}
+    parts = {name: part for name, part in parts.items() if part is not None}
+    assets = sorted(_asset_shas(parts))
+    return {"revision": digest({"parts": parts, "assets": assets}), "parts": parts, "assets": assets}
+
+
 def build_packages(store: ConfigStore, profile_id: Optional[str] = None) -> dict[str, dict]:
     eff = store.effective(profile_id)
     if not eff["profile"]:
         return {}
     bodies = {kind: {key: e["body"] for key, e in items.items()} for kind, items in eff["entities"].items()}
-    packages: dict[str, dict] = {}
-    # Место — устройство системы: ключ места и есть id устройства
-    for place in bodies.get("place", {}):
-        parts = {name: build(bodies, place) for name, build in PART_BUILDERS.items()}
-        parts = {name: part for name, part in parts.items() if part is not None}
-        assets = sorted(_asset_shas(parts))
-        packages[place] = {
-            "place": place,
-            "package": {"revision": digest({"parts": parts, "assets": assets}), "parts": parts, "assets": assets},
-        }
-    return packages
+    # Место — устройство профиля: ключ места и есть id устройства; отсутствующему пакет не нужен
+    return {
+        place: {"place": place, "package": place_package(bodies, place)}
+        for place, body in bodies.get("place", {}).items() if not body.get("missing")
+    }
 
 
 def build_service_packages(store: ConfigStore, profile_id: Optional[str] = None) -> dict[str, dict]:
@@ -207,7 +209,10 @@ class ConfigSync:
         if self._client:
             await self._client.aclose()
 
+    # Статус забытой платы не показывается: её доставка больше не ведётся
     def status(self) -> list[dict]:
+        for device_id in [key for key in self._status if key not in ("gateway", "detection") and not registry.get(key)]:
+            self._status.pop(device_id, None)
         return list(self._status.values())
 
     def start(self) -> None:
