@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -144,6 +145,8 @@ class ConfigStore:
         # Одно соединение на процесс: чтения и записи из любых потоков идут под этой блокировкой
         self._lock = threading.RLock()
         self._depth = 0
+        # Профиль, который правит перезапуск сбойного перехода (под блокировкой хранилища)
+        self._unlocked: Optional[str] = None
         self._db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -285,12 +288,12 @@ class ConfigStore:
     def create_version(
         self, profile_id: str, name: str, entities: dict[tuple[str, str], Any], label: str = "", select: bool = True
     ) -> dict:
-        self._assert_editable()
+        self._assert_editable(profile_id)
         for kind, _ in entities:
             if kind not in KINDS:
                 raise ConfigError(f"kind {kind!r} is not allowed in a profile")
         with self._tx() as db:
-            self._assert_editable()
+            self._assert_editable(profile_id)
             return self._write_version(db, profile_id, name, entities, label, select)
 
     def _write_version(
@@ -325,9 +328,9 @@ class ConfigStore:
         return {"id": version_id, "number": number, "hash": vhash, "created": True}
 
     def select_version(self, profile_id: str, version_id: int) -> None:
-        self._assert_editable()
+        self._assert_editable(profile_id)
         with self._tx() as db:
-            self._assert_editable()
+            self._assert_editable(profile_id)
             row = db.execute(
                 "SELECT 1 FROM versions WHERE id=? AND profile_id=?", (version_id, profile_id)
             ).fetchone()
@@ -367,12 +370,24 @@ class ConfigStore:
             version = self.profile(profile)["version_id"] if profile else ""
             return f"{profile}:{version}:{(self.profile_transition() or {}).get('id', '')}"
 
+    # Перезапуск сбойного перехода правит его цель: новый переход записывается в той же транзакции
+    @contextmanager
+    def unlocked(self, profile_id: str):
+        with self._tx():
+            self._unlocked = profile_id
+            try:
+                yield
+            finally:
+                self._unlocked = None
+
     def is_repairing(self, profile_id: str) -> bool:
         transition = self.profile_transition()
         return bool(transition and transition["phase"] == "repairing" and transition["profile_id"] == profile_id)
 
-    # Цель сорванного перехода правится во время исправления; остальное ждёт конца перехода
+    # Цель сорванного перехода правится во время исправления и внутри его перезапуска; остальное ждёт конца перехода
     def _assert_editable(self, profile_id: Optional[str] = None) -> None:
+        if profile_id and profile_id == self._unlocked:
+            return
         transition = self.profile_transition()
         if transition and transition["phase"] != "complete":
             if profile_id and self.is_repairing(profile_id):

@@ -129,8 +129,10 @@ async def main():
     store.remove("new", "layout", "fix")
     store.put("new", "layout", "fix", {"value": "fixed"})
     blocked(store.put, "old", "layout", "fix", {"value": "wrong-profile"})
-    blocked(store.select_version, "new", store.profile("new")["version_id"])
-    blocked(store.create_version, "new", "new", {})
+    # Цель исправления можно откатить к версии и сохранить версией; версии другого профиля ждут конца перехода
+    store.select_version("new", store.profile("new")["version_id"])
+    blocked(store.select_version, "old", store.profile("old")["version_id"])
+    blocked(store.create_version, "old", "old", {})
     with patch.object(config_sync, "get_store", lambda: store):
         sync = ConfigSync()
         assert await sync.push_checked() is None

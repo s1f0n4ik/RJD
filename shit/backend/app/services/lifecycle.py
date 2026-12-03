@@ -116,8 +116,9 @@ class ProfileLifecycle:
                 if current["profile_id"] != profile_id or edit or integration_id is not None:
                     raise ConfigError("Уже идёт другой переход профиля")
                 return self.status()
-            if recovering and (edit or integration_id is not None) and not store.is_repairing(profile_id):
-                raise ConfigError("Чтобы править профиль после сбоя, сначала нажмите «Исправить профиль»")
+            # Правка после сбоя — только явным перезапуском сбойного перехода (откат изменений, удаление устройства) или при исправлении
+            if recovering and (edit or integration_id is not None) and not store.is_repairing(profile_id) and not expected_transition_id:
+                raise ConfigError("Профиль не загрузился: перезагрузите его или откатите изменения")
             if sync._inflight:
                 raise ConfigError("Ещё идёт доставка конфигурации на устройства")
             store.profile(profile_id)
@@ -127,7 +128,10 @@ class ProfileLifecycle:
                 previous_profile_id = current.get("previous_profile_id") if recovering else store.active_profile()
                 previous_profile_name = current.get("previous_profile_name") if recovering else (
                     store.profile(previous_profile_id)["name"] if previous_profile_id else None)
-                if edit:
+                if edit and recovering:
+                    with store.unlocked(profile_id):
+                        edit()
+                elif edit:
                     edit()
                 if integration_id is not None:
                     entities = store.effective(profile_id)["entities"]
@@ -170,6 +174,16 @@ class ProfileLifecycle:
             self._save(state)
         self._wake.set()
         return self.status()
+
+    # «Откатить изменения»: несохранённые правки цели сбойного перехода отбрасываются, профиль загружается с выбранной версии;
+    # платы, которые ушли из профиля вместе с правками, останавливаются тем же переходом
+    async def discard(self, transition_id: str) -> dict:
+        current = self._store().profile_transition()
+        if not current or current["id"] != transition_id:
+            raise ConfigError("Сбойный переход профиля уже сменился, обновите страницу")
+        store, target = self._store(), current["profile_id"]
+        return await self.switch(target, edit=lambda: store.rollback(target, store.profile(target)["version_id"]),
+                                 expected_transition_id=transition_id)
 
     async def retry(self, transition_id: str, profile_id: str | None = None) -> dict:
         current = self._store().profile_transition()

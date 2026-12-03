@@ -44,6 +44,7 @@ BOARD_REASONS = {
     "transition has already started": "переход уже запущен",
     "start revision does not match applied configuration": "на плате другая ревизия конфигурации",
     "release revision does not match applied configuration": "на плате другая ревизия конфигурации",
+    "is not supported by this media-center": "не поддерживается версией платы",
 }
 
 
@@ -119,6 +120,10 @@ def _surround_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[di
 # Список ICE из настроек удалённого доступа; без списка части нет и ревизия прежняя. Строка ретранслятора мастера — с адресом
 # мастера, с которого он видит IP этой платы (у самого мастера — его адрес в той же сети)
 def _webrtc_part(bodies: dict[str, dict[str, Any]], place: str) -> Optional[dict]:
+    # Старый media-center части webrtc не знает и отвергает весь пакет: ему её нет
+    parts = registry.config_parts(place)
+    if parts is not None and "webrtc" not in parts:
+        return None
     device = registry.get(place)
     relay_host = remote_settings.local_address(device["ip"]) if device and device.get("ip") else None
     servers = remote_settings.ice_servers(relay_host)

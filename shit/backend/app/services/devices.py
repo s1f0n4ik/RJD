@@ -372,6 +372,11 @@ class DeviceRegistry:
                 state.pop("owner", None)
             # Пинг — RTT опроса ручки: отражает доступность именно сервиса
             state["ping_ms"] = round((time.monotonic() - started) * 1000, 1)
+            # Части конфигурации, которые принимает плата: при первом опросе и после перезапуска media-center
+            uptime = info.get("uptime_sec") or 0
+            if state.get("parts") is None or uptime < state.get("uptime_sec", 0):
+                await self._read_parts(base, state)
+            state["uptime_sec"] = uptime
             self._update_net_rates(state, info)
 
             # Набор модулей мог смениться при перезапуске media-center
@@ -398,6 +403,21 @@ class DeviceRegistry:
                 state.pop("_net_prev", None)
                 state["net_rx_bps"] = None
                 state["net_tx_bps"] = None
+
+    async def _read_parts(self, base: str, state: dict) -> None:
+        try:
+            response = await self.client.get(f"{base}/config/hold")
+            response.raise_for_status()
+            parts = (response.json().get("data") or {}).get("available")
+        except (httpx.HTTPError, ValueError, AttributeError) as e:
+            logger.debug(f"Configuration parts read from {base} failed: {e}")
+            return
+        if isinstance(parts, list):
+            state["parts"] = [str(part) for part in parts]
+
+    # Части конфигурации, которые принимает плата (available её удержания); None — ещё не известно
+    def config_parts(self, device_id: str) -> Optional[list[str]]:
+        return self._state.get(device_id, {}).get("parts")
 
     @staticmethod
     def _update_net_rates(state: dict, info: dict) -> None:

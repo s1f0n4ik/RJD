@@ -729,6 +729,15 @@ async def repair_transition(body: RecoverTransition):
         raise _fail(error)
 
 
+@router.post("/config/transition/discard", dependencies=ADMIN)
+async def discard_transition(body: RecoverTransition):
+    """«Откатить изменения»: unsaved changes of the failed target are discarded and the profile is loaded from its version."""
+    try:
+        return {"transition": await lifecycle.discard(body.transition_id)}
+    except ConfigError as error:
+        raise _fail(error)
+
+
 @router.post("/config/transition/retry", dependencies=ADMIN)
 async def retry_transition(body: RecoverTransition):
     try:
