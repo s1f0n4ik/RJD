@@ -97,6 +97,9 @@ class Minion:
             "roles": roles,
             "versions": {role: read_env(self.cfg.role_dir(role) / ".env", "TAG") or None for role in roles},
             "prev": {role: read_env(self.cfg.role_dir(role) / ".env", "PREV_TAG") or None for role in roles},
+            # Номера выпусков ролей (VERSION) и предыдущих; у установок до нумерации их нет
+            "numbers": {role: read_env(self.cfg.role_dir(role) / ".env", "NUMBER") or None for role in roles},
+            "prev_numbers": {role: read_env(self.cfg.role_dir(role) / ".env", "PREV_NUMBER") or None for role in roles},
             "op": dict(self.op) or None,
             "staged": (manifest or {}).get("tag"),
             "upgrade": read_json(self.cfg.state_dir / "upgrade.json"),

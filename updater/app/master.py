@@ -111,13 +111,14 @@ class Master:
             return False
 
     def probe(self, device: dict) -> dict:
-        board = {**device, "online": False, "updater": False, "roles": [], "versions": {}, "prevs": {},
+        board = {**device, "online": False, "updater": False, "roles": [], "versions": {}, "prevs": {}, "numbers": {}, "prev_numbers": {},
                  "op": None, "disk": None, "updater_version": None, "upgrade": None}
         owner = None
         try:
             status = call("GET", self.cfg.board_url(device["ip"], False) + "/status", timeout=3)
             board.update(online=True, updater=True, roles=status.get("roles") or [], versions=status.get("versions") or {},
-                         prevs=status.get("prev") or {}, op=status.get("op"), disk=status.get("disk"),
+                         prevs=status.get("prev") or {}, numbers=status.get("numbers") or {}, prev_numbers=status.get("prev_numbers") or {},
+                         op=status.get("op"), disk=status.get("disk"),
                          updater_version=status.get("updater"), upgrade=status.get("upgrade"))
             owner = status.get("owner")
         except (Unreachable, HttpError):
@@ -130,6 +131,8 @@ class Master:
         board["url"] = self.cfg.board_url(device["ip"], board["master"])
         board["version"] = board["versions"].get("minion") or board["versions"].get("master")
         board["prev"] = board["prevs"].get("minion") or board["prevs"].get("master")
+        board["number"] = board["numbers"].get("minion") or board["numbers"].get("master")
+        board["prev_number"] = board["prev_numbers"].get("minion") or board["prev_numbers"].get("master")
         return board
 
     def poll(self) -> list[dict]:
@@ -143,12 +146,14 @@ class Master:
     def system(boards: list[dict]) -> dict:
         master = next((b for b in boards if b["master"]), None) or {}
         version, prev = master.get("version"), master.get("prev")
-        return {"version": version, "label": release_label(version), "prev": prev, "prev_label": release_label(prev) if prev else None}
+        number, prev_number = master.get("number"), master.get("prev_number")
+        return {"version": version, "number": number, "label": release_label(version, number), "prev": prev, "prev_number": prev_number,
+                "prev_label": release_label(prev, prev_number) if prev else None}
 
     @staticmethod
     def _board_view(board: dict) -> dict:
-        view = {key: board[key] for key in ("id", "name", "ip", "online", "updater", "master", "roles", "version", "prev")}
-        return {**view, "label": release_label(board["version"]) if board["updater"] else None,
+        view = {key: board[key] for key in ("id", "name", "ip", "online", "updater", "master", "roles", "version", "prev", "number")}
+        return {**view, "label": release_label(board["version"], board["number"]) if board["updater"] else None,
                 "busy": (board["op"] or {}).get("state") == "running"}
 
     # ── Состояние для экрана ──
@@ -176,7 +181,8 @@ class Master:
         components = manifest.get("components") or []
         base = manifest["base"] or None
         return {"name": info.get("name") or "", "size": info["size"], "size_label": fmt_size(info["size"]), "sha256": info.get("sha256"),
-                "uploaded": info["uploaded"], "tag": manifest["tag"], "label": release_label(manifest["tag"]),
+                "uploaded": info["uploaded"], "tag": manifest["tag"], "number": manifest.get("version") or None,
+                "label": release_label(manifest["tag"], manifest.get("version")),
                 "base": base, "base_label": release_label(base) if base else None, "kind": "delta" if base else "full",
                 "changed": sum(1 for c in components if c.get("changed")), "total": len(components)}
 
@@ -223,11 +229,11 @@ class Master:
                 missing = 0
             if missing is None:
                 if any(release_key(b["versions"].get(role)) < release_key(base) for role in b["roles"]):
-                    wrong.append(f"«{b['name']}» на более старой версии {release_label(b['version'])}")
+                    wrong.append(f"«{b['name']}» на более старой версии {release_label(b['version'], b['number'])}")
             else:
                 checked += 1
                 if missing:
-                    wrong.append(f"на «{b['name']}» ({release_label(b['version'])}) нет {missing} слоёв образов, на которых он собран")
+                    wrong.append(f"на «{b['name']}» ({release_label(b['version'], b['number'])}) нет {missing} слоёв образов, на которых он собран")
         if wrong:
             return _check("err", "Дельта не подходит к этой системе",
                           f"Файл собран от {release_label(base)}: {'; '.join(wrong)}. Нужен файл от версии платы или полный файл.")
@@ -437,6 +443,8 @@ class Master:
 
     def _begin(self, kind: str, target: Optional[str], boards: list[dict], targets: Callable[[dict], dict], remote: bool = False) -> None:
         system = self.system(boards)
+        # Номер цели: у обновления — из манифеста файла, у возврата — номер предыдущей версии системы
+        number = self.file["manifest"].get("version") if kind == "update" else system["prev_number"]
         rows = []
         for b in boards:
             joined = b["online"] and b["updater"]
@@ -447,7 +455,7 @@ class Master:
                          "to": targets(b) if joined else {}, "updater": b["updater_version"], "steps": steps if joined else None,
                          "progress": None, "error": None, "lost": False, "restore_error": None, "foreign": b.get("foreign", False)})
         self.rollout = {"id": uuid.uuid4().hex, "kind": kind, "phase": "delivery" if kind == "update" else "install",
-                        "target": target, "target_label": release_label(target), "from": system["version"],
+                        "target": target, "target_label": release_label(target, number), "from": system["version"],
                         "from_label": system["label"], "started": time.time(), "finished": None, "boards": rows, "events": [],
                         "remote": remote}
         # Платы, на которых после раскатки служба обновления переходит на версию из файла

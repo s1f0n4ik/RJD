@@ -154,7 +154,10 @@ def release_key(tag: Optional[str]) -> tuple:
     return (parts[0], parts[1], parts[2], clock, tag)
 
 
-def release_label(tag: Optional[str]) -> str:
+# Подпись выпуска: его номер (VERSION); у выпуска без номера — дата и время сборки из тега
+def release_label(tag: Optional[str], number: Optional[str] = None) -> str:
+    if number:
+        return number
     if not tag:
         return "нет версии"
     year, month, day, clock, _ = release_key(tag)
