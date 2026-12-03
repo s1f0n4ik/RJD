@@ -123,6 +123,8 @@ json::object USystemController::collect() {
     info["config_revision"] = m_config ? m_config->revision() : std::string();
     // Мастер-владелец: по нему другие мастера видят, что плата занята
     info["owner"] = m_config ? m_config->owner() : boost::json::value();
+    // Возможности для мастера: чтение и удержание конфигурации, привязка к мастеру
+    info["capabilities"] = m_config ? json::array{"config.read", "config.hold", "owner"} : json::array{};
 
     json::array modules;
     for (const auto& name : m_modules.names()) {
