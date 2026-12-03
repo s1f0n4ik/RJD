@@ -23,12 +23,21 @@ export interface DeviceTelemetry {
     disks?: Array<{ label: string; path: string; available: boolean; total_bytes?: number; free_bytes?: number }>;
 }
 
+// Мастер, под которым плата: id его платы, имя (машина и хост) и время захвата, мс
+export interface BoardOwner {
+    id: string;
+    name: string;
+    since: number;
+}
+
 export interface Device {
     id: string;
     ip: string;
     name: string;
     modules: string[];
-    status: 'online' | 'offline' | 'unknown';
+    // foreign — плата под другим мастером: этот мастер ей не управляет
+    status: 'online' | 'offline' | 'unknown' | 'foreign';
+    owner?: BoardOwner | null;
     last_seen: number | null;
     telemetry: DeviceTelemetry | null;
     // RTT опроса /system/info, считает backend
@@ -63,6 +72,8 @@ export interface DevicePassport {
     version?: string;
     modules: string[];
     known: boolean;
+    // Под другим мастером: добавить можно только «Забрать плату»
+    owner?: BoardOwner | null;
 }
 
 export interface ScanResult {
@@ -72,6 +83,7 @@ export interface ScanResult {
     version?: string;
     modules: string[];
     known: boolean;
+    owner?: BoardOwner | null;
 }
 
 // ── Кэш ──
@@ -83,12 +95,14 @@ let appliedDevicesRequest = 0;
 
 async function json<T>(res: Response): Promise<T> {
     if (!res.ok) {
-        let detail = res.statusText;
+        // Оператор видит причину без кода HTTP
+        let detail = 'Сервер не выполнил запрос';
         try {
             const body = await res.json();
-            detail = body?.detail ?? body?.error ?? detail;
+            const reason = body?.detail ?? body?.error;
+            if (typeof reason === 'string' && reason) detail = reason;
         } catch { /* тело не JSON */ }
-        throw new Error(`${res.status} · ${detail}`);
+        throw new Error(detail);
     }
     return res.json() as Promise<T>;
 }
@@ -180,13 +194,22 @@ export const devicesApi = {
         return data.device;
     },
 
-    async add(device: { id: string; ip: string; name: string; modules: string[] }): Promise<void> {
+    // force — забрать плату у другого мастера после подтверждения оператора
+    async add(device: { id: string; ip: string; name: string; modules: string[]; force?: boolean }): Promise<void> {
         await fetch('/api/devices', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(device),
         }).then(json);
         await loadDevices();
+    },
+
+    // «Забрать плату»: добавленная плата под другим мастером переходит к этому; ответ — ошибка загрузки профиля или null
+    async claim(deviceId: string): Promise<string | null> {
+        const data = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/claim`, { method: 'POST' })
+            .then(json<{ transition_error?: string | null }>);
+        await loadDevices();
+        return data.transition_error ?? null;
     },
 
     async rename(deviceId: string, name: string): Promise<void> {

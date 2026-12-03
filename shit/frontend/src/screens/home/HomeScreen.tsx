@@ -39,7 +39,9 @@ const METRIC_LABEL: Record<string, string> = { cpu: 'ЦП', mem: 'ОЗУ', temp:
 export function HomeScreen() {
     const role = useRole();
     const nav = useNav(role);
-    const { cameras, devices, lost, activeProfile } = useSystem();
+    const { cameras, devices: allDevices, lost, activeProfile } = useSystem();
+    // Плата под другим мастером — не устройство этой машины: в сводке и «не отвечает» её нет
+    const devices = allDevices.filter(d => d.status !== 'foreign');
     const { pools, errors: poolErrors } = usePools(devices, DISK_POLL_MS);
     const { layouts } = useLayouts();
     const { items: detections, available: journalUp } = useLastDetections();

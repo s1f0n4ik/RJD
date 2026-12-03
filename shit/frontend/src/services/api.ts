@@ -66,17 +66,33 @@ interface CppError {
 interface CppResponse<T> {
     data: T | null;
     meta: unknown | null;
-    error: CppError | null;
+    // json_error media-center отдаёт причину строкой
+    error: CppError | string | null;
 }
 
+// Общая фраза HTTP вместо причины: оператор видит только пояснение
+const GENERIC_MESSAGES = new Set(['Bad Request', 'Not Found', 'Conflict', 'Unprocessable Entity', 'Internal Server Error']);
+// Отказы media-center, которые доходят до экрана камер
+const MC_REASONS: [RegExp, string][] = [
+    [/^Camera ".*" cannot be added$/, 'Плата не приняла камеру: модули камер остановлены или такая камера уже запущена'],
+    [/^board belongs to another master "(.*)"$/, 'Плата под другим мастером «$1»'],
+    [/^board belongs to another master$/, 'Плата под другим мастером'],
+];
+const operatorText = (text: string) => {
+    const known = MC_REASONS.find(([pattern]) => pattern.test(text));
+    return known ? text.replace(known[0], known[1]) : text;
+};
+
 // Кастомный класс ошибки — чтобы в UI можно было различать
-// сетевые сбои и доменные ошибки от C++.
+// сетевые сбои и доменные ошибки от C++. Код остаётся для логики, в текст не попадает.
 export class MediaCenterError extends Error {
     readonly code: number;
     readonly details?: string;
 
     constructor(err: CppError) {
-        super(err.details ? `${err.message}: ${err.details}` : err.message);
+        const message = GENERIC_MESSAGES.has(err.message) ? '' : operatorText(err.message);
+        const details = err.details ? operatorText(err.details) : '';
+        super([message, details].filter(Boolean).join(': ') || 'Плата отказала без пояснения');
         this.name = 'MediaCenterError';
         this.code = err.code;
         this.details = err.details;
@@ -184,23 +200,23 @@ class ApiClient {
                     ...init.headers,
                 },
             });
-        } catch (e) {
+        } catch {
             // Сеть упала, nginx недоступен и т.п.
-            throw new Error(`Network error: ${(e as Error).message}`);
+            throw new Error('Нет связи с сервером');
         }
 
         // Пробуем распарсить тело — оно есть и при успехе, и при ошибке.
-        const body = await r.json().catch(() => null) as CppResponse<T> | null;
+        const body = await r.json().catch(() => null) as (CppResponse<T> & { detail?: unknown }) | null;
 
         // Если есть error — кидаем его. Это работает и для 2xx (вдруг странный кейс),
         // и для 4xx/5xx.
         if (body?.error) {
-            throw new MediaCenterError(body.error);
+            throw new MediaCenterError(typeof body.error === 'string' ? { code: r.status, message: body.error } : body.error);
         }
 
-        // На случай, если HTTP плохой, а тела с error нет (прокси упал, gateway timeout).
+        // Ответ FastAPI несёт причину в detail; без тела (прокси упал, gateway timeout) — общая фраза без кода и адреса
         if (!r.ok) {
-            throw new Error(`${init.method ?? 'GET'} ${url} → HTTP ${r.status}`);
+            throw new Error(typeof body?.detail === 'string' ? body.detail : 'Сервер не выполнил запрос');
         }
 
         return body?.data as T;

@@ -22,6 +22,7 @@ import {
     isOnline,
     lastSeenTime,
     netParts,
+    ownerLabel,
     routingCandidates,
     sameRouting,
     sinceLabel,
@@ -56,6 +57,7 @@ export function DevicesScreen() {
     const [renaming, setRenaming] = useState<Device | null>(null);
     const [renameValue, setRenameValue] = useState('');
     const [confirmDelete, setConfirmDelete] = useState<Device | null>(null);
+    const [confirmClaim, setConfirmClaim] = useState<Device | null>(null);
     const [polling, setPolling] = useState<string | null>(null);
     const [sideOpen, setSideOpen] = useState(true);
     const toast = useToast();
@@ -191,9 +193,24 @@ export function DevicesScreen() {
         }
     };
 
+    const applyClaim = async () => {
+        if (!confirmClaim) return;
+        const device = confirmClaim;
+        setConfirmClaim(null);
+        try {
+            const transitionError = await devicesApi.claim(device.id);
+            await refreshDevices();
+            showToast(transitionError
+                ? `Плата «${device.name}» под этим мастером, но профиль на неё не загружен: ${transitionError}`
+                : `Плата «${device.name}» теперь под этим мастером`, transitionError ? 'err' : 'ok');
+        } catch (e) {
+            showToast(e instanceof Error ? e.message : 'Не удалось забрать плату', 'err');
+        }
+    };
+
     const routingRow = (row: RoutingRow) => {
-        const candidates = routingCandidates(devices, row);
         const value = routing[row.slot] ?? '';
+        const candidates = routingCandidates(devices, row, value);
         const missing = candidates.length === 0;
 
         return (
@@ -209,7 +226,9 @@ export function DevicesScreen() {
                             ...candidates.map(device => ({
                                 value: device.id,
                                 label: device.name,
-                                hint: isOnline(device) ? device.ip : `${device.ip} · не в сети`,
+                                hint: device.status === 'foreign'
+                                    ? `${device.ip} · под другим мастером`
+                                    : isOnline(device) ? device.ip : `${device.ip} · не в сети`,
                             })),
                         ]}
                         onChange={next => setSlot(row.slot, next)}
@@ -263,6 +282,7 @@ export function DevicesScreen() {
                         <div className="dev-grid">
                             {sorted.map(device => {
                                 const offline = !isOnline(device);
+                                const foreign = device.status === 'foreign';
                                 const count = counts[device.id];
                                 const net = netParts(device);
                                 return (
@@ -274,13 +294,20 @@ export function DevicesScreen() {
                                                 <div className="host">
                                                     <span className="seps">
                                                         <span>{device.ip}</span>
-                                                        <span>{offline
-                                                            ? `не в сети ${sinceLabel(device.last_seen)}`
-                                                            : `в работе ${uptimeLabel(device.telemetry?.uptime_sec)}`}</span>
+                                                        <span>{foreign
+                                                            ? 'под другим мастером'
+                                                            : offline
+                                                                ? `не в сети ${sinceLabel(device.last_seen)}`
+                                                                : `в работе ${uptimeLabel(device.telemetry?.uptime_sec)}`}</span>
                                                     </span>
                                                 </div>
                                             </div>
-                                            {offline && (
+                                            {foreign && (
+                                                <button className="btn btn--sm spacer" onClick={() => setConfirmClaim(device)}>
+                                                    Забрать плату
+                                                </button>
+                                            )}
+                                            {offline && !foreign && (
                                                 <button
                                                     className="btn btn--sm spacer"
                                                     disabled={polling === device.id}
@@ -304,7 +331,15 @@ export function DevicesScreen() {
                                         </div>
 
                                         <div className="dev-b">
-                                            {offline && (
+                                            {foreign ? (
+                                                <div className="banner is-err">
+                                                    <Icon name="warn" size={15} />
+                                                    <span className="seps">
+                                                        <span>{ownerLabel(device.owner)}</span>
+                                                        <span>этот мастер ею не управляет</span>
+                                                    </span>
+                                                </div>
+                                            ) : offline && (
                                                 <div className="banner is-err">
                                                     <Icon name="warn" size={15} />
                                                     <span className="seps">
@@ -486,6 +521,24 @@ export function DevicesScreen() {
                                 onKeyDown={e => { if (e.key === 'Enter') void applyRename(); }}
                             />
                         </div>
+                    </div>
+                </Modal>
+            )}
+
+            {confirmClaim && (
+                <Modal
+                    title={`Забрать плату «${confirmClaim.name}»?`}
+                    onClose={() => setConfirmClaim(null)}
+                    footer={
+                        <>
+                            <button className="btn btn--ghost spacer" onClick={() => setConfirmClaim(null)}>Отмена</button>
+                            <button className="btn btn--err" onClick={applyClaim}>Забрать</button>
+                        </>
+                    }
+                >
+                    <div className="modal-b">
+                        <p>{ownerLabel(confirmClaim.owner)}.</p>
+                        <p>Тот мастер потеряет управление платой, а этот загрузит на неё свой профиль.</p>
                     </div>
                 </Modal>
             )}

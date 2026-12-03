@@ -1,4 +1,4 @@
-import type { Device, RoutingTable } from '../../services/devices';
+import type { BoardOwner, Device, RoutingTable } from '../../services/devices';
 
 export type Tone = 'ok' | 'warn' | 'err' | 'dim';
 
@@ -60,6 +60,12 @@ export const sinceLabel = (lastSeen: number | null): string => {
 
 export const lastSeenTime = (lastSeen: number | null): string =>
     lastSeen ? new Date(lastSeen * 1000).toLocaleTimeString('ru-RU') : '—';
+
+// Чья плата: мастер (машина и хост) и с какого времени она у него
+export const ownerLabel = (owner?: BoardOwner | null): string =>
+    ['Под другим мастером', owner?.name && `«${owner.name}»`,
+        owner?.since && `с ${new Date(owner.since).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}`]
+        .filter(Boolean).join(' ');
 
 // Самая горячая зона устройства
 const hottest = (device: Device): number | null => {
@@ -191,8 +197,9 @@ export const CAMERA_ROWS: RoutingRow[] = [
     { slot: 'cameras', label: 'Новые камеры создаются на', module: null, state: 'по умолчанию' },
 ];
 
-export const routingCandidates = (devices: Device[], row: RoutingRow): Device[] =>
-    row.module ? devices.filter(d => d.modules.includes(row.module!)) : devices;
+// Плата под другим мастером не предлагается; уже назначенная остаётся видна, чтобы её сменить
+export const routingCandidates = (devices: Device[], row: RoutingRow, current?: string | null): Device[] =>
+    devices.filter(d => (d.status !== 'foreign' || d.id === current) && (!row.module || d.modules.includes(row.module)));
 
 export const sameRouting = (a: RoutingTable, b: RoutingTable): boolean =>
     (Object.keys(a) as RoutingSlot[]).every(slot => a[slot] === b[slot]);

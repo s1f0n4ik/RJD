@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Modal } from '../../app/Modal';
 import { Icon } from '../../app/Icons';
 import { devicesApi, type DevicePassport, type ScanResult } from '../../services/devices';
-import { MODULE_LABEL } from './model';
+import { MODULE_LABEL, ownerLabel } from './model';
 
 interface AddDeviceModalProps {
     onClose: () => void;
@@ -65,7 +65,8 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
         }
     };
 
-    const add = async () => {
+    // force — только по кнопке «Забрать плату и добавить», не по Enter в имени
+    const add = async (force = false) => {
         if (!passport) return;
         const finalName = name.trim() || passportName(passport);
         setSaving(true);
@@ -76,6 +77,7 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                 ip: passport.ip,
                 name: finalName,
                 modules: passport.modules,
+                force,
             });
             onAdded(finalName);
         } catch (e) {
@@ -94,7 +96,9 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
             footer={
                 <>
                     <button className="btn btn--ghost spacer" onClick={onClose}>Отмена</button>
-                    <button className="btn btn--acc" disabled={!canAdd} onClick={add}>Добавить</button>
+                    {passport?.owner && !passport.known
+                        ? <button className="btn btn--err" disabled={!canAdd} onClick={() => void add(true)}>Забрать плату и добавить</button>
+                        : <button className="btn btn--acc" disabled={!canAdd} onClick={() => void add()}>Добавить</button>}
                 </>
             }
         >
@@ -140,8 +144,14 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
 
                 {passport && !probing && (
                     <div className="pass">
+                        {passport.owner && !passport.known && (
+                            <div className="banner is-err">
+                                <Icon name="warn" size={15} />
+                                <span>{ownerLabel(passport.owner)}. Тот мастер потеряет управление платой, если забрать её сюда.</span>
+                            </div>
+                        )}
                         <div className="pass-h">
-                            <span className="dot ok" />
+                            <span className={`dot ${passport.owner ? 'err' : 'ok'}`} />
                             <b>{passportName(passport)}</b>
                             {passport.known
                                 ? <span className="tag is-warn spacer">уже в реестре</span>
@@ -183,7 +193,7 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                                         className="inp"
                                         value={name}
                                         onChange={e => setName(e.target.value)}
-                                        onKeyDown={e => { if (e.key === 'Enter' && canAdd) void add(); }}
+                                        onKeyDown={e => { if (e.key === 'Enter' && canAdd && !passport.owner) void add(); }}
                                     />
                                 </div>
                             </div>
@@ -243,7 +253,9 @@ export function AddDeviceModal({ onClose, onAdded }: AddDeviceModalProps) {
                                     </span>
                                     <span className="fnd-right">
                                         <span className="tag">{item.version ?? '—'}</span>
-                                        {!item.known && <span className="tag is-ok">новое</span>}
+                                        {!item.known && (item.owner
+                                            ? <span className="tag is-err">у другого мастера</span>
+                                            : <span className="tag is-ok">новое</span>)}
                                     </span>
                                 </button>
                             );

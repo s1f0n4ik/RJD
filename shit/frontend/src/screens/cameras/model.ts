@@ -1,5 +1,4 @@
 import type { CPPCamera, LocalCamera, RtpSettings, StreamPurpose, V4l2Format, V4l2Source } from '../../types';
-import { MediaCenterError } from '../../services/api';
 import { describeFault, type StreamFault } from '../../components/webrtc/error-codes';
 
 export type Camera = CPPCamera;
@@ -569,14 +568,8 @@ export const formToPayload = (form: CameraFormData, id: string): any => ({
 });
 
 /** Единое место форматирования ошибок для UI. */
+// Тексты отказов мастер и клиент API уже дают по-русски и без кодов
 export const formatError = (err: unknown): string => {
-    if (err instanceof MediaCenterError && err.code === 409 && err.message.startsWith('Camera id is taken')) {
-        return `Камера с таким id уже есть на устройстве «${err.details}»`;
-    }
-    if (err instanceof MediaCenterError && err.code === 409 && err.message.startsWith('Camera is already added')) {
-        return `Камера уже добавлена: ${err.details}`;
-    }
-    if (err instanceof MediaCenterError) return err.message;
     if (err instanceof Error) return err.message;
     return String(err);
 };
