@@ -121,6 +121,8 @@ json::object USystemController::collect() {
     info["version"] = std::string(varan::version::string);
     // Ревизия применённой конфигурации: по ней мастер решает, слать ли пакет
     info["config_revision"] = m_config ? m_config->revision() : std::string();
+    // Мастер-владелец: по нему другие мастера видят, что плата занята
+    info["owner"] = m_config ? m_config->owner() : boost::json::value();
 
     json::array modules;
     for (const auto& name : m_modules.names()) {

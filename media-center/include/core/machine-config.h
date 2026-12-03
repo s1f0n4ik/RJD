@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,12 @@ namespace varan {
 
 	// Файл из кэша мастера на место, если там другой; replaced — файл заменён; пустая строка — успех
 	std::string place_asset(const std::filesystem::path& dst, const std::string& sha256, bool& replaced);
+
+	// Итог захвата платы мастером: taken — плата под другим мастером; пустая error — успех
+	struct FOwnerClaim {
+		std::string error;
+		bool taken = false;
+	};
 
 	// Применение части пакета мастера; пустая строка — успех, иначе причина отказа
 	using CConfigPartApplier = std::function<std::string(const boost::json::value& part)>;
@@ -54,6 +61,14 @@ namespace varan {
 		std::string check_command(const boost::json::object& command, bool starting) const;
 		bool allows_start(const std::string& part) const;
 
+		// Мастер-владелец платы: null — плата ничья и принимает команды любого мастера
+		boost::json::value owner() const;
+		// Захват мастером: ничья плата занимается, своя обновляет имя, чужая — только с force
+		FOwnerClaim claim(const boost::json::object& command);
+		std::string release(std::string_view master);
+		// Команда мастера master допустима, если плата ничья или его; иначе причина отказа
+		std::string check_master(std::string_view master) const;
+
 		std::filesystem::path asset_path(const std::string& sha256) const;
 		bool has_asset(const std::string& sha256) const;
 		std::string put_asset(const std::string& sha256, const std::string& body);
@@ -66,6 +81,7 @@ namespace varan {
 		std::set<std::string> m_reset_parts;
 		boost::json::object m_applied;
 		boost::json::object m_hold;
+		boost::json::value m_owner;
 		ULogger m_logger;
 	};
 

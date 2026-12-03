@@ -113,3 +113,25 @@ UConfigController::put_hold(const http::request<http::string_body>& req) {
         return json_error(m_logger, req, http::status::bad_request, error.what(), "PUT /config/hold");
     }
 }
+
+// ─── PUT /owner {master_id, master_name, force} ─────────────
+http::response<http::string_body>
+UConfigController::put_owner(const http::request<http::string_body>& req) {
+    try {
+        if (const auto result = m_config->claim(json::parse(req.body()).as_object()); !result.error.empty())
+            return json_error(m_logger, req, result.taken ? http::status::conflict : http::status::bad_request, result.error, "PUT /owner");
+        return make_response(req.version(), http::status::ok, json::object{{"data", m_config->owner()}});
+    }
+    catch (const std::exception& error) {
+        return json_error(m_logger, req, http::status::bad_request, error.what(), "PUT /owner");
+    }
+}
+
+// ─── DELETE /owner: отпускает только свой мастер ────────────
+http::response<http::string_body>
+UConfigController::delete_owner(const http::request<http::string_body>& req) {
+    const auto master = req["X-Varan-Master"];
+    if (auto error = m_config->release(std::string_view(master.data(), master.size())); !error.empty())
+        return json_error(m_logger, req, http::status::conflict, error, "DELETE /owner");
+    return make_response(req.version(), http::status::ok, json::object{{"data", nullptr}});
+}

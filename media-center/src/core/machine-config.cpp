@@ -84,6 +84,10 @@ namespace varan {
 		});
 	}
 
+	static std::filesystem::path owner_path() {
+		return paths().config.applied.parent_path() / "owner.json";
+	}
+
 	UMachineConfig::UMachineConfig(ULogger::ELoggerLevel level)
 		: m_logger("Machine Config", level)
 	{
@@ -100,6 +104,23 @@ namespace varan {
 			catch (const std::exception& error) {
 				m_logger.error("cannot read configuration hold: " + std::string(error.what()));
 				m_hold = {{"transition_id", ""}, {"held", true}, {"modules", json::array{}}};
+			}
+		}
+		if (std::filesystem::exists(owner_path())) {
+			try {
+				std::ifstream input(owner_path());
+				auto owner = json::parse(std::string((std::istreambuf_iterator<char>(input)), {})).as_object();
+				if (!owner.at("id").is_string() || owner.at("id").as_string().empty())
+					throw std::runtime_error("invalid board owner");
+				// Схема как у службы обновлений: значим только id, имя и время захвата дополняются
+				if (!owner.if_contains("name") || !owner.at("name").is_string()) owner["name"] = "";
+				if (!owner.if_contains("since") || !owner.at("since").is_number()) owner["since"] = 0;
+				m_owner = std::move(owner);
+				m_logger.info("board owner " + std::string(m_owner.at("id").as_string()));
+			}
+			catch (const std::exception& error) {
+				// Испорченный файл не запирает плату: она ничья до следующего захвата
+				m_logger.error("cannot read board owner: " + std::string(error.what()));
 			}
 		}
 		std::ifstream file(paths().config.applied);
@@ -199,6 +220,59 @@ namespace varan {
 		const auto& modules = m_hold.at("modules").as_array();
 		return m_hold.at("transition_id").as_string().empty()
 			|| std::any_of(modules.begin(), modules.end(), [&](const auto& module) { return module.is_string() && module.as_string() == part; });
+	}
+
+	json::value UMachineConfig::owner() const {
+		std::lock_guard lock(m_mutex);
+		return m_owner;
+	}
+
+	// Отказ команде или захвату чужого мастера; мастер узнаёт его по началу текста
+	static std::string owned_elsewhere(const json::value& owner) {
+		const auto& name = owner.at("name").as_string();
+		return "board belongs to another master" + (name.empty() ? std::string() : " \"" + std::string(name) + "\"");
+	}
+
+	FOwnerClaim UMachineConfig::claim(const json::object& command) {
+		std::lock_guard lock(m_mutex);
+		const auto* id = command.if_contains("master_id");
+		const auto* name = command.if_contains("master_name");
+		const auto* force = command.if_contains("force");
+		if (!id || !id->is_string() || id->as_string().empty() || id->as_string().size() > 160) return {"invalid master id"};
+		if (name && !name->is_string()) return {"master name must be a string"};
+		if (force && !force->is_bool()) return {"force must be a boolean"};
+		const bool same = m_owner.is_object() && m_owner.at("id") == *id;
+		if (m_owner.is_object() && !same && !(force && force->as_bool())) return {owned_elsewhere(m_owner), true};
+		json::object owner{{"id", *id}, {"name", name ? *name : json::value("")}};
+		// Свой мастер обновляет только имя: время захвата остаётся прежним
+		owner["since"] = same ? m_owner.at("since") : json::value(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::system_clock::now().time_since_epoch()).count());
+		if (auto error = write_durable(owner_path(), json::serialize(owner)); !error.empty()) return {error};
+		if (!same) m_logger.info("board claimed by master " + std::string(id->as_string()));
+		m_owner = std::move(owner);
+		return {};
+	}
+
+	std::string UMachineConfig::release(std::string_view master) {
+		std::lock_guard lock(m_mutex);
+		if (!m_owner.is_object()) return {};
+		if (m_owner.at("id").as_string() != master) return owned_elsewhere(m_owner);
+		std::error_code ec;
+		std::filesystem::remove(owner_path(), ec);
+		if (ec) return "cannot remove board owner: " + ec.message();
+		m_owner = nullptr;
+		m_logger.info("board released by master " + std::string(master));
+		// Удаление переживает сбой питания только после синхронизации каталога
+		const int dir = ::open(owner_path().parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		const bool synced = dir >= 0 && ::fsync(dir) == 0;
+		if (dir >= 0) ::close(dir);
+		return synced ? std::string() : "fsync failed for " + owner_path().parent_path().string();
+	}
+
+	std::string UMachineConfig::check_master(std::string_view master) const {
+		std::lock_guard lock(m_mutex);
+		if (!m_owner.is_object() || m_owner.at("id").as_string() == master) return {};
+		return owned_elsewhere(m_owner);
 	}
 
 	std::filesystem::path UMachineConfig::asset_path(const std::string& sha256) const {

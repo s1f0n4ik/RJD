@@ -21,6 +21,12 @@ public:
     boost::beast::http::response<boost::beast::http::string_body>
         put_asset(const boost::beast::http::request<boost::beast::http::string_body>& req);
 
+    // Владелец платы: захват мастером и отпускание
+    boost::beast::http::response<boost::beast::http::string_body>
+        put_owner(const boost::beast::http::request<boost::beast::http::string_body>& req);
+    boost::beast::http::response<boost::beast::http::string_body>
+        delete_owner(const boost::beast::http::request<boost::beast::http::string_body>& req);
+
 private:
     std::shared_ptr<varan::UMachineConfig> m_config;
     ULogger* m_logger;

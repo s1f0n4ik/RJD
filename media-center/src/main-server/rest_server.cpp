@@ -47,6 +47,19 @@ URestServer::URestServer(
     m_router->add_route(http::verb::put, "/config/assets",
         [config_ctrl](const auto& r) { return config_ctrl->put_asset(r); });
 
+    // Владелец платы: команды (не чтение) принимаются только от её мастера; захват решает сам PUT /owner
+    m_router->add_route(http::verb::put, "/owner",
+        [config_ctrl](const auto& r) { return config_ctrl->put_owner(r); });
+    m_router->add_route(http::verb::delete_, "/owner",
+        [config_ctrl](const auto& r) { return config_ctrl->delete_owner(r); });
+    m_router->set_guard([config](const URouter::Request& r, std::string_view path) -> std::string {
+        const auto method = r.method();
+        if (!config || method == http::verb::get || method == http::verb::head || method == http::verb::options) return {};
+        if (method == http::verb::put && path == "/owner") return {};
+        const auto master = r["X-Varan-Master"];
+        return config->check_master(std::string_view(master.data(), master.size()));
+    });
+
     auto controller = std::make_shared<UController>(media_center, config, &m_logger);
     m_router->add_route(http::verb::post, "/camera/start",
         [controller](const auto& r) { return controller->post_start(r); });
