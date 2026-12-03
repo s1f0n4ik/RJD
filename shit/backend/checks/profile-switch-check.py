@@ -317,7 +317,7 @@ async def main():
         devices.append({"id": "ghost-board", "name": "Призрак", "modules": []})
         calls = len(fake.log)
         response = await call("POST", "/config/active", json={"profile_id": ISKRA}, expect=409)
-        assert "not registered" in response.json()["detail"] and len(fake.log) == calls and store.active_profile() == RSM
+        assert "не зарегистрировано" in response.json()["detail"] and len(fake.log) == calls and store.active_profile() == RSM
         devices.pop()
 
         # Плата не отвечает: переход встаёт на остановке с ошибкой, профиль не меняется; после возврата платы повтор доводит до конца

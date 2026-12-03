@@ -121,6 +121,8 @@ async def main():
     await lifecycle.advance()
     result = lifecycle.status()
     assert result["phase"] == "stopping" and result["error"]
+    # Оператор видит, кто и на каком модуле не остановился, без кодов HTTP
+    assert result["error"] == "Не все участники остановились — Плата board, остановка: система 360: stop failed", result["error"]
     assert store.active_profile() == "old"
     assert not any(path == "/config" for _, _, path, _ in calls)
     assert all(any(name == item["id"] and body is not None and body.get("action") == "stop" for name, _, _, body in calls)
@@ -219,7 +221,7 @@ async def main():
     for _ in range(6):
         await resumed_after_start.advance()
     rejected = resumed_after_start.status()
-    assert rejected["phase"] == "loading" and "retries stopped after 3 rejections" in rejected["error"]
+    assert rejected["phase"] == "loading" and "повторы остановлены после 3 отказов" in rejected["error"]
     assert sum(name == "detection" and path == "/config" for name, _, path, _ in calls) - loads_before == 3
     fail_load.clear()
     await resumed_after_start.advance()
@@ -227,14 +229,14 @@ async def main():
     await resumed_after_start.retry(rejected["id"])
     await resumed_after_start.advance()
     assert resumed_after_start.status()["phase"] == "complete"
-    lifecycle_module.registry = types.SimpleNamespace(get=lambda device_id: {"ip": "127.0.0.1"})
+    lifecycle_module.registry = types.SimpleNamespace(get=lambda device_id: {"ip": "127.0.0.1"}, is_foreign=lambda device_id: False)
     devices[:] = [{"id": "board", "name": "board", "modules": ["birdview"]}]
     store.create_version("surround", "surround", {("projection", "p1"): {"place": "board"}})
     try:
         ProfileLifecycle(lambda: store)._participants("surround", {}, {})
         raise AssertionError("A projection without preset was accepted")
     except ConfigError as error:
-        assert "p1 has no preset" in str(error)
+        assert "проекции p1 нет пресета" in str(error)
     assert any(item["kind"] == "projection" and item["key"] == "p1" and item["field"] == "preset" for item in store.effective("surround")["broken"])
     store.put("surround", "projection", "p1", {"place": "board", "preset": "p"})
     ProfileLifecycle(lambda: store)._participants("surround", {}, {})

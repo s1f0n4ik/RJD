@@ -209,7 +209,7 @@ class ConnectionManager:
 
         return {
             "cameras": cameras,
-            "devices": registry.snapshot(),
+            "devices": registry.snapshot(foreign=True),
             "routing": registry.get_routing(),
             **self._slow,
             **self._profile,

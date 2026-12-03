@@ -30,6 +30,8 @@ services:
       - DEVICES_FILE=/data/devices.json
     volumes:
       - ${VARAN_ROOT:-/var/lib/varan}/settings:/data
+      # id мастера для плат — machine-id и MAC платы, как device_id в паспорте media-center
+      - /etc/machine-id:/etc/machine-id:ro
     restart: unless-stopped
     # curl в образе нет, проба идёт штатным urllib
     healthcheck:

@@ -9,8 +9,8 @@ import httpx
 
 from app.config import settings
 from app.services.config_store import ConfigError, ConfigStore, get_store
-from app.services.config_sync import build_packages, build_service_packages, executor_error, sync
-from app.services.devices import registry
+from app.services.config_sync import board_reason as _reason, build_packages, build_service_packages, describe_error as _describe, executor_error, sync
+from app.services.devices import MASTER_HEADERS, OWNED_ELSEWHERE, registry
 
 logger = logging.getLogger(__name__)
 BOARD_MODULES = {"cameras": "/camera", "neural": "/neural", "surround": "/linker"}
@@ -24,6 +24,28 @@ class LoadRejected(RuntimeError):
     pass
 
 
+# Плата под другим мастером: переход её не останавливает, не загружает и не запускает
+class ForeignSkip(Exception):
+    pass
+
+
+def _check_foreign(response: httpx.Response) -> None:
+    if response.status_code == 403 and OWNED_ELSEWHERE in executor_error(response):
+        raise ForeignSkip(executor_error(response))
+
+
+# Тексты перехода видит оператор: участники, шаги и отказы исполнителей — по-русски, без кодов HTTP
+SERVICE_NAMES = {"gateway": "Шлюз", "detection": "Детекция"}
+MODULE_NAMES = {"cameras": "камеры", "neural": "техзрение", "surround": "система 360"}
+STEP_NAMES = {"stop": "остановка", "load": "загрузка", "start": "запуск"}
+
+
+def _participant(item: dict) -> str:
+    if item["id"] in SERVICE_NAMES:
+        return SERVICE_NAMES[item["id"]]
+    return f"Плата {item.get('name') or (registry.get(item['id']) or {}).get('name') or item['id']}"
+
+
 class ProfileLifecycle:
     def __init__(self, store: Callable[[], ConfigStore] = get_store):
         self._store = store
@@ -35,7 +57,7 @@ class ProfileLifecycle:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=3))
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=3), headers=MASTER_HEADERS)
         return self._client
 
     def status(self) -> dict | None:
@@ -58,20 +80,25 @@ class ProfileLifecycle:
             # Устройство, убранное правкой перехода, останавливается по прежнему адресу
             device = registry.get(device_id) or known.get(device_id)
             if not device:
-                raise ConfigError(f"Device {device_id} is not registered")
+                raise ConfigError(f"Устройство {device_id} не зарегистрировано")
             entry = target.get(device_id)
             package = entry["package"] if entry else None
             modules = ["cameras"] if entry else []
+            base = f"http://{device['ip']}:{settings.DEVICE_MC_PORT}"
+            # Чужую плату переход пропускает: её пакет не проверяется и свои платы не держит
+            if registry.is_foreign(device_id):
+                result.append({"id": device_id, "name": device.get("name"), "base": base, "package": package,
+                               "modules": modules, "foreign": True})
+                continue
             for key, projection in ((package or {}).get("parts", {}).get("surround") or {}).get("projections", {}).items():
                 if not projection.get("preset"):
-                    raise ConfigError(f"Projection {key} has no preset: the board rejects such a 360 package, re-export or remove the projection")
+                    raise ConfigError(f"У проекции {key} нет пресета: плата не примет такой пакет 360, экспортируйте проекцию заново или уберите её")
             if package:
                 modules += [name for name in ("neural", "surround") if name in package["parts"]]
-            result.append({"id": device_id, "base": f"http://{device['ip']}:{settings.DEVICE_MC_PORT}",
-                           "package": package, "modules": modules})
+            result.append({"id": device_id, "name": device.get("name"), "base": base, "package": package, "modules": modules})
         for name, package in build_service_packages(store, profile_id).items():
             if package["active"] and package["active"] not in store.effective(profile_id)["entities"].get("integration", {}):
-                raise ConfigError(f"Active integration {package['active']} is missing")
+                raise ConfigError(f"Активной интеграции {package['active']} нет в профиле")
             base = settings.GATEWAY_URL if name == "gateway" else settings.DETECTION_URL
             result.append({"id": name, "base": base.rstrip("/"), "package": package,
                            "modules": [name] if package["active"] else []})
@@ -84,15 +111,15 @@ class ProfileLifecycle:
             current = store.profile_transition()
             recovering = bool(current and current["phase"] != "complete" and (current["phase"] == "repairing" or current.get("error")))
             if expected_transition_id and (not current or current["id"] != expected_transition_id or not recovering):
-                raise ConfigError("The failed profile transition has changed")
+                raise ConfigError("Сбойный переход профиля уже сменился, обновите страницу")
             if current and current["phase"] != "complete" and not recovering:
                 if current["profile_id"] != profile_id or edit or integration_id is not None:
-                    raise ConfigError("Another profile transition is in progress")
+                    raise ConfigError("Уже идёт другой переход профиля")
                 return self.status()
             if recovering and (edit or integration_id is not None) and not store.is_repairing(profile_id):
-                raise ConfigError("Stop modules for profile repair before editing the failed target")
+                raise ConfigError("Чтобы править профиль после сбоя, сначала нажмите «Исправить профиль»")
             if sync._inflight:
-                raise ConfigError("Configuration delivery is still in progress")
+                raise ConfigError("Ещё идёт доставка конфигурации на устройства")
             store.profile(profile_id)
             with store.transaction():
                 previous = build_packages(store) if store.active_profile() and not recovering else {}
@@ -105,17 +132,17 @@ class ProfileLifecycle:
                 if integration_id is not None:
                     entities = store.effective(profile_id)["entities"]
                     if integration_id not in entities.get("integration", {}):
-                        raise ConfigError(f"Unknown integration {integration_id}")
+                        raise ConfigError(f"Неизвестная интеграция {integration_id}")
                     machine = copy.deepcopy(entities.get("machine", {}).get("settings", {}).get("body") or {})
                     machine["active_integration"] = integration_id
                     store.put(profile_id, "machine", "settings", machine)
                 try:
                     participants = self._participants(profile_id, previous, known)
                 except (AttributeError, KeyError, TypeError, ValueError) as error:
-                    raise ConfigError(f"Cannot build configuration packages: {error}") from error
+                    raise ConfigError(f"Не удалось собрать пакеты конфигурации: {error}") from error
                 if recovering:
                     included = {item["id"] for item in participants}
-                    participants.extend({"id": item["id"], "base": item["base"], "package": None, "modules": []}
+                    participants.extend({"id": item["id"], "name": item.get("name"), "base": item["base"], "package": None, "modules": []}
                                         for item in current["participants"] if item["id"] not in included)
                 state = {"id": uuid.uuid4().hex, "profile_id": profile_id, "phase": "stopping", "mode": "switch", "error": None,
                          "previous_profile_id": previous_profile_id, "previous_profile_name": previous_profile_name,
@@ -129,15 +156,17 @@ class ProfileLifecycle:
         async with self._lock:
             current = self._store().profile_transition()
             if not current or current["id"] != transition_id or current["phase"] == "complete":
-                raise ConfigError("The failed profile transition has changed")
+                raise ConfigError("Сбойный переход профиля уже сменился, обновите страницу")
             if current.get("mode") == "repair":
                 return self.status()
             if not current.get("error"):
-                raise ConfigError("The profile transition has not failed")
+                raise ConfigError("Переход профиля не завершился сбоем")
             state = copy.deepcopy(current)
             state.update(id=uuid.uuid4().hex, phase="stopping", mode="repair", error=None, rejections=0)
             for item in state["participants"]:
                 item.update(stopped=False, loaded=False, started=False, error=None)
+                # Вернувшаяся своему мастеру плата снова проходит все шаги
+                item.pop("foreign", None)
             self._save(state)
         self._wake.set()
         return self.status()
@@ -145,8 +174,23 @@ class ProfileLifecycle:
     async def retry(self, transition_id: str, profile_id: str | None = None) -> dict:
         current = self._store().profile_transition()
         if not current:
-            raise ConfigError("No profile transition to recover")
+            raise ConfigError("Нет перехода профиля для восстановления")
         return await self.switch(profile_id or current["profile_id"], expected_transition_id=transition_id)
+
+    # Ошибка шага называет участника и шаг; отказ загрузки остаётся LoadRejected для счёта повторов
+    async def _step(self, item: dict, action: str, step) -> None:
+        try:
+            if item.get("foreign") or (item["id"] not in SERVICE_NAMES and registry.is_foreign(item["id"])):
+                step.close()
+                raise ForeignSkip(OWNED_ELSEWHERE)
+            await step
+        except ForeignSkip as error:
+            # Отметка в участнике: загрузка и запуск этой платы тоже пропускаются
+            item["foreign"] = True
+            logger.warning("Board %s belongs to another master, skipped in %s: %s", item["id"], action, error)
+        except Exception as error:
+            kind = LoadRejected if isinstance(error, LoadRejected) else RuntimeError
+            raise kind(f"{_participant(item)}, {STEP_NAMES[action]}: {_describe(error)}") from error
 
     async def _command(self, state: dict, item: dict, action: str) -> None:
         if item["id"] not in ("gateway", "detection"):
@@ -161,13 +205,13 @@ class ProfileLifecycle:
             body["previous_transition_id"] = current.get("transition_id", "")
         response = await self.client.put(item["base"] + "/runtime", json=body)
         if response.is_error:
-            raise RuntimeError(f"{item['id']} {action}: {executor_error(response)}")
+            raise RuntimeError(_reason(response))
         result = response.json().get("data", response.json())
         expected = "stopped" if action == "stop" else "running"
         if result.get("transition_id") != state["id"] or result.get("state") != expected:
-            raise RuntimeError(f"{item['id']} did not confirm {expected}")
+            raise RuntimeError("нет подтверждения")
         if action == "start" and item["package"] and result.get("revision") != item["package"]["revision"]:
-            raise RuntimeError(f"{item['id']} started with an unexpected revision")
+            raise RuntimeError("запущена другая ревизия конфигурации")
 
     async def _board_command(self, state: dict, item: dict, action: str) -> None:
         response = await self.client.get(item["base"] + "/config/hold")
@@ -180,25 +224,28 @@ class ProfileLifecycle:
             try:
                 response = await self.client.put(item["base"] + "/config/hold", json={
                     **body, "held": True, "previous_transition_id": current["transition_id"]})
+                _check_foreign(response)
                 if response.is_error:
-                    raise RuntimeError(executor_error(response))
+                    raise RuntimeError(_reason(response))
                 if response.json()["data"].get("transition_id") != state["id"] or response.json()["data"].get("held") is not True:
-                    raise RuntimeError("Configuration hold was not confirmed")
+                    raise RuntimeError("нет подтверждения")
+            except ForeignSkip:
+                raise
             except Exception as error:
-                errors.append(f"hold: {error}")
+                errors.append(f"удержание конфигурации: {_describe(error)}")
             unknown = [module for module in current["available"] if module not in BOARD_MODULES and module not in BOARD_CONFIG_PARTS]
             if unknown:
                 logger.warning("Board %s reports modules the master does not know, ignored in transition %s: %s",
                                item["id"], state["id"], ", ".join(unknown))
             modules = [module for module in current["available"] if module in BOARD_MODULES]
             if "cameras" not in modules:
-                errors.append("Board reports no cameras module")
+                errors.append("на плате нет модуля камер")
         else:
             if current["transition_id"] != state["id"] or current["revision"] != revision:
-                raise RuntimeError(f"{item['id']} start belongs to another configuration")
+                raise RuntimeError("на плате конфигурация другого перехода")
             if not current["held"]:
                 if current["modules"] != item["modules"]:
-                    raise RuntimeError(f"{item['id']} started with unexpected modules")
+                    raise RuntimeError("запущены не те модули")
                 return
             modules = item["modules"]
         order = list(BOARD_MODULES) if action == "start" else list(reversed(BOARD_MODULES))
@@ -207,27 +254,31 @@ class ProfileLifecycle:
                 continue
             try:
                 response = await self.client.post(item["base"] + BOARD_MODULES[module] + "/" + action, json=body)
+                _check_foreign(response)
                 if response.is_error:
-                    raise RuntimeError(executor_error(response))
+                    raise RuntimeError(_reason(response))
                 result = response.json()["data"]
                 expected = "running" if action == "start" else "stopped"
                 if result.get("transition_id") != state["id"] or result.get("state") != expected:
-                    raise RuntimeError(f"Did not confirm {expected}")
+                    raise RuntimeError("нет подтверждения")
                 if action == "start" and result.get("revision") != revision:
-                    raise RuntimeError("Started with an unexpected revision")
+                    raise RuntimeError("запущена другая ревизия конфигурации")
+            except ForeignSkip:
+                raise
             except Exception as error:
-                errors.append(f"{module}: {error}")
+                errors.append(f"{MODULE_NAMES[module]}: {_describe(error)}")
                 if action == "start":
                     break
         if errors:
-            raise RuntimeError(f"{item['id']} {action}: " + "; ".join(errors))
+            raise RuntimeError("; ".join(errors))
         if action == "start":
             response = await self.client.put(item["base"] + "/config/hold", json={**body, "held": False, "modules": modules})
+            _check_foreign(response)
             if response.is_error:
-                raise RuntimeError(f"{item['id']} release: {executor_error(response)}")
+                raise RuntimeError(f"снятие удержания: {_reason(response)}")
             result = response.json()["data"]
             if result.get("transition_id") != state["id"] or result.get("held") is not False or result.get("revision") != revision:
-                raise RuntimeError(f"{item['id']} did not confirm release")
+                raise RuntimeError("снятие удержания: нет подтверждения")
 
     async def _load(self, state: dict, item: dict) -> None:
         if not item["package"]:
@@ -240,15 +291,16 @@ class ProfileLifecycle:
                     uploaded = await self.client.put(item["base"] + "/config/assets", params={"sha256": sha}, content=source.read())
                 uploaded.raise_for_status()
             response = await self.client.put(item["base"] + "/config", json=body)
+        _check_foreign(response)
         if response.is_error:
-            raise LoadRejected(f"{item['id']} loading: {executor_error(response)}")
+            raise LoadRejected(_reason(response))
         service = item["id"] in ("gateway", "detection")
         confirmed = await self.client.get(item["base"] + ("/runtime" if service else "/config/hold"))
         confirmed.raise_for_status()
         result = confirmed.json().get("data", confirmed.json())
         stopped = result.get("state") == "stopped" if service else result.get("held") is True
         if not stopped or result.get("transition_id") != state["id"] or result.get("revision") != body["revision"]:
-            raise RuntimeError(f"{item['id']} did not confirm loading while stopped")
+            raise RuntimeError("нет подтверждения, что конфигурация загружена при остановленных модулях")
 
     async def advance(self) -> None:
         async with self._lock:
@@ -261,13 +313,14 @@ class ProfileLifecycle:
                         if item["stopped"]:
                             return
                         try:
-                            await self._command(state, item, "stop")
+                            await self._step(item, "stop", self._command(state, item, "stop"))
                             item.update(stopped=True, error=None)
                         except Exception as error:
                             item["error"] = str(error)
                     await asyncio.gather(*(stop(item) for item in state["participants"]))
                     if not all(item["stopped"] for item in state["participants"]):
-                        raise RuntimeError("Not all participants have stopped")
+                        raise RuntimeError("Не все участники остановились — " + "; ".join(
+                            item["error"] for item in state["participants"] if not item["stopped"] and item["error"]))
                     if state.get("mode") == "repair":
                         with self._store().transaction():
                             self._store().set_active(state["profile_id"])
@@ -280,7 +333,7 @@ class ProfileLifecycle:
                     self._store().set_active(state["profile_id"])
                     for item in state["participants"]:
                         if not item["loaded"]:
-                            await self._load(state, item)
+                            await self._step(item, "load", self._load(state, item))
                             item.update(loaded=True, error=None)
                             self._save(state)
                     state["phase"] = "starting"
@@ -290,17 +343,17 @@ class ProfileLifecycle:
                     for item in sorted(state["participants"], key=lambda item: order.get(item["id"], 2)):
                         if not item["started"]:
                             if item["modules"]:
-                                await self._command(state, item, "start")
+                                await self._step(item, "start", self._command(state, item, "start"))
                             item.update(started=True, error=None)
                             self._save(state)
                     state["phase"] = "complete"
                 state["error"] = None
             except Exception as error:
-                state["error"] = str(error)
+                state["error"] = _describe(error)
                 if isinstance(error, LoadRejected):
                     state["rejections"] = state.get("rejections", 0) + 1
                     if state["rejections"] >= MAX_LOAD_REJECTIONS:
-                        state["error"] += f" (retries stopped after {state['rejections']} rejections)"
+                        state["error"] += f" (повторы остановлены после {state['rejections']} отказов)"
                 logger.error("Profile transition %s failed in %s: %s", state["id"], state["phase"], error)
             self._save(state)
 

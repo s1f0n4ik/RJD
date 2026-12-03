@@ -16,21 +16,21 @@ from starlette.background import BackgroundTask
 
 from app.config import settings
 from app.services import access
-from app.services.devices import registry
+from app.services.devices import MASTER_HEADERS, owned_text, registry
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Склейка записей на storage-service может идти минутами
+# Склейка записей на storage-service может идти минутами; плате запрос всегда идёт от имени мастера
 _proxy_client = httpx.AsyncClient(
-    timeout=httpx.Timeout(600.0, connect=3.0)
+    timeout=httpx.Timeout(600.0, connect=3.0), headers=MASTER_HEADERS
 )
 
-# Заголовки соединения не проксируются
+# Заголовки соединения не проксируются; id мастера от браузера не принимается
 _HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
-    "cookie", "authorization", "x-rjd-entrance",
+    "cookie", "authorization", "x-rjd-entrance", "x-varan-master",
 }
 
 
@@ -46,6 +46,8 @@ def _device_ip(device_id: str) -> str:
     device = registry.get(device_id)
     if not device:
         raise HTTPException(status_code=404, detail=f"Unknown device: {device_id}")
+    if registry.is_foreign(device_id):
+        raise HTTPException(status_code=409, detail=owned_text(registry.owner(device_id)))
     return device["ip"]
 
 
@@ -72,7 +74,9 @@ async def proxy_http(device_id: str, service: str, path: str, request: Request):
     try:
         upstream = await _proxy_client.send(upstream_request, stream=True)
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"Device unreachable: {e}")
+        logger.warning(f"Proxy to {device_id} {service}/{path} failed: {e!r}")
+        timeout = isinstance(e, httpx.TimeoutException)
+        raise HTTPException(status_code=502, detail="Устройство не ответило вовремя" if timeout else "Нет связи с устройством")
 
     # Тело идёт байт в байт, поэтому Content-Length устройства верен и нужен клиенту
     response_headers = {
@@ -96,6 +100,9 @@ async def _bridge_websocket(websocket: WebSocket, device_id: str, service: str, 
     device = registry.get(device_id)
     if not device:
         await websocket.close(code=4404)
+        return
+    if registry.is_foreign(device_id):
+        await websocket.close(code=4409)
         return
 
     await websocket.accept()

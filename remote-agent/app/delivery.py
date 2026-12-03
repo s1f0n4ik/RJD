@@ -131,7 +131,8 @@ def map_places(places, devices) -> tuple[dict, str]:
     names: dict[str, list[str]] = {}
     ids = set()
     for device in devices:
-        if isinstance(device, dict) and isinstance(device.get("id"), str):
+        # Плата под другим мастером местом этой машины не становится
+        if isinstance(device, dict) and isinstance(device.get("id"), str) and device.get("status") != "foreign":
             ids.add(device["id"])
             names.setdefault(str(device.get("name") or "").strip().casefold(), []).append(device["id"])
     mapping, missing = {}, []

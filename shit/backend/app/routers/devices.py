@@ -14,7 +14,7 @@ from app.config import settings
 from app.services.config_cameras import camera_entry, patched_entry
 from app.services.config_store import ConfigError, get_store
 from app.services.config_sync import sync as config_sync
-from app.services.devices import registry
+from app.services.devices import ForeignBoard, WrongBoard, owned_text, registry
 from app.services.access import ADMIN, PUBLIC
 from app.services.lifecycle import lifecycle
 
@@ -27,6 +27,8 @@ class DeviceAddRequest(BaseModel):
     ip: str
     name: str
     modules: list[str] = []
+    # Забрать плату у другого мастера: только после подтверждения оператора
+    force: bool = False
 
 
 class DeviceRenameRequest(BaseModel):
@@ -47,7 +49,7 @@ class DeviceProbeRequest(BaseModel):
 @router.get("/devices", dependencies=PUBLIC)
 async def list_devices():
     """Реестр с телеметрией и статусами из кэша поллера."""
-    return {"devices": registry.snapshot(), "routing": registry.get_routing()}
+    return {"devices": registry.snapshot(foreign=True), "routing": registry.get_routing()}
 
 
 @router.post("/devices/scan", dependencies=ADMIN)
@@ -62,7 +64,7 @@ async def probe_device(body: DeviceProbeRequest):
     """Паспорт устройства по адресу: id, имя, версия, модули."""
     passport = await registry.probe_address(body.ip.strip())
     if not passport:
-        raise HTTPException(status_code=502, detail="No media-center answered at this address")
+        raise HTTPException(status_code=502, detail="По этому адресу не ответил media-center")
     conflicts, duplicates = await _probe_conflicts(passport)
     return {"device": passport, "conflicts": conflicts, "duplicates": duplicates}
 
@@ -84,18 +86,40 @@ async def _reload_profile(edit=None) -> tuple[Optional[dict], Optional[str]]:
 
 @router.post("/devices", dependencies=ADMIN)
 async def add_device(body: DeviceAddRequest):
-    device = await registry.add(body.id, body.ip, body.name, body.modules)
+    try:
+        device = await registry.add(body.id, body.ip, body.name, body.modules, force=body.force)
+    except (ForeignBoard, WrongBoard) as error:
+        raise HTTPException(status_code=409, detail=str(error))
     online = (registry.snapshot_one(device["id"]) or {}).get("status") == "online"
     # Не на связи — переход на нём не остановится; модули он получит со следующим переходом
     transition, error = await _reload_profile() if online else (None, None)
     return {"device": device, "routing": registry.get_routing(), "transition": transition, "transition_error": error}
 
 
+@router.post("/devices/{device_id}/claim", dependencies=ADMIN)
+async def claim_device(device_id: str):
+    """«Забрать плату»: уже добавленная плата под другим мастером переходит к этому."""
+    device = registry.get(device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
+    # Посреди смены профиля плата пропущена как чужая: забрать её можно после окончания перехода
+    transition = get_store().profile_transition()
+    if transition and transition["phase"] != "complete":
+        raise HTTPException(status_code=409, detail="Идёт смена профиля: заберите плату после её окончания")
+    if not await registry.answers_as(device["ip"], device_id):
+        raise HTTPException(status_code=409, detail=str(WrongBoard()))
+    if await registry.claim(device["ip"], force=True) is None:
+        raise HTTPException(status_code=502, detail="Нет связи с устройством")
+    device = await registry.poll_now(device_id)
+    transition, error = await _reload_profile() if (device or {}).get("status") == "online" else (None, None)
+    return {"device": device, "transition": transition, "transition_error": error}
+
+
 @router.patch("/devices/{device_id}", dependencies=ADMIN)
 async def rename_device(device_id: str, body: DeviceRenameRequest):
     device = await registry.rename(device_id, body.name)
     if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
     return {"device": device}
 
 
@@ -103,13 +127,16 @@ async def rename_device(device_id: str, body: DeviceRenameRequest):
 async def remove_device(device_id: str):
     device = registry.snapshot_one(device_id)
     if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
     transition, error = None, None
     if device.get("status") == "online":
         # Плата на связи останавливается переходом; места на ней у профилей пропадают, их камеры остаются ошибками
         transition, error = await _reload_profile(lambda: registry.forget(device_id))
     else:
         await registry.remove(device_id)
+    # Остановленная плата снова ничья: её может забрать другой мастер
+    if device.get("status") == "online":
+        await registry.release_at(device["ip"], device_id)
     return {"result": "success", "routing": registry.get_routing(), "transition": transition, "transition_error": error}
 
 
@@ -118,7 +145,7 @@ async def poll_device(device_id: str):
     """Внеочередной опрос устройства вне цикла поллера."""
     device = await registry.poll_now(device_id)
     if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
     return {"device": device}
 
 
@@ -129,6 +156,11 @@ async def get_routing():
 
 @router.put("/devices/routing", dependencies=ADMIN)
 async def put_routing(body: RoutingTable):
+    # Прежнее назначение на чужую плату остаётся видимым, новое на неё не ставится
+    current = registry.get_routing()
+    for slot, device_id in body.model_dump().items():
+        if device_id and device_id != current.get(slot) and registry.is_foreign(device_id):
+            raise HTTPException(status_code=409, detail=owned_text(registry.owner(device_id)))
     routing = await registry.set_routing(body.model_dump())
     return {"routing": routing}
 
@@ -239,7 +271,7 @@ def _error(status: int, message: str, details: str) -> JSONResponse:
 def _config_cameras() -> tuple[str, dict[str, dict], dict[str, str]]:
     eff = get_store().effective()
     if not eff["profile"]:
-        raise HTTPException(status_code=409, detail="No active configuration profile")
+        raise HTTPException(status_code=409, detail="Нет загруженного профиля конфигурации")
     cameras = {key: e["body"] for key, e in eff["entities"].get("camera", {}).items()}
     places = {key: key for key in eff["entities"].get("place", {})}
     return eff["profile"]["id"], cameras, places
@@ -252,7 +284,7 @@ def _place_name(place: str) -> str:
 
 async def _apply(saved: str) -> JSONResponse:
     if error := await config_sync.push_checked():
-        return _error(502, "Saved in the profile, but the device did not apply it", error)
+        return _error(502, "Сохранено в профиле, но устройство не применило изменения", error)
     return JSONResponse(content={"data": {"result": "success", "details": saved}, "meta": None, "error": None})
 
 
@@ -261,14 +293,16 @@ async def create_camera(request: Request, device: str, replaces: Optional[str] =
     """Новая камера на месте устройства; её id и адрес не должны быть заняты."""
     target = registry.get(device)
     if not target:
-        raise HTTPException(status_code=404, detail="Device not found")
+        raise HTTPException(status_code=404, detail="Устройство не найдено")
+    if registry.is_foreign(device):
+        raise HTTPException(status_code=409, detail=owned_text(registry.owner(device)))
 
     body = await request.body()
     try:
         camera = json.loads(body)
         camera_id = str(camera.get("id") or "")
     except (ValueError, AttributeError):
-        raise HTTPException(status_code=400, detail="Invalid camera payload")
+        raise HTTPException(status_code=400, detail="Неверные данные камеры")
 
     if not camera_id.startswith(PROBE_PREFIX):
         return await _save_camera(camera, camera_id, device, replaces)
@@ -279,7 +313,9 @@ async def create_camera(request: Request, device: str, replaces: Optional[str] =
             url, content=body, headers={"Content-Type": "application/json"}, timeout=60.0
         )
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"Device unreachable: {e}")
+        logger.warning(f"Probe camera on {device} failed: {e!r}")
+        timeout = isinstance(e, httpx.TimeoutException)
+        raise HTTPException(status_code=502, detail="Устройство не ответило вовремя" if timeout else "Нет связи с устройством")
     return Response(
         content=upstream.content,
         status_code=upstream.status_code,
@@ -291,23 +327,23 @@ async def _save_camera(camera: dict, camera_id: str, device: str, replaces: Opti
     profile_id, cameras, places = _config_cameras()
     place = places.get(device)
     if not place:
-        return _error(409, "Device is not a place of the active profile", _device_name(device))
+        return _error(409, "Устройство не входит в места загруженного профиля", _device_name(device))
     try:
         entry = camera_entry(camera, place)
     except ValueError as e:
-        return _error(400, "Bad Request", str(e))
+        return _error(400, "Неверные данные камеры", str(e))
 
     # Заменяемая камера (перенос или смена id) в проверках не участвует
     replaced_device, _, replaced_id = (replaces or "").partition(":")
     others = {key: body for key, body in cameras.items() if key not in (camera_id, replaced_id)}
     if camera_id in cameras and camera_id != replaced_id:
         logger.warning(f"Camera id={camera_id} rejected for {place}: already in the profile")
-        return _error(409, "Camera id is taken", _place_name(cameras[camera_id].get("place")))
+        return _error(409, "Камера с таким id уже есть на устройстве", _place_name(cameras[camera_id].get("place")))
     address = _address(entry["camera"], entry["place"])
     same = [key for key, body in others.items() if _address(body["camera"], body.get("place", "")) == address]
     if same:
         logger.warning(f"Camera {':'.join(address)} rejected for {place}: added as {same[0]}")
-        return _error(409, "Camera is already added", f"{same[0]} · {_place_name(cameras[same[0]].get('place'))}")
+        return _error(409, "Камера уже добавлена", f"{same[0]} · {_place_name(cameras[same[0]].get('place'))}")
 
     store = get_store()
     store.put(profile_id, "camera", camera_id, entry)
@@ -321,16 +357,16 @@ async def _save_camera(camera: dict, camera_id: str, device: str, replaces: Opti
 async def patch_camera(camera_id: str, request: Request):
     profile_id, cameras, _ = _config_cameras()
     if camera_id not in cameras:
-        return _error(404, "Not Found", f"Camera {camera_id} does not exist")
+        return _error(404, "Камера не найдена", camera_id)
     try:
         entry = patched_entry(cameras[camera_id], json.loads(await request.body()))
     except ValueError as e:
-        return _error(400, "Bad Request", str(e))
+        return _error(400, "Неверные данные камеры", str(e))
     others = {key: body for key, body in cameras.items() if key != camera_id}
     address = _address(entry["camera"], entry["place"])
     same = [key for key, body in others.items() if _address(body["camera"], body.get("place", "")) == address]
     if same:
-        return _error(409, "Camera is already added", f"{same[0]} · {_place_name(cameras[same[0]].get('place'))}")
+        return _error(409, "Камера уже добавлена", f"{same[0]} · {_place_name(cameras[same[0]].get('place'))}")
     get_store().put(profile_id, "camera", camera_id, entry)
     return await _apply(f"Camera {camera_id} updated")
 
@@ -339,10 +375,10 @@ async def patch_camera(camera_id: str, request: Request):
 async def delete_camera(camera_id: str, device: Optional[str] = None):
     profile_id, cameras, places = _config_cameras()
     if camera_id not in cameras:
-        return _error(404, "Not Found", f"Camera {camera_id} does not exist")
+        return _error(404, "Камера не найдена", camera_id)
     # Камера с тем же id на другом устройстве — не та, что в профиле
     if device and cameras[camera_id].get("place") != places.get(device):
-        return _error(409, "Camera belongs to another place", _place_name(cameras[camera_id].get("place")))
+        return _error(409, "Камера стоит на другом устройстве", _place_name(cameras[camera_id].get("place")))
     get_store().remove(profile_id, "camera", camera_id)
     return await _apply(f"Camera {camera_id} deleted")
 

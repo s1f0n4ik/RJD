@@ -552,7 +552,7 @@ async def load(file: UploadFile = File(...), places: str = Form("{}")):
     if not isinstance(mapping, dict) or any(not isinstance(value, str) for value in mapping.values()):
         raise HTTPException(422, "places must map file places to device ids")
     mapping = {key: value for key, value in mapping.items() if value}
-    if any(not registry.get(value) for value in mapping.values()) or len(set(mapping.values())) != len(mapping):
+    if any(not registry.get(value) or registry.is_foreign(value) for value in mapping.values()) or len(set(mapping.values())) != len(mapping):
         raise HTTPException(422, "Every file place must go to its own device of this machine")
     store = get_store()
     with tempfile.TemporaryDirectory() as tmp:

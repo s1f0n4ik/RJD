@@ -299,7 +299,7 @@ def cameras_check(backup: Path) -> None:
     assert saved["streams"]["stream_1"]["reconnect_delay"] == 5 and saved["streams"]["stream_1"]["segment_length"] == 60
     assert client.post(f"/api/cameras?device={device_id}", json=camera).status_code == 409
     taken = {**camera, "id": "camera_other"}
-    assert client.post(f"/api/cameras?device={device_id}", json=taken).json()["error"]["message"] == "Camera is already added"
+    assert client.post(f"/api/cameras?device={device_id}", json=taken).json()["error"]["message"] == "Камера уже добавлена"
     assert client.post("/api/cameras?device=nope", json=camera).status_code == 404
     bad = {**camera, "id": "camera_bad", "ip_adress": "10.1.1.2", "streams": {"main": stream}}
     assert client.post(f"/api/cameras?device={device_id}", json=bad).status_code == 400

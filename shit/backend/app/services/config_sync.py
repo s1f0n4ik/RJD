@@ -8,7 +8,7 @@ import httpx
 from app.config import settings
 from app.services import remote_settings
 from app.services.config_store import ConfigStore, digest, get_store
-from app.services.devices import registry
+from app.services.devices import MASTER_HEADERS, OWNED_ELSEWHERE, owned_text, registry
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,44 @@ def executor_error(response: httpx.Response) -> str:
         return "; ".join(".".join(str(part) for part in entry.get("loc", [])) + ": " + str(entry.get("msg", "Invalid value"))
                          for entry in detail if isinstance(entry, dict))[:1500] or fallback
     return fallback
+
+
+# Отказы media-center словами оператора; незнакомый текст исполнителя остаётся как есть
+BOARD_REASONS = {
+    OWNED_ELSEWHERE: "плата под другим мастером",
+    "recording fragments have not closed": "запись не успела закрыться",
+    "camera teardown has not completed": "камеры не остановились",
+    "archive index has not flushed": "не записался индекс архива",
+    "cannot load camera configuration": "не загрузилась конфигурация камер",
+    "module command belongs to another transition": "команда от другого перехода",
+    "configuration belongs to another transition": "конфигурация от другого перехода",
+    "obsolete configuration hold": "конфигурацию удерживает другой переход",
+    "release belongs to another transition": "снятие удержания от другого перехода",
+    "transition has already started": "переход уже запущен",
+    "start revision does not match applied configuration": "на плате другая ревизия конфигурации",
+    "release revision does not match applied configuration": "на плате другая ревизия конфигурации",
+}
+
+
+def board_reason(response: httpx.Response) -> str:
+    text = executor_error(response)
+    if text == f"HTTP {response.status_code}":
+        return "отказ без пояснения"
+    for english, russian in BOARD_REASONS.items():
+        text = text.replace(english, russian)
+    return text
+
+
+# Причина сбоя запроса к плате или службе для оператора: без кодов HTTP и адресов
+def describe_error(error: Exception) -> str:
+    if isinstance(error, httpx.TimeoutException):
+        return "нет ответа"
+    if isinstance(error, httpx.TransportError):
+        return "нет связи"
+    if isinstance(error, httpx.HTTPStatusError):
+        return board_reason(error.response)
+    return str(error)
+
 
 def _cameras_part(bodies: dict[str, dict[str, Any]], place: str) -> list[dict]:
     return [
@@ -156,7 +194,7 @@ class ConfigSync:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=3.0))
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=3.0), headers=MASTER_HEADERS)
         return self._client
 
     async def close(self) -> None:
@@ -258,6 +296,10 @@ class ConfigSync:
         expected = entry["package"]["revision"]
         status = self._status.setdefault(device["id"], {"device_id": device["id"]})
         status.update({"place": entry["place"], "expected": expected, "applied": applied})
+        # Плате под другим мастером конфигурация не шлётся: место профиля показывается ошибкой
+        if registry.is_foreign(device["id"]):
+            status.update({"state": "error", "error": owned_text(registry.owner(device["id"]))})
+            return None
         if applied == expected:
             status.update({"state": "ok", "error": None})
             return None
@@ -285,14 +327,14 @@ class ConfigSync:
                     upload.raise_for_status()
                 response = await self.client.put(f"{base}/config", json=delivered)
             if response.status_code != 200:
-                raise RuntimeError(executor_error(response))
+                raise RuntimeError(board_reason(response))
             status.update({"state": "ok", "applied": package["revision"], "at": time.time()})
             status.pop("failed_revision", None)
             status.pop("failed_at", None)
             logger.info(f"Config {package['revision']} applied on {device['id']}")
         except Exception as e:
             status.update({
-                "state": "error", "error": str(e), "at": time.time(),
+                "state": "error", "error": describe_error(e), "at": time.time(),
                 "failed_revision": package["revision"], "failed_at": time.time(),
             })
             logger.error(f"Config push to {device['id']} failed: {e}")

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile
 from app.config import settings
 from app.services.config_store import get_store
 from app.services.config_sync import sync
-from app.services.devices import registry
+from app.services.devices import MASTER_HEADERS, registry
 from app.services.surround import attach_assets, calibration_entry, entity_id, filename, merge_patch, model_filename, number, object_body, points, preset_entry, same_points, settings_patch
 from app.services.access import ADMIN
 
@@ -421,7 +421,7 @@ async def derived_operation(request: Request, device: str):
     if state.get("state") != "ok" or state.get("expected") != state.get("applied"):
         raise HTTPException(409, "Device has not applied the current configuration revision")
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(timeout=120, headers=MASTER_HEADERS) as client:
             response = await client.post(f"http://{board['ip']}:{settings.DEVICE_MC_PORT}/linker/{operation}", json=payload)
         result = response.json()
         if response.status_code != 200:

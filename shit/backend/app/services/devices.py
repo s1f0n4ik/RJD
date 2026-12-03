@@ -28,6 +28,68 @@ EMPTY_ROUTING: dict[str, Any] = {slot: None for slot in ROUTING_SLOTS}
 
 # Столько опросов подряд без ответа — и устройство считается не в сети
 OFFLINE_AFTER_FAILURES = 2
+# Начало отказа платы чужому мастеру (media-center, служба обновлений)
+OWNED_ELSEWHERE = "board belongs to another master"
+
+
+def _token(path: Path) -> str:
+    try:
+        return path.read_text().split()[0]
+    except (OSError, IndexError):
+        return ""
+
+
+# id платы мастера той же формулой, что device_id в паспорте media-center: machine-id и MAC первого физического интерфейса
+def board_id() -> str:
+    machine = _token(Path("/etc/machine-id")) or _token(Path("/var/lib/dbus/machine-id"))
+    net = Path("/sys/class/net")
+    try:
+        names = sorted(item.name for item in net.iterdir() if item.name != "lo")
+    except OSError:
+        names = []
+
+    def mac(name: str) -> str:
+        value = _token(net / name / "address").replace(":", "")
+        return "" if not value or set(value) == {"0"} else value
+
+    physical = [name for name in names if (net / name / "device").exists()]
+    found = next(filter(None, map(mac, physical)), "") or next(filter(None, map(mac, names)), "")
+    if not machine:
+        return found or "unknown"
+    return f"{machine}-{found}" if found else machine
+
+
+# По этому заголовку плата узнаёт своего мастера: команды чужого она отвергает
+MASTER_ID = board_id()
+MASTER_HEADERS = {"X-Varan-Master": MASTER_ID}
+
+
+# Имя мастера для отказа другим: серия и номер машины из карточки и имя хоста
+def master_name() -> str:
+    from app.services.config_store import get_store  # хранилище тянет реестр, импорт только по месту
+    try:
+        card = get_store().machine_card()
+        machine = " №".join(part for part in (str(card.get("series") or "").strip(), str(card.get("serial") or "").strip()) if part)
+    except Exception as e:
+        logger.debug(f"Machine card is unavailable for the master name: {e}")
+        machine = ""
+    return f"{machine} · {socket.gethostname()}" if machine else socket.gethostname()
+
+
+def owned_text(owner: Optional[dict]) -> str:
+    name = (owner or {}).get("name")
+    return f"Плата под другим мастером «{name}»" if name else "Плата под другим мастером"
+
+
+class ForeignBoard(Exception):
+    def __init__(self, owner: dict):
+        super().__init__(owned_text(owner))
+        self.owner = owner
+
+
+class WrongBoard(Exception):
+    def __init__(self):
+        super().__init__("По этому адресу отвечает другая плата")
 
 
 class DeviceRegistry:
@@ -78,7 +140,7 @@ class DeviceRegistry:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0))
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0), headers=MASTER_HEADERS)
         return self._client
 
     async def close(self) -> None:
@@ -96,7 +158,72 @@ class DeviceRegistry:
     def devices(self) -> list[dict]:
         return list(self._devices.values())
 
-    async def add(self, device_id: str, ip: str, name: str, modules: list[str]) -> dict:
+    # ── Владелец платы ──
+
+    # Паспорт платы по адресу; None — не ответила
+    async def passport_at(self, ip: str) -> Optional[dict]:
+        try:
+            response = await self.client.get(f"http://{ip}:{settings.DEVICE_MC_PORT}/system/info")
+            response.raise_for_status()
+            info = response.json().get("data")
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+        return info if isinstance(info, dict) else None
+
+    async def owner_at(self, ip: str) -> Optional[dict]:
+        owner = (await self.passport_at(ip) or {}).get("owner")
+        return owner if isinstance(owner, dict) else None
+
+    # По адресу отвечает другая плата: захват и команды по этой записи не шлются
+    async def answers_as(self, ip: str, device_id: str) -> bool:
+        found = (await self.passport_at(ip) or {}).get("device_id")
+        return found is None or found == device_id
+
+    # Захват платы этим мастером: True — плата наша (или media-center без владельцев), False — под другим мастером, None — не ответила
+    async def claim(self, ip: str, force: bool = False) -> Optional[bool]:
+        try:
+            response = await self.client.put(f"http://{ip}:{settings.DEVICE_MC_PORT}/owner",
+                                             json={"master_id": MASTER_ID, "master_name": master_name(), "force": force})
+        except httpx.HTTPError as e:
+            logger.debug(f"Claim of {ip} failed: {e}")
+            return None
+        if response.status_code == 404:
+            return True
+        if response.status_code == 409:
+            return False
+        if response.is_error:
+            logger.warning(f"Claim of {ip} rejected: {response.text[:200]}")
+            return None
+        return True
+
+    # Плата снова ничья: её может забрать другой мастер. Отпускается только та плата, что ответила по адресу как device_id
+    async def release_at(self, ip: str, device_id: str) -> bool:
+        if (await self.passport_at(ip) or {}).get("device_id") != device_id:
+            logger.warning(f"Release of {device_id} skipped: {ip} does not answer as this device")
+            return False
+        try:
+            response = await self.client.delete(f"http://{ip}:{settings.DEVICE_MC_PORT}/owner")
+        except httpx.HTTPError as e:
+            logger.warning(f"Release of {device_id} failed: {e}")
+            return False
+        if response.is_error and response.status_code != 404:
+            logger.warning(f"Release of {device_id} rejected: {response.text[:200]}")
+            return False
+        return True
+
+    # Плата под другим мастером: её команды не шлются, в агрегации и переходы она не входит. Владелец помнится и без связи
+    def is_foreign(self, device_id: str) -> bool:
+        return bool(self._state.get(device_id, {}).get("owner"))
+
+    def owner(self, device_id: str) -> Optional[dict]:
+        return self._state.get(device_id, {}).get("owner")
+
+    async def add(self, device_id: str, ip: str, name: str, modules: list[str], force: bool = False) -> dict:
+        # Плата сначала становится нашей; не ответившую добавляем, захватит опрос
+        if not await self.answers_as(ip, device_id):
+            raise WrongBoard()
+        if await self.claim(ip, force) is False:
+            raise ForeignBoard(await self.owner_at(ip) or {})
         async with self._lock:
             device = {"id": device_id, "ip": ip, "name": name, "modules": modules}
             self._devices[device_id] = device
@@ -160,11 +287,15 @@ class DeviceRegistry:
 
     # ── Snapshot для UI ──
 
-    def snapshot(self) -> list[dict]:
+    # Чужие платы (под другим мастером) нужны только списку устройств: остальное мастер с ними не делает
+    def snapshot(self, foreign: bool = False) -> list[dict]:
         result = []
         for device in self._devices.values():
             state = self._state.get(device["id"], {})
+            if self.is_foreign(device["id"]) and not foreign:
+                continue
             result.append({
+                "owner": state.get("owner"),
                 **device,
                 "status": state.get("status", "unknown"),
                 "last_seen": state.get("last_seen"),
@@ -179,7 +310,7 @@ class DeviceRegistry:
         device = self._devices.get(device_id)
         if not device:
             return None
-        return next((d for d in self.snapshot() if d["id"] == device_id), None)
+        return next((d for d in self.snapshot(foreign=True) if d["id"] == device_id), None)
 
     def cached_camera_data(self, device_id: str) -> dict:
         """Форма как у GET /camera: {"cameras": {id: {...}}, "virtual": [...]}."""
@@ -212,11 +343,30 @@ class DeviceRegistry:
             response = await self.client.get(f"{base}/system/info")
             response.raise_for_status()
             info = response.json().get("data", {})
+            # По адресу записи ответила другая плата (адрес сменился): это не она, захват и команды не шлются
+            found = info.get("device_id")
+            if found not in (None, device["id"]):
+                if state.get("answers_as") != found:
+                    logger.warning(f"Device {device['id']} at {device['ip']} now answers as {found}")
+                state["answers_as"] = found
+                raise RuntimeError("another device answers at this address")
+            state.pop("answers_as", None)
 
-            state["status"] = "online"
             state["failures"] = 0
             state["last_seen"] = time.time()
             state["telemetry"] = info
+            # Новый media-center сообщает владельца (старый поля не знает): ничью плату своего реестра мастер забирает
+            owner = info.get("owner") if "owner" in info else None
+            if "owner" in info and owner is None and await self.claim(device["ip"]) is False:
+                # Отказ в захвате уже значит «под другим мастером», даже если владельца прочитать не удалось
+                owner = await self.owner_at(device["ip"]) or {"id": "", "name": ""}
+            if isinstance(owner, dict) and owner.get("id") != MASTER_ID:
+                if not self.is_foreign(device["id"]):
+                    logger.warning(f"Device {device['id']} belongs to another master: {owner.get('name') or owner.get('id')}")
+                state.update(status="foreign", owner=owner)
+            else:
+                state["status"] = "online"
+                state.pop("owner", None)
             # Пинг — RTT опроса ручки: отражает доступность именно сервиса
             state["ping_ms"] = round((time.monotonic() - started) * 1000, 1)
             self._update_net_rates(state, info)
@@ -227,17 +377,20 @@ class DeviceRegistry:
                 device["modules"] = modules
                 self._save()
 
+            # Слушатели видят и чужую плату: доставка отмечает её места ошибкой
             for listener in self._listeners:
                 try:
                     listener(device, info)
                 except Exception as e:
                     logger.error(f"Poll listener failed for {device['id']}: {e}")
 
-            await self._refresh_cameras(device, base)
+            if not self.is_foreign(device["id"]):
+                await self._refresh_cameras(device, base)
         except Exception:
             state["failures"] = state.get("failures", 0) + 1
             if state["failures"] >= OFFLINE_AFTER_FAILURES:
-                state["status"] = "offline"
+                # Известная чужая плата и без связи остаётся чужой: в переходы она не возвращается
+                state["status"] = "foreign" if self.is_foreign(device["id"]) else "offline"
                 # Скорость по счётчикам до простоя ничего не говорит о возвращении платы
                 state.pop("_net_prev", None)
                 state["net_rx_bps"] = None
@@ -294,6 +447,8 @@ class DeviceRegistry:
             "modules": info.get("modules", []),
             "platform": info.get("platform"),
             "known": device_id in self._devices,
+            # Под другим мастером: добавить можно только кнопкой «Забрать плату»
+            "owner": owner if isinstance(owner := info.get("owner"), dict) and owner.get("id") != MASTER_ID else None,
         }
 
     async def probe_address(self, ip: str) -> Optional[dict]:

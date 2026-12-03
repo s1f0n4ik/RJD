@@ -5,7 +5,7 @@ import httpx
 
 from app.config import settings
 from app.services.config_store import canon
-from app.services.devices import registry
+from app.services.devices import owned_text, registry
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,10 @@ async def board_diff(effective: dict, client: httpx.AsyncClient) -> dict:
         device = registry.get(device_id)
         if not device:
             state.update({"state": "error", "error": f"Device {device_id} is not registered"})
+            continue
+        # Конфигурация платы под другим мастером в свой профиль не берётся
+        if registry.is_foreign(device_id):
+            state.update({"state": "error", "error": owned_text(registry.owner(device_id))})
             continue
         try:
             response = await client.get(f"http://{device['ip']}:{settings.DEVICE_MC_PORT}/config", timeout=BOARD_TIMEOUT_S)
