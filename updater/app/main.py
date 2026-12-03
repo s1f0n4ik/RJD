@@ -4,7 +4,8 @@ import argparse
 import logging
 from pathlib import Path
 
-from app.common import Config, read_text
+from app import web
+from app.common import Config, board_id, read_text
 from app.master import Master
 from app.minion import Minion
 from app.web import serve
@@ -22,13 +23,17 @@ def main() -> None:
 
     # VERSION кладётся рядом с app/ при сборке пакета
     version = read_text(Path(__file__).resolve().parent.parent / "VERSION").strip() or "dev"
-    cfg = Config(state_dir=Path(args.state_dir), version=version)
+    # Платы узнают своего мастера по id его платы: заголовок готов до того, как update-master продолжит прерванную раскатку
+    cfg = Config(state_dir=Path(args.state_dir), version=version, master_id=board_id())
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    guard = None
     if args.mode == "master":
+        web.DEFAULT_HEADERS["X-Varan-Master"] = cfg.master_id
         service, host, port = Master(cfg), "127.0.0.1", args.port or cfg.master_port
     else:
         service, host, port = Minion(cfg), "0.0.0.0", args.port or cfg.minion_port
-    server = serve(service.routes(), host, port)
+        guard = web.owner_guard(cfg.owner_file)
+    server = serve(service.routes(), host, port, guard)
     logger.info(f"update-{args.mode} {version} listening on {host}:{port}")
     server.serve_forever()
 

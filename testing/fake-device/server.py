@@ -1,5 +1,6 @@
 # Поддельная плата техзрения: ответы media-center на 7777 из памяти, без камер и NPU
 # Режимы: POST /_mode/ok | no_module (404 на /neural/* при neural в модулях) | bare (404 и модулей нет)
+# Владелец: POST /_owner/<имя> — плата под другим мастером; PUT/DELETE /owner — как у media-center
 import argparse
 
 import uvicorn
@@ -84,7 +85,39 @@ async def neural_gate(request: Request, call_next):
     # Режим no_module: маршруты /neural/* не заведены, как на плате без загрузчика
     if request.url.path.startswith("/neural/") and mode["name"] != "ok":
         return JSONResponse({"error": "not found"}, status_code=404)
+    # Как URouter::route: команду занятой платы принимает только её мастер; /_ — ручки самой подделки
+    owner, path = owner_state["value"], request.url.path
+    if (owner and request.method not in ("GET", "HEAD", "OPTIONS") and not path.startswith("/_")
+            and not (request.method == "PUT" and path == "/owner") and request.headers.get("x-varan-master") != owner["id"]):
+        return JSONResponse({"error": f'{OWNED_ELSEWHERE} "{owner["name"]}"'}, status_code=403)
     return await call_next(request)
+
+
+OWNED_ELSEWHERE = "board belongs to another master"
+owner_state = {"value": None}
+
+
+# Плата под другим мастером для проверки отказа и «Забрать плату»
+@app.post("/_owner/{name}")
+async def set_owner(name: str):
+    owner_state["value"] = {"id": "fake-master-" + name, "name": name, "since": 1}
+    return owner_state
+
+
+@app.put("/owner")
+async def claim(request: Request):
+    body, owner = await request.json(), owner_state["value"]
+    if owner and owner["id"] != body["master_id"] and not body.get("force"):
+        return JSONResponse({"error": f'{OWNED_ELSEWHERE} "{owner["name"]}"'}, status_code=409)
+    since = owner["since"] if owner and owner["id"] == body["master_id"] else 2
+    owner_state["value"] = {"id": body["master_id"], "name": body.get("master_name", ""), "since": since}
+    return ok(owner_state["value"])
+
+
+@app.delete("/owner")
+async def release():
+    owner_state["value"] = None
+    return ok(None)
 
 
 @app.post("/_mode/{name}")
@@ -104,6 +137,7 @@ async def system_info():
         "temperature": [{"zone": "soc-thermal", "celsius": 40.0}],
         "network": [{"iface": "eth0", "rx_bytes": 0, "tx_bytes": 0}],
         "disks": [],
+        "owner": owner_state["value"],
     })
 
 

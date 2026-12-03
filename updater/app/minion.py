@@ -11,7 +11,7 @@ from typing import Callable, Optional
 
 from app import package
 from app.common import ROLES, Config, OpLog, Runner, StepError, fmt_size, read_env, read_json, read_text, release_label, write_json
-from app.web import CHUNK, HttpError, Request, Routes
+from app.web import CHUNK, HttpError, Request, Routes, read_owner
 
 logger = logging.getLogger(__name__)
 ROLE_TEXT = {"minion": "исполнителя", "master": "мастера"}
@@ -65,6 +65,10 @@ class Minion:
         return match.group(1) if match else None
 
     def _allow(self, request: Request) -> None:
+        # Владелец платы по id проходит с любого адреса: после «Забрать плату» адрес мастера во флагах ядра прежний
+        owner = read_owner(self.cfg.owner_file())
+        if owner and request.headers.get("X-Varan-Master") == owner["id"]:
+            return
         if request.client not in ("127.0.0.1", "::1") and request.client != self.master_ip():
             raise HttpError(403, f"Commands are accepted only from the master ({self.master_ip() or 'unknown'}), not {request.client}")
 
@@ -97,6 +101,8 @@ class Minion:
             "staged": (manifest or {}).get("tag"),
             "upgrade": read_json(self.cfg.state_dir / "upgrade.json"),
             "master_ip": self.master_ip(),
+            # Владелец платы: update-master не раскатывает обновление на плату другого мастера
+            "owner": read_owner(self.cfg.owner_file()),
             "disk": {"free": usage.free, "total": usage.total},
         }
         if request.query.get("health"):

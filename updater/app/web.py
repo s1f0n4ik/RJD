@@ -15,6 +15,33 @@ logger = logging.getLogger(__name__)
 CHUNK = 1 << 20
 # Прокси из окружения платы не должен перехватывать запросы к соседним платам
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# Заголовки каждого исходящего запроса: update-master ставит сюда id мастера, по нему плата узнаёт своего
+DEFAULT_HEADERS: dict[str, str] = {}
+OWNED_ELSEWHERE = "board belongs to another master"
+
+
+# Владелец платы из owner.json media-center по той же схеме: значим только непустой строковый id; иначе плата ничья
+def read_owner(owner_file: Path) -> dict | None:
+    try:
+        owner = json.loads(owner_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(owner, dict) or not isinstance(owner.get("id"), str) or not owner["id"]:
+        return None
+    name = owner.get("name")
+    return {"id": owner["id"], "name": name if isinstance(name, str) else "", "since": owner.get("since")}
+
+
+# Команды (не GET) занятой платы — только от её мастера, как в media-center; ничья плата принимает всех
+def owner_guard(owner_file: Callable[[], Path]) -> Callable[["Request"], str]:
+    def check(request: "Request") -> str:
+        if request.method == "GET":
+            return ""
+        owner = read_owner(owner_file())
+        if not owner or request.headers.get("X-Varan-Master") == owner["id"]:
+            return ""
+        return OWNED_ELSEWHERE + (f' "{owner["name"]}"' if owner["name"] else "")
+    return check
 
 
 class HttpError(Exception):
@@ -70,7 +97,7 @@ class Request:
 Routes = dict[tuple[str, str], Callable[[Request], object]]
 
 
-def serve(routes: Routes, host: str, port: int) -> ThreadingHTTPServer:
+def serve(routes: Routes, host: str, port: int, guard: Callable[[Request], str] | None = None) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -80,6 +107,8 @@ def serve(routes: Routes, host: str, port: int) -> ThreadingHTTPServer:
             try:
                 if handler is None:
                     raise HttpError(404, f"No route {self.command} {request.path}")
+                if guard and (refusal := guard(request)):
+                    raise HttpError(403, refusal)
                 status, body = 200, handler(request)
             except HttpError as e:
                 status, body = e.status, {"error": str(e)}
@@ -125,7 +154,7 @@ def _error_text(body: bytes) -> str:
 
 def call(method: str, url: str, body: dict | None = None, timeout: float = 5, headers: dict | None = None) -> dict:
     data = None if body is None else json.dumps(body).encode("utf-8")
-    request = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    request = urllib.request.Request(url, data=data, method=method, headers={**DEFAULT_HEADERS, **(headers or {})})
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
@@ -145,7 +174,7 @@ def put_file(url: str, path: Path, progress: Callable[[int], None], stop: thread
     try:
         conn.putrequest("PUT", parts.path + (f"?{parts.query}" if parts.query else ""))
         conn.putheader("Content-Type", "application/octet-stream")
-        for name, value in (headers or {}).items():
+        for name, value in {**DEFAULT_HEADERS, **(headers or {})}.items():
             conn.putheader(name, value)
         conn.putheader("Content-Length", str(path.stat().st_size))
         conn.endheaders()

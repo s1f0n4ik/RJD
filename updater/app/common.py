@@ -45,6 +45,8 @@ class Config:
     # Сколько ждать итога самообновления службы на платах после раскатки
     upgrade_timeout: float = 300
     version: str = "dev"
+    # id платы мастера: по нему платы узнают своего мастера, а update-master — свою плату
+    master_id: str = ""
     # Подмена адресов плат для проверок: (ip, своя плата) -> базовый URL службы
     board_url_override: Optional[Callable[[str, bool], str]] = None
 
@@ -61,6 +63,12 @@ class Config:
 
     def auth_secret_file(self) -> Path:
         return self.settings_dir() / "auth-secret"
+
+    def owner_file(self) -> Path:
+        # Владельца платы пишет media-center в свой корень данных: последний --varan-root из MC_ARGS, как разбирает ядро
+        args = read_env(self.mc_defaults, "MC_ARGS").strip("'\"")
+        roots = [arg.split("=", 1)[1] for arg in args.split() if arg.startswith("--varan-root=")]
+        return Path(roots[-1] if roots and roots[-1] else "/var/lib/varan") / "config" / "owner.json"
 
     def settings_dir(self) -> Path:
         root = read_env(self.role_dir("master") / ".env", "VARAN_ROOT") or "/var/lib/varan"
@@ -96,6 +104,30 @@ def read_env(path: Path, key: str) -> str:
         if line.startswith(key + "="):
             value = line[len(key) + 1:].strip()
     return value
+
+
+# id платы той же формулой, что device_id в паспорте media-center и id мастера в FastAPI: machine-id и MAC первого физического интерфейса
+def board_id() -> str:
+    def token(path: Path) -> str:
+        words = read_text(path).split()
+        return words[0] if words else ""
+
+    machine = token(Path("/etc/machine-id")) or token(Path("/var/lib/dbus/machine-id"))
+    net = Path("/sys/class/net")
+    try:
+        names = sorted(item.name for item in net.iterdir() if item.name != "lo")
+    except OSError:
+        names = []
+
+    def mac(name: str) -> str:
+        value = token(net / name / "address").replace(":", "")
+        return "" if not value or set(value) == {"0"} else value
+
+    physical = [name for name in names if (net / name / "device").exists()]
+    found = next(filter(None, map(mac, physical)), "") or next(filter(None, map(mac, names)), "")
+    if not machine:
+        return found or "unknown"
+    return f"{machine}-{found}" if found else machine
 
 
 def read_json(path: Path) -> Optional[dict]:

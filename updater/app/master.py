@@ -113,14 +113,20 @@ class Master:
     def probe(self, device: dict) -> dict:
         board = {**device, "online": False, "updater": False, "roles": [], "versions": {}, "prevs": {},
                  "op": None, "disk": None, "updater_version": None, "upgrade": None}
+        owner = None
         try:
             status = call("GET", self.cfg.board_url(device["ip"], False) + "/status", timeout=3)
             board.update(online=True, updater=True, roles=status.get("roles") or [], versions=status.get("versions") or {},
                          prevs=status.get("prev") or {}, op=status.get("op"), disk=status.get("disk"),
                          updater_version=status.get("updater"), upgrade=status.get("upgrade"))
+            owner = status.get("owner")
         except (Unreachable, HttpError):
             board["online"] = self.mc_alive(device["ip"])
         board["master"] = "master" in board["roles"]
+        # Плата другого мастера в раскатку не входит, как офлайн; её роль мастера — не наша плата
+        board["foreign"] = isinstance(owner, dict) and owner.get("id") != self.cfg.master_id
+        if board["foreign"]:
+            board.update(online=False, master=False)
         board["url"] = self.cfg.board_url(device["ip"], board["master"])
         board["version"] = board["versions"].get("minion") or board["versions"].get("master")
         board["prev"] = board["prevs"].get("minion") or board["prevs"].get("master")
@@ -439,7 +445,7 @@ class Master:
             rows.append({"id": b["id"], "name": b["name"], "ip": b["ip"], "url": b["url"], "roles": b["roles"],
                          "master": b["master"], "skipped": not joined, "from": dict(b["versions"]) if joined else {},
                          "to": targets(b) if joined else {}, "updater": b["updater_version"], "steps": steps if joined else None,
-                         "progress": None, "error": None, "lost": False, "restore_error": None})
+                         "progress": None, "error": None, "lost": False, "restore_error": None, "foreign": b.get("foreign", False)})
         self.rollout = {"id": uuid.uuid4().hex, "kind": kind, "phase": "delivery" if kind == "update" else "install",
                         "target": target, "target_label": release_label(target), "from": system["version"],
                         "from_label": system["label"], "started": time.time(), "finished": None, "boards": rows, "events": [],
@@ -515,7 +521,7 @@ class Master:
     def _skipped(self) -> None:
         for row in self.rollout["boards"]:
             if row["skipped"]:
-                self._event(f"«{row['name']}» офлайн, пропущена")
+                self._event(f"«{row['name']}» {'под другим мастером' if row.get('foreign') else 'офлайн'}, пропущена")
 
     def _run_update(self) -> None:
         rows = self._participants()
