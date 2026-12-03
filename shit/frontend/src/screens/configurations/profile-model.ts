@@ -61,7 +61,11 @@ export function paramLabel(path: string): string {
     if (known) return known;
     const cell = /^activeCells\.(\d+)$/.exec(path);
     if (cell) return `Источник ячейки ${Number(cell[1]) + 1}`;
-    return path.replace(/\./g, ' › ');
+    // Элемент списка — по номеру с единицы
+    return path
+        .split('.')
+        .map((part) => (/^\d+$/.test(part) ? `№${Number(part) + 1}` : part))
+        .join(' › ');
 }
 
 export const printable = (value: unknown, path = ''): string =>
@@ -75,9 +79,13 @@ export const printable = (value: unknown, path = ''): string =>
               ? value
                   ? 'Вкл.'
                   : 'Выкл.'
-              : typeof value === 'object'
-                ? JSON.stringify(value)
-                : String(value);
+              : Array.isArray(value) && value.every((item) => item === null || typeof item !== 'object')
+                ? value.length
+                    ? value.map(String).join(', ')
+                    : 'пусто'
+                : typeof value === 'object'
+                  ? JSON.stringify(value)
+                  : String(value);
 
 export interface ProfileChange {
     kind: string;
