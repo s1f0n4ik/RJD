@@ -36,6 +36,8 @@ export interface HeroActions {
     onExport: () => void;
     onVersions: () => void;
     onSave: () => void;
+    // Отбросить несохранённые изменения после версии
+    onDiscard: () => void;
     onPull: () => void;
 }
 
@@ -293,12 +295,13 @@ function PlacesBlock({ places, lock, onSave }: {
 }
 
 // Смена профиля: у каждого профиля своя картинка машины; выбор другого — загрузка
-function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
+function ProfileSwitch({ profiles, empty, current, lock, switchLock, admin, actions }: {
     profiles: Profile[];
     empty: boolean;
     // Тип загруженного профиля с экрана: у старого бэкенда в списке профилей интеграции нет
     current: MachineKind;
     lock: string;
+    switchLock: string;
     admin: boolean;
     actions: HeroActions;
 }) {
@@ -324,7 +327,7 @@ function ProfileSwitch({ profiles, empty, current, lock, admin, actions }: {
                                 <button
                                     className="pf-pop-i"
                                     role="menuitem"
-                                    disabled={profile.active || !!lock}
+                                    disabled={profile.active || !!switchLock}
                                     onClick={() => pick(() => actions.onPick(profile.id))}
                                 >
                                     <span className="pf-thumb">
@@ -525,6 +528,8 @@ export interface HeroProps {
     lock: string;
     // Причина, по которой меню профиля недоступно
     menuLock: string;
+    // Выбор другого профиля: при сбое перехода открыт, это один из выходов из сбоя
+    switchLock: string;
     // Почему профиль нельзя обновить с устройств; пусто — можно
     pullLock: string;
     tone: '' | 'ok' | 'warn' | 'err';
@@ -607,7 +612,7 @@ export function ProfileHero(props: HeroProps) {
                     )}
                     <span className="pf-h-stat-s">{empty ? 'камеры и модули выключены' : props.detail || versionLine}</span>
                     <div className="pf-h-actions">
-                        <ProfileSwitch profiles={props.profiles} empty={empty} current={kind} lock={props.menuLock} admin={props.admin} actions={props.actions} />
+                        <ProfileSwitch profiles={props.profiles} empty={empty} current={kind} lock={props.menuLock} switchLock={props.switchLock} admin={props.admin} actions={props.actions} />
                         <MoreMenu
                             items={[
                                 {
@@ -616,6 +621,13 @@ export function ProfileHero(props: HeroProps) {
                                     hint: none || props.lock || (props.changes ? '' : 'Изменений после версии нет'),
                                     note: props.changes ? `станет v${next}` : 'изменений нет',
                                     onSelect: props.actions.onSave,
+                                },
+                                {
+                                    icon: 'undo',
+                                    label: 'Откатить изменения',
+                                    hint: none || props.lock || (props.changes ? '' : 'Изменений после версии нет'),
+                                    note: props.changes ? `вернуть v${version}` : 'изменений нет',
+                                    onSelect: props.actions.onDiscard,
                                 },
                                 { icon: 'refresh', label: 'Обновить профиль с устройств', hint: none || props.pullLock, onSelect: props.actions.onPull },
                                 { icon: 'list', label: 'Версии профиля', hint: none, count: profile?.versions.length, onSelect: props.actions.onVersions },

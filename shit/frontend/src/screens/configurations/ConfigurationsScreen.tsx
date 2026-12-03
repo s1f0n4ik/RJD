@@ -22,6 +22,7 @@ import { runtimeHealth } from './runtime-health';
 import { useRuntimeState } from './runtime-state';
 import {
     DeleteDialog,
+    DiscardDialog,
     ExportDialog,
     ImportDialog,
     LoadDialog,
@@ -52,6 +53,7 @@ import {
     type ProfileLayout,
     type Source,
     type Workspace,
+    versionNumber,
 } from './library-api';
 import { layoutFromSaved, presetOf } from '../live/model';
 import { CONFIG_SECTIONS, isConfigSection } from './sections';
@@ -113,7 +115,7 @@ function ConfigurationFailure({
     );
 }
 
-type Dialog = 'import' | 'export' | 'load' | 'delete' | 'versions' | 'new' | 'save' | 'pull' | null;
+type Dialog = 'import' | 'export' | 'load' | 'delete' | 'versions' | 'new' | 'save' | 'pull' | 'discard' | 'discard-failed' | null;
 // Модули места, которые профиль может включать у устройства
 const PLACE_MODULES = ['neural', 'birdview'];
 const NO_CARD: MachineCard = { series: '', serial: '', imei: '', tz_offset_min: 180 };
@@ -281,6 +283,8 @@ export default function ConfigurationsScreen() {
                 ? 'Профиль изменился, обновите данные'
                 : '';
     const locked = !!lockReason;
+    // Сбойный переход не держит выбор другого профиля: это один из выходов из сбоя
+    const switchLock = transitioning && (transition.error || transition.phase === 'repairing') && lockReason === 'Идёт загрузка профиля' ? '' : lockReason;
     // Причина, по которой словари не правятся; своя запись в полёте правку не останавливает
     const editLock = busy && lockReason === 'Выполняется операция' ? '' : lockReason;
     const rules = workspace ? profileRules(workspace, draft) : { id: '', settings: null };
@@ -556,11 +560,31 @@ export default function ConfigurationsScreen() {
         setReload((value) => value + 1);
         toast(`Профиль откачен к v${number}`, [unsaved === 'save' ? 'изменения сохранены версией' : '', result.transition ? 'профиль загружается заново' : ''].filter(Boolean).join('; '), 'ok');
     };
+    // «Откатить изменения» у профиля на экране: рабочее состояние снова как его версия; загруженный загружается заново
+    const discardChanges = async () => {
+        if (!profile) return;
+        request.current++;
+        const result = await libraryApi.rollback(profile.id, profile.version_id, 'discard');
+        if (!alive.current) return;
+        if (result.transition) setStatus((previous) => (previous ? { ...previous, transition: result.transition! } : previous));
+        setDialog(null);
+        setReload((value) => value + 1);
+        toast('Изменения откачены', `«${profile.name}» снова как в v${versionNumber(profile)}${result.transition ? '; профиль загружается заново' : ''}`, 'ok');
+    };
+    // То же у цели сбойного перехода: правки отбрасываются, профиль загружается с версии
+    const discardFailed = async () => {
+        if (!transition) return;
+        await configurationsApi.recover('discard', transition.id);
+        if (!alive.current) return;
+        setDialog(null);
+        setReload((value) => value + 1);
+        toast('Изменения откачены', 'Профиль загружается заново', 'ok');
+    };
     const removeVersion = async (versionId: number) => {
         await libraryApi.removeVersion(selected, versionId);
         if (alive.current) setReload((value) => value + 1);
     };
-    const recover = async (action: 'repair' | 'retry', profileId?: string) => {
+    const recover = async (action: 'repair' | 'retry' | 'discard', profileId?: string) => {
         if (!transition) return;
         setBusy(true);
         try {
@@ -755,12 +779,15 @@ export default function ConfigurationsScreen() {
                 </div>
             </div>,
         );
-    // Ход перехода показывает карточка; полоса остаётся только для сбоя и исправления профиля — с кнопками восстановления
-    if (transitioning && (transition.error || repairing))
+    // Ход перехода показывает карточка; полоса остаётся только для сбоя и исправления профиля — с кнопками восстановления.
+    // Другой профиль загружается кнопкой «Сменить профиль»
+    const failedProfile = profiles.find((item) => item.id === transition?.profile_id);
+    const targetChanges = failedProfile?.changes ?? 0;
+    if (transitioning && (transition.error || transition.phase === 'repairing'))
         notices.push(
             <div className={`lb-trans${transition.error ? ' is-fail' : ''}`} role={transition.error ? 'alert' : 'status'} key="transition">
                 <b>
-                    {transition.error ? 'Не удалось загрузить профиль' : 'Загрузка профиля'} «
+                    {transition.error ? 'Не удалось загрузить профиль' : transition.phase === 'repairing' ? 'Исправление профиля' : 'Загрузка профиля'} «
                     {profiles.find((item) => item.id === transition.profile_id)?.name || transition.profile_id}»
                 </b>
                 <div className="steps">
@@ -774,24 +801,22 @@ export default function ConfigurationsScreen() {
                         </span>
                     ))}
                 </div>
-                {(transition.error || repairing) && (
+                {(transition.error || transition.phase === 'repairing') && (
                     <div className="lb-trans-f">
                         {transition.error && <span>{transition.error}</span>}
+                        {transition.phase === 'repairing' && !transition.error && (
+                            <span>Модули остановлены, профиль можно править: поправьте его и нажмите «Перезагрузить»</span>
+                        )}
                         {admin && (
                             <span className="acts">
-                                <button className="btn btn--sm" disabled={busy || dirty} onClick={() => recover('repair')}>
-                                    Исправить профиль
+                                <button className="btn btn--sm" disabled={busy || dirty} onClick={() => recover('retry')}
+                                    data-tip="Загрузить профиль заново">
+                                    Перезагрузить
                                 </button>
-                                <button className="btn btn--sm" disabled={busy || dirty} onClick={() => recover('retry')}>
-                                    Повторить переход
-                                </button>
-                                {transition.previous_profile_id && (
-                                    <button
-                                        className="btn btn--sm"
-                                        disabled={busy || dirty}
-                                        onClick={() => recover('retry', transition.previous_profile_id!)}
-                                    >
-                                        Загрузить прежний профиль
+                                {targetChanges > 0 && (
+                                    <button className="btn btn--sm" disabled={busy || dirty} onClick={() => setDialog('discard-failed')}
+                                        data-tip="Отбросить несохранённые правки (они отмечены жёлтым) и загрузить профиль с его версии">
+                                        Откатить изменения
                                     </button>
                                 )}
                             </span>
@@ -813,6 +838,7 @@ export default function ConfigurationsScreen() {
             admin={admin}
             lock={changesActions.lock}
             menuLock={lockReason}
+            switchLock={switchLock}
             pullLock={!isActive ? 'Только у загруженного профиля' : changesActions.lock}
             tone={empty ? '' : healthTone}
             status={health[1]}
@@ -849,6 +875,7 @@ export default function ConfigurationsScreen() {
                 onExport: () => setDialog('export'),
                 onVersions: () => setDialog('versions'),
                 onSave: () => setDialog('save'),
+                onDiscard: () => setDialog('discard'),
                 onPull: () => setDialog('pull'),
             }}
         />
@@ -1070,6 +1097,27 @@ export default function ConfigurationsScreen() {
             {dialog === 'new' && (
                 <NewProfileDialog current={activeProfile} places={systemPlaces} onClose={() => setDialog(null)} onCreate={createProfile} />
             )}
+            {dialog === 'discard' && profile && (
+                <DiscardDialog
+                    profile={profile}
+                    changes={versionChanges}
+                    count={versionChanges.length}
+                    active={isActive}
+                    onClose={() => setDialog(null)}
+                    onSaveFirst={() => setDialog('save')}
+                    onConfirm={discardChanges}
+                />
+            )}
+            {dialog === 'discard-failed' && failedProfile && (
+                <DiscardDialog
+                    profile={failedProfile}
+                    changes={failedProfile.id === selected ? versionChanges : null}
+                    count={targetChanges}
+                    active
+                    onClose={() => setDialog(null)}
+                    onConfirm={discardFailed}
+                />
+            )}
             {dialog === 'save' && profile && (
                 <SaveVersionDialog profile={profile} changes={versionChanges} onClose={() => setDialog(null)} onSave={saveVersion} />
             )}
@@ -1087,7 +1135,7 @@ export default function ConfigurationsScreen() {
                 <LoadDialog
                     current={activeProfile}
                     target={targetProfile}
-                    disabled={locked || dirty}
+                    disabled={!!switchLock || dirty}
                     onClose={() => setDialog(null)}
                     onConfirm={() => void activate(targetProfile.id)}
                 />

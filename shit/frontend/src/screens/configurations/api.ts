@@ -227,7 +227,7 @@ async function unwrap<T>(res: Response): Promise<T> {
 }
 
 export const configurationsApi = {
-    async recover(action: 'repair' | 'retry', transitionId: string, profileId?: string): Promise<void> {
+    async recover(action: 'repair' | 'retry' | 'discard', transitionId: string, profileId?: string): Promise<void> {
         await unwrap(await fetch(`/api/config/transition/${action}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

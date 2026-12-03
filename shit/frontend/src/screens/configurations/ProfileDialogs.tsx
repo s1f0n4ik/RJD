@@ -908,6 +908,87 @@ export function SaveVersionDialog({
     );
 }
 
+// «Откатить изменения»: несохранённые правки уходят без возврата, профиль возвращается к своей версии
+export function DiscardDialog({
+    profile,
+    changes,
+    count,
+    active,
+    onClose,
+    onSaveFirst,
+    onConfirm,
+}: {
+    profile: Profile;
+    // Список правок есть у открытого профиля; у цели сбоя, открытой не на экране, известно только их число
+    changes: ProfileChange[] | null;
+    count: number;
+    active: boolean;
+    onClose: () => void;
+    // Сохранить версию до отката; во время сбоя профиля сохранение недоступно
+    onSaveFirst?: () => void;
+    onConfirm: () => Promise<void>;
+}) {
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const version = versionNumber(profile);
+    return (
+        <Modal
+            title={`Откатить изменения «${profile.name}»?`}
+            size="mid"
+            onClose={busy ? () => undefined : onClose}
+            footer={
+                <Buttons>
+                    <button className="btn" disabled={busy} onClick={onClose}>
+                        Отмена
+                    </button>
+                    {onSaveFirst && (
+                        <button className="btn" disabled={busy} onClick={onSaveFirst}>
+                            <Icon name="save" size={14} />
+                            Сначала сохранить версию
+                        </button>
+                    )}
+                    <button
+                        className="btn btn--err"
+                        disabled={busy || !count}
+                        onClick={() => {
+                            setBusy(true);
+                            setError('');
+                            onConfirm().catch((failure) => {
+                                setError(message(failure));
+                                setBusy(false);
+                            });
+                        }}
+                    >
+                        <Icon name="undo" size={14} />
+                        {busy ? 'Откат…' : 'Откатить изменения'}
+                    </button>
+                </Buttons>
+            }
+        >
+            <div className="modal-b">
+                <Note icon="warn" warn>
+                    Без сохранения версии эти изменения будут утеряны: вернуть их будет нельзя.
+                </Note>
+                {changes && changes.length ? (
+                    <div className="pf-sect">
+                        <div className="pf-sect-h">
+                            <b>Что будет отменено</b>
+                            <span>изменения после v{version}</span>
+                        </div>
+                        <ChangeRows changes={changes} />
+                    </div>
+                ) : (
+                    <p>Несохранённых изменений после v{version}: {count}.</p>
+                )}
+                <p className="muted">
+                    Профиль вернётся к v{version}{active ? ' и загрузится на машину заново' : ''}.
+                </p>
+                {error && <Failure text={error} />}
+            </div>
+        </Modal>
+    );
+}
+
 type Phase = { kind: 'checking' } | { kind: 'error'; text: string } | { kind: 'none' } | { kind: 'result'; diff: BoardDiff };
 const ITEM_ICON: Record<string, IconName> = { camera: 'cam', neural_config: 'eye', video_stream: 'eye', neural_slot: 'eye', projection: '360', surround_output: '360' };
 
