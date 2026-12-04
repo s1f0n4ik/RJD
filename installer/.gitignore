@@ -1,0 +1,8 @@
+.venv/
+build/
+dist/
+dev-root/
+tools/
+ui/node_modules/
+ui/dist/
+app/vault.bin

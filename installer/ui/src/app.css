@@ -1,0 +1,231 @@
+@import "../../../shit/frontend/src/styles/tokens.css";
+@import "../../../shit/frontend/src/styles/ui.css";
+
+/* Окно приложения на весь экран WebView2 */
+html,body,#root{height:100%}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ia{height:100vh}
+/* ── Окно приложения ── */
+.ia{display:flex;flex-direction:column;height:100%}
+.ia-top{height:var(--top);flex:0 0 var(--top);display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--surface)}
+.ia-mark{display:flex;flex-direction:column;line-height:1.15;margin-right:8px}
+.ia-mark b{font-size:13px;font-weight:700;letter-spacing:-.01em}
+.ia-mark span{font-family:var(--mono);font-size:9.5px;color:var(--fg-3)}
+.ia-src{display:flex;align-items:center;gap:8px;padding:0 10px;height:30px;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--fg-2);background:var(--panel)}
+.ia-src .ico{width:15px;height:15px;color:var(--fg-3)}
+.ia-src b{color:var(--fg);font-weight:600}
+.ia-src.is-warn{border-color:var(--warn-edge)}
+.ia-src.is-warn b{color:var(--warn)}
+.ia-net{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg-3)}
+.ia-net .num{color:var(--fg-2)}
+.ia-body{flex:1;min-height:0;display:flex}
+.ia-main{flex:1;min-width:0;overflow:auto;padding:16px 18px 18px}
+.ia-side{width:376px;flex:0 0 376px;border-left:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;min-height:0}
+.ia-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.ia-head h2{font-size:15px;font-weight:650}
+.ia-head .muted{font-size:12px}
+.ico{width:16px;height:16px;flex:0 0 auto}
+
+/* ── Маршрут изделия: подпись приложения ──
+   Этапы идут по порядку, как станции на перегоне: выполнено — сплошная, текущий — кольцо */
+.route{--c:var(--line-hi);display:flex;align-items:flex-start;gap:0;padding-top:2px}
+.route .st{position:relative;flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:10.5px;color:var(--fg-3);text-align:center;white-space:nowrap}
+.route .st::before{content:'';position:absolute;top:5px;left:calc(-50% + 7px);right:calc(50% + 7px);height:2px;background:var(--line);border-radius:1px}
+.route .st:first-child::before{display:none}
+.route .st.is-done::before,.route .st.is-warn::before,.route .st.is-err::before,.route .st.is-now::before{background:var(--ok-edge)}
+.route .st i{width:12px;height:12px;border-radius:50%;border:2px solid var(--line-hi);background:var(--bg);position:relative;z-index:1}
+.route .st.is-done i{background:var(--ok);border-color:var(--ok)}
+.route .st.is-warn i{background:var(--warn);border-color:var(--warn)}
+.route .st.is-err i{background:var(--err);border-color:var(--err);box-shadow:0 0 8px var(--err)}
+.route .st.is-now i{border-color:var(--acc);background:var(--bg);box-shadow:0 0 0 3px var(--acc-glow)}
+.route .st.is-now{color:var(--acc);font-weight:600}
+.route .st.is-done{color:var(--fg-2)}
+.route .st.is-warn{color:var(--warn)}
+.route .st.is-err{color:var(--err)}
+.route .st.is-off{opacity:.45}
+
+/* Вертикальный маршрут — навигация страницы изделия */
+.vroute{width:232px;flex:0 0 232px;border-right:1px solid var(--line);background:var(--surface);padding:14px 10px;overflow:auto}
+.vroute .back{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-3);padding:4px 8px 12px}
+.vroute .back:hover{color:var(--fg)}
+.vroute .who{padding:0 8px 14px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.vroute .who b{display:block;font-size:15px;font-weight:650}
+.vroute .who span{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.vst{position:relative;display:flex;gap:11px;width:100%;text-align:left;padding:8px 8px 8px 8px;border-radius:9px;border:1px solid transparent;transition:var(--tr-ui)}
+.vst:hover{background:var(--panel)}
+.vst.is-sel{background:var(--panel);border-color:var(--line)}
+.vst .rail{position:relative;width:12px;flex:0 0 12px;display:flex;justify-content:center}
+.vst .rail i{width:12px;height:12px;margin-top:3px;border-radius:50%;border:2px solid var(--line-hi);background:var(--bg);position:relative;z-index:1}
+.vst .rail::after{content:'';position:absolute;top:17px;bottom:-25px;width:2px;background:var(--line)}
+.vst:last-child .rail::after{display:none}
+.vst.is-done .rail i{background:var(--ok);border-color:var(--ok)}
+.vst.is-done .rail::after{background:var(--ok-edge)}
+.vst.is-warn .rail i{background:var(--warn);border-color:var(--warn)}
+.vst.is-err .rail i{background:var(--err);border-color:var(--err)}
+.vst.is-now .rail i{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-glow)}
+.vst .t{display:flex;flex-direction:column;min-width:0}
+.vst .t b{font-size:13px;font-weight:600;color:var(--fg)}
+.vst .t span{font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vst.is-warn .t span{color:var(--warn)}
+.vst.is-err .t span{color:var(--err)}
+.vst.is-now .t span{color:var(--acc)}
+
+/* ── Стенд: изделия ── */
+.prod-list{display:flex;flex-direction:column;gap:10px}
+.prod{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg);padding:12px 14px 12px;transition:var(--tr-ui)}
+.prod:hover{border-color:var(--line-hi)}
+.prod.is-busy{border-color:var(--acc-edge)}
+.prod.is-locked{background:var(--surface)}
+.prod-h{display:flex;align-items:center;gap:10px}
+.prod-h .nm{font-size:14px;font-weight:650}
+.prod-h .sub{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.prod-h .acts{margin-left:auto;display:flex;gap:6px;align-items:center}
+.prod-boards{display:flex;gap:6px;flex-wrap:wrap;margin:9px 0 12px}
+.bchip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;background:var(--input);border:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--fg-2)}
+.bchip .r{font-family:var(--ui);font-size:10.5px;color:var(--fg-3)}
+.bchip.is-err{border-color:var(--err-edge);color:var(--err)}
+.bchip.is-warn{border-color:var(--warn-edge)}
+.ver{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;color:var(--fg-2)}
+.ver .arrow{color:var(--fg-3)}
+.ver .new{color:var(--warn);font-weight:600}
+.prod-note{margin-top:10px;font-size:12px;color:var(--fg-3)}
+.prod-note.is-err{color:var(--err)}
+.prod-note.is-warn{color:var(--warn)}
+.prod .bar{margin-top:10px}
+
+/* Вариант Б: одна таблица плат */
+.tab tbody tr.grp td{height:34px;background:var(--surface);color:var(--fg);font-weight:600;font-size:12.5px}
+.tab tbody tr.grp td .muted{font-weight:400}
+.tab tbody td .route{min-width:260px}
+
+/* ── Новые платы (правая панель) ── */
+.side-h{padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+.side-h h3{font-size:14px;font-weight:650;display:flex;align-items:center;gap:8px}
+.side-h p{font-size:12px;color:var(--fg-3);margin-top:4px;line-height:1.45}
+.side-b{flex:1;overflow:auto;padding:8px}
+.side-f{padding:12px 16px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.nb{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:var(--r);border:1px solid transparent;width:100%;text-align:left;transition:var(--tr-ui)}
+.nb:hover{background:var(--panel)}
+.nb.is-sel{background:var(--acc-bg);border-color:var(--acc-edge)}
+.nb.is-new{animation:nb-in .6s var(--ease-out)}
+@keyframes nb-in{from{background:rgba(var(--acc-rgb),.28)}}
+.cbx{width:16px;height:16px;flex:0 0 16px;border-radius:4px;border:1.5px solid var(--line-hi);display:grid;place-items:center}
+.nb.is-sel .cbx{background:var(--acc);border-color:var(--acc)}
+.nb.is-sel .cbx::after{content:'';width:8px;height:4px;border-left:2px solid #08101f;border-bottom:2px solid #08101f;transform:translateY(-1px) rotate(-45deg)}
+.nb .t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.nb .t b{font-family:var(--mono);font-size:12.5px;font-weight:600}
+.nb .t span{font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nb .master-tag{font-size:10.5px;font-weight:600;color:var(--acc);padding:2px 6px;border-radius:5px;background:var(--acc-bg);border:1px solid var(--acc-edge)}
+.nb.is-bad .t span{color:var(--err)}
+.nb.is-bad{opacity:.7}
+
+/* ── Формы и таблицы окон ── */
+.frm{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+.frm .f{display:flex;flex-direction:column;gap:5px}
+.frm .f>span{font-size:11.5px;color:var(--fg-3)}
+.frm .f.wide{grid-column:1/-1}
+.inp.inp--wide{flex:none}
+.sect-t{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-3);margin:18px 0 8px}
+.sect-t:first-child{margin-top:0}
+.tab.tab--c tbody td{height:42px}
+.tab td .inp{width:130px;flex:none;text-align:left;height:30px}
+.tab td .inp.is-err{border-color:var(--err)}
+.arr{color:var(--fg-3);padding:0 4px}
+.badge-role{font-size:11px;color:var(--fg-2)}
+.badge-role b{color:var(--acc);font-weight:600}
+
+/* Выбор файла выпуска по изделию */
+.upd-row{display:grid;grid-template-columns:200px 1fr 220px;gap:14px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+.upd-row:last-child{border-bottom:none}
+.upd-row .nm{font-weight:600;font-size:13px}
+.upd-row .nm span{display:block;font-family:var(--mono);font-size:11px;color:var(--fg-3);font-weight:400}
+.upd-row .file{font-size:12px;color:var(--fg-2)}
+.upd-row .file b{font-family:var(--mono);font-weight:600;color:var(--fg)}
+.upd-row .file.is-err{color:var(--err)}
+.upd-row .st{font-size:12px;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
+.upd-row .st .bar{align-self:stretch}
+.upd-row .st .muted{font-size:11px}
+
+/* Профили: список и привязка мест */
+.pf-cols{display:grid;grid-template-columns:330px 1fr;gap:16px;align-items:start}
+.pf-list{display:flex;flex-direction:column;gap:4px}
+.pf{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:var(--r);border:1px solid transparent;text-align:left;width:100%}
+.pf:hover{background:var(--panel)}
+.pf.is-sel{background:var(--acc-bg);border-color:var(--acc-edge)}
+.pf b{font-size:13px;font-weight:600}
+.pf span{font-size:11.5px;color:var(--fg-3)}
+.pf .src{font-family:var(--mono);font-size:10.5px}
+.place{display:grid;grid-template-columns:170px 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.place:last-child{border-bottom:none}
+.place .p b{display:block;font-size:13px;font-weight:600}
+.place .p span{font-size:11.5px;color:var(--fg-3)}
+.place .sel{width:100%}
+.place .sel.is-err{border-color:var(--err);color:var(--err)}
+
+/* Проверка */
+.chk-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.chk{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg)}
+.chk.is-err{border-color:var(--err-edge)}
+.chk-h{display:flex;align-items:center;gap:9px;padding:11px 14px;border-bottom:1px solid var(--line)}
+.chk-h b{font-size:13px;font-weight:600}
+.chk-h .spacer{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.chk-r{display:flex;align-items:center;gap:10px;padding:7px 14px;font-size:12.5px;color:var(--fg-2)}
+.chk-r .v{margin-left:auto;font-family:var(--mono);font-size:11.5px;color:var(--fg);text-align:right}
+.chk-r.is-err{color:var(--err)}
+.chk-r.is-err .v{color:var(--err)}
+.chk-r .why{display:block;font-size:11px;color:var(--fg-3);margin-top:2px}
+.mk{width:16px;height:16px;flex:0 0 16px;display:grid;place-items:center;border-radius:50%}
+.mk.ok{color:var(--ok)}
+.mk.err{color:var(--err)}
+.mk.todo{border:1.5px dashed var(--line-hi);width:12px;height:12px;flex-basis:12px;margin:0 2px}
+.mk .ico{width:14px;height:14px}
+
+/* Сводная строка окна изделия */
+.pg-h{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.pg-h h2{font-size:17px;font-weight:650}
+.pg-h p{font-size:12.5px;color:var(--fg-3);margin-top:2px}
+.pg-h .acts{margin-left:auto;display:flex;gap:8px}
+.timer{font-family:var(--mono);font-size:26px;font-weight:600;color:var(--acc);font-variant-numeric:tabular-nums}
+
+/* Очистка: подтверждение номером */
+.wipe-list{display:grid;grid-template-columns:1fr auto;gap:6px 18px;font-size:12.5px;color:var(--fg-2);padding:12px 14px;background:var(--input);border:1px solid var(--line);border-radius:var(--r)}
+.wipe-list .num{color:var(--fg);text-align:right}
+.wipe-keep{margin-top:10px;font-size:12px;color:var(--fg-3)}
+.login{display:flex;flex-direction:column;gap:10px;max-width:320px}
+.lf{display:flex;flex-direction:column;gap:5px}
+.lf>span{font-size:11.5px;color:var(--fg-3)}
+.mk-master{font-size:11px;color:var(--fg-3);padding:2px 4px;border-radius:5px}
+.mk-master:hover{color:var(--acc)}
+/* В таблице маршрут без подписей: этап виден по цвету и подсказке */
+.tab .route .st>span{display:none}
+.tab .route{min-width:220px}
+.vroute .who span{white-space:nowrap}
+/* Только новые платы: список по центру */
+.fresh{max-width:760px;margin:0 auto;padding-top:8px}
+.nb.is-legacy{gap:10px;color:var(--warn)}
+.nb.is-legacy .t span{color:var(--warn)}
+.nb.is-legacy .t b{color:var(--fg)}
+.card>.nb{width:auto}
+
+/* Задание: шаги, ход, журнал */
+.job-steps{list-style:none;display:flex;flex-direction:column;gap:7px}
+.job-steps li{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--fg-3)}
+.job-steps .n{width:20px;height:20px;flex:0 0 20px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line);font-family:var(--mono);font-size:10.5px}
+.job-steps li.is-now{color:var(--fg)}
+.job-steps li.is-now .n{border-color:var(--acc);color:var(--acc);box-shadow:0 0 0 3px var(--acc-glow)}
+.job-steps li.is-done{color:var(--fg-2)}
+.job-steps li.is-done .n{border-color:var(--ok);color:var(--ok)}
+.job-steps li.is-err{color:var(--err)}
+.job-steps li.is-err .n{border-color:var(--err);color:var(--err)}
+.job-steps li.is-skip{opacity:.55}
+.job-log{margin-top:12px;max-height:220px;overflow:auto;padding:10px 12px;background:var(--input);border:1px solid var(--line);border-radius:var(--r);font-family:var(--mono);font-size:11px;line-height:1.5;color:var(--fg-2);white-space:pre-wrap}
+.ico.is-lit{color:var(--warn)}
+.ico.is-bad{color:var(--err)}
+button.ia-src{cursor:pointer;font-family:inherit;font-size:12px}
+button.ia-src:hover{border-color:var(--line-hi)}
+.ia-net .icon-btn{margin-left:6px}
+.pf:disabled{opacity:.5;cursor:not-allowed}
+.place .sel{width:100%}
+a.btn{text-decoration:none}
+.ia-src,.ia-net,.ia-mark{white-space:nowrap}
+.ia-net{min-width:0;overflow:hidden;text-overflow:ellipsis}
