@@ -32,10 +32,9 @@ export function resultText(name: string, result: UseResult): { text: string; ton
 }
 
 // Как плата входит в загруженный профиль: новое устройство или вместо отсутствующего
-export function UseChoice({ value, onChange, renumbered }: {
+export function UseChoice({ value, onChange }: {
     value: UseValue;
     onChange: (value: UseValue) => void;
-    renumbered: boolean;
 }) {
     const { activeProfile } = useSystem();
     const missing = useMissing();
@@ -47,6 +46,8 @@ export function UseChoice({ value, onChange, renumbered }: {
             </div>
         );
     }
+    // Отсутствующих нет — выбирать нечего, плата войдёт в профиль новым устройством
+    if (!missing.length && value.mode === 'new') return null;
     const pick = (mode: UseMode) => onChange({ mode, replace: mode === 'replace' ? value.replace || missing[0]?.id || '' : '' });
     return (
         <div className="use-box">
@@ -68,14 +69,12 @@ export function UseChoice({ value, onChange, renumbered }: {
                     onChange={replace => onChange({ mode: 'replace', replace })}
                 />
             )}
-            <div className="use-note">
-                <Icon name={value.mode === 'replace' ? 'swap' : 'link'} size={15} />
-                <span>
-                    {value.mode === 'new'
-                        ? `Камеры и настройки платы войдут в профиль как есть, несохранёнными правками${renumbered ? '; камеры с занятыми id получат свободные' : ''}`
-                        : 'Плата получит настройки отсутствующего устройства во всех профилях; её прежняя конфигурация заменится'}
-                </span>
-            </div>
+            {value.mode === 'replace' && (
+                <div className="use-note">
+                    <Icon name="swap" size={15} />
+                    <span>Плата получит настройки отсутствующего устройства во всех профилях; её прежняя конфигурация заменится</span>
+                </div>
+            )}
         </div>
     );
 }

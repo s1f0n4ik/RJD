@@ -121,6 +121,11 @@
 .addr-in .inp{width:100%;flex:1;padding-right:104px;text-align:left}
 .addr-in .btn{position:absolute;right:4px;top:4px;min-height:26px;padding:0 10px;font-size:12px;border-color:transparent;background:var(--panel-2)}
 .addr-in .btn:hover{border-color:var(--line-hi)}
+/* Опрос адреса из поля: полоса по нижнему краю поля, список под ним не сдвигается */
+.addr-in .probe-bar{position:absolute;left:8px;right:8px;bottom:1px;background:transparent}
+/* Опрос выбранной в списке платы: точка в карточке мерцает */
+.adc-state .dot.is-wait{background:var(--acc);animation:adc-wait 1.2s ease-in-out infinite}
+@keyframes adc-wait{0%,100%{opacity:.3}50%{opacity:1}}
 
 /* Бегущий индикатор: идёт проба адреса или скан */
 .probe-bar{height:2px;border-radius:1px;background:var(--line);overflow:hidden;position:relative}
@@ -149,7 +154,7 @@
 .found-h{display:flex;align-items:center;gap:8px;padding-bottom:2px}
 .fnd-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;min-height:46px;padding:5px 12px;border:1px solid var(--line-hi);border-radius:var(--r);background:var(--panel-2);text-align:left;transition:border-color var(--t-fast) var(--ease-out),background-color var(--t-fast) var(--ease-out)}
 .fnd-row:hover:not([disabled]){border-color:var(--acc-dim);background:rgba(var(--acc-rgb),.08)}
-.fnd-row.is-sel{border-color:var(--acc);background:rgba(var(--acc-rgb),.13);box-shadow:inset 3px 0 0 var(--acc)}
+.fnd-row.is-sel{border-color:var(--acc);background:rgba(var(--acc-rgb),.13)}
 .fnd-row.is-known{opacity:.6}
 .fnd-main{min-width:0;display:flex;flex-direction:column;gap:1px}
 .fnd-main .nm{font-size:13px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:8px}
@@ -162,7 +167,7 @@
 
 @media (prefers-reduced-motion:reduce){
     .dev-side,.dev-grip,.dev-grip svg,.add-dev-modal{transition:none}
-    .add-dev-card{animation:none}
+    .add-dev-card,.adc-state .dot.is-wait{animation:none}
 }
 
 /* Как устройство входит в профиль: режим, отсутствующее устройство и пояснение */

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Modal } from '../../app/Modal';
 import { Icon } from '../../app/Icons';
 import { devicesApi, type DevicePassport, type ScanResult, type UseResult } from '../../services/devices';
@@ -18,13 +18,20 @@ const REQUIRED = ['config.read', 'config.hold'];
 
 const IP_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 
-const passportName = (passport: DevicePassport): string =>
+const passportName = (passport: DevicePassport | ScanResult): string =>
     passport.hostname?.trim() || passport.ip;
+
+// Опрашиваемая или выбранная плата: адрес и откуда он взят — из поля или из найденных в сети
+interface Target {
+    ip: string;
+    fromList: boolean;
+}
 
 export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProps) {
     const { profileDevices } = useSystem();
     const [ip, setIp] = useState('');
     const [passport, setPassport] = useState<DevicePassport | null>(null);
+    const [target, setTarget] = useState<Target | null>(null);
     const [name, setName] = useState('');
     const [probing, setProbing] = useState(false);
     const [scanning, setScanning] = useState(false);
@@ -34,8 +41,14 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
     // Камеры устройства с id, занятыми на других устройствах, и уже добавленные на других
     const [taken, setTaken] = useState<{ ids: string[]; added: string[] }>({ ids: [], added: [] });
     const [use, setUse] = useState<UseValue>(replace ? { mode: 'replace', replace: replace.id } : { mode: 'new', replace: '' });
+    // Ответ опроса прежней платы, пришедший после выбора другой, не учитывается
+    const probeSeq = useRef(0);
+    // Пока карточка открыта, окно не сжимается при переходе к другой плате
+    const splitRef = useRef<HTMLDivElement>(null);
+    const [minHeight, setMinHeight] = useState<number | undefined>();
 
-    const ipValid = IP_RE.test(ip.trim());
+    const typed = ip.trim();
+    const ipValid = IP_RE.test(typed);
     const busy = probing || scanning || saving;
     // Старая плата без списка возможностей проверена мастером запросами; null — не известно
     const caps = passport?.capabilities ?? null;
@@ -46,27 +59,34 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
     const present = (id: string, known: boolean) => known && (!profileDevices || id in profileDevices);
     const already = !!passport && present(passport.id, passport.known);
     const presentLabel = profileDevices ? 'уже в профиле' : 'уже в машине';
+    // Карточка платы открывается справа, пока плату опрашивают или она выбрана
+    const card = probing || !!passport;
 
-    const take = (device: DevicePassport) => {
-        setPassport(device);
-        setIp(device.ip);
-        setName(passportName(device));
-        setError(null);
-    };
-
-    const probe = async (address = ip.trim()) => {
+    // Плата из списка найденных видна в карточке сразу по данным скана, опрос её дополняет; адрес в поле не вписывается
+    const probe = async (address: string, preview?: ScanResult) => {
+        const seq = ++probeSeq.current;
+        const split = splitRef.current;
+        if (card && split) setMinHeight(height => Math.max(height ?? 0, split.offsetHeight));
+        if (preview) setIp('');
+        setTarget({ ip: address, fromList: !!preview });
         setProbing(true);
         setError(null);
-        setPassport(null);
         setTaken({ ids: [], added: [] });
+        setPassport(preview ? { ...preview, capabilities: null } : null);
+        if (preview) setName(passportName(preview));
         try {
             const { device, conflicts = [], duplicates = [] } = await devicesApi.probe(address);
-            take(device);
+            if (seq !== probeSeq.current) return;
+            setPassport(device);
+            setName(passportName(device));
             setTaken({ ids: conflicts, added: duplicates });
         } catch (e) {
+            if (seq !== probeSeq.current) return;
+            setPassport(null);
+            setTarget(null);
             setError(e instanceof Error ? e.message : 'Устройство не ответило');
         } finally {
-            setProbing(false);
+            if (seq === probeSeq.current) setProbing(false);
         }
     };
 
@@ -107,10 +127,12 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
     };
 
     const canAdd = !!passport && !already && !!name.trim() && !busy && !outdated && (use.mode !== 'replace' || !!use.replace);
-    // Карточка платы открывается справа, пока плату опрашивают или она выбрана
-    const card = probing || !!passport;
     const closeCard = () => {
+        probeSeq.current++;
+        setProbing(false);
         setPassport(null);
+        setTarget(null);
+        setMinHeight(undefined);
         setTaken({ ids: [], added: [] });
     };
 
@@ -128,25 +150,26 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                 </>
             }
         >
-            <div className="add-dev-split">
+            <div className="add-dev-split" ref={splitRef} style={card && minHeight ? { minHeight } : undefined}>
             <div className="modal-b add-dev">
                 <div className="addr">
                     <span className="fcap">Адрес устройства</span>
                     <div className="addr-in">
                         <input
                             className="inp mono"
-                            placeholder="192.168.1.102"
+                            placeholder={target?.fromList ? target.ip : '192.168.1.102'}
                             value={ip}
                             autoFocus
-                            disabled={probing}
                             onChange={e => setIp(e.target.value)}
-                            onKeyDown={e => { if (e.key === 'Enter' && ipValid && !busy) void probe(); }}
+                            onKeyDown={e => { if (e.key === 'Enter' && ipValid && !busy) void probe(typed); }}
                         />
-                        <button className="btn" disabled={!ipValid || busy} onClick={() => void probe()}>
-                            {probing ? 'Опрос…' : 'Проверить'}
-                        </button>
+                        {typed && (
+                            <button className="btn" disabled={!ipValid || busy} onClick={() => void probe(typed)}>
+                                {probing && !target?.fromList ? 'Опрос…' : 'Проверить'}
+                            </button>
+                        )}
+                        {probing && !target?.fromList && <div className="probe-bar"><i /></div>}
                     </div>
-                    {probing && <div className="probe-bar"><i /></div>}
                 </div>
 
                 {error && (
@@ -158,7 +181,7 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                 {found === null ? (
                     <>
                         <div className="divider">или</div>
-                        <button className="btn btn--wide" disabled={busy} onClick={scan}>
+                        <button className="btn btn--wide" disabled={scanning || saving} onClick={scan}>
                             <Icon name="search" size={15} />
                             {scanning ? 'Скан…' : (
                                 <span className="seps"><span>Найти в сети</span><span>порт 7777</span></span>
@@ -171,7 +194,7 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                         <div className="found-h">
                             <span className="eyebrow">Найдено в сети</span>
                             <span className="tag">{found.length}</span>
-                            <button className="btn btn--sm spacer" disabled={busy} onClick={scan}>
+                            <button className="btn btn--sm spacer" disabled={scanning || saving} onClick={scan}>
                                 {scanning ? 'Скан…' : 'Повторить'}
                             </button>
                         </div>
@@ -183,18 +206,20 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                             </div>
                         )}
                         {found.map(item => {
-                            const selected = passport?.id === item.id;
+                            const selected = target?.ip === item.ip;
+                            const inside = present(item.id, item.known);
                             return (
                                 <button
                                     key={item.id}
-                                    className={`fnd-row${selected ? ' is-sel' : ''}${present(item.id, item.known) ? ' is-known' : ''}`}
-                                    disabled={present(item.id, item.known) || busy}
-                                    onClick={() => void probe(item.ip)}
+                                    className={`fnd-row${selected ? ' is-sel' : ''}${inside ? ' is-known' : ''}`}
+                                    disabled={inside || scanning || saving}
+                                    aria-pressed={selected}
+                                    onClick={() => { if (!selected) void probe(item.ip, item); }}
                                 >
                                     <span className="fnd-main">
                                         <span className="nm">
                                             {item.hostname || item.ip}
-                                            {present(item.id, item.known) && <span className="tag tag--xs">{presentLabel}</span>}
+                                            {inside && <span className="tag tag--xs">{presentLabel}</span>}
                                         </span>
                                         <span className="sub">
                                             <span className="seps">
@@ -207,7 +232,7 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                                     </span>
                                     <span className="fnd-right">
                                         <span className="tag">{item.version ?? '—'}</span>
-                                        {!present(item.id, item.known) && (item.owner
+                                        {!inside && (item.owner
                                             ? <span className="tag is-err">у другого мастера</span>
                                             : <span className="tag is-ok">новое</span>)}
                                     </span>
@@ -224,16 +249,16 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                         <span className="adc-ico"><Icon name="dev" size={18} /></span>
                         <div className="adc-t">
                             <span className="fcap">Карточка платы</span>
-                            {passport && !probing
+                            {passport
                                 ? <b>{passportName(passport)}</b>
                                 : <span className="skel" style={{ width: 140 }} />}
                         </div>
-                        <button className="x" onClick={closeCard} disabled={probing} aria-label="Закрыть карточку платы">
+                        <button className="x" onClick={closeCard} aria-label="Закрыть карточку платы">
                             <Icon name="x" size={14} />
                         </button>
                     </div>
 
-                    {probing || !passport ? (
+                    {!passport ? (
                         <div className="pass-g is-skel">
                             <span className="k">Адрес</span><span className="v"><span className="skel" style={{ width: '50%' }} /></span>
                             <span className="k">Идентификатор</span><span className="v"><span className="skel" /></span>
@@ -243,8 +268,9 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                     ) : (
                         <>
                             <div className="adc-state">
-                                <span className={`dot ${passport.owner ? 'err' : 'ok'}`} />
-                                <span>на связи</span>
+                                {probing
+                                    ? <><span className="dot is-wait" /><span>опрос платы…</span></>
+                                    : <><span className={`dot ${passport.owner ? 'err' : 'ok'}`} /><span>на связи</span></>}
                                 {already && <span className="tag is-warn tag--xs spacer">{presentLabel}</span>}
                             </div>
                             {passport.owner && !already && (
@@ -309,7 +335,7 @@ export function AddDeviceModal({ onClose, onAdded, replace }: AddDeviceModalProp
                                 </div>
                             )}
                             {!already && !outdated && (
-                                <UseChoice value={use} onChange={setUse} renumbered={taken.ids.length > 0} />
+                                <UseChoice value={use} onChange={setUse} />
                             )}
                         </>
                     )}
