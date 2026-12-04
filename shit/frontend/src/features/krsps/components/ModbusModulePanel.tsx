@@ -526,7 +526,10 @@ const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dic
               <div className="form mb-lim-row" style={{ marginTop: 14 }}>
                 <NumField cap="Адрес" value={slave.address} min={1} max={247} width={76} disabled={busy} onCommit={(v) => onSave({ slave: v })} onError={setFormError} />
                 <NumField cap="Идентификатор" value={slave.device_id} min={0} max={65535} width={108} disabled={busy} onCommit={(v) => onSave({ device_id: v })} onError={setFormError} />
-                <NumField cap="Версия" value={slave.version} min={0} max={65535} width={76} disabled={busy} onCommit={(v) => onSave({ version: v })} onError={setFormError} />
+                <div className="fc" style={{ flex: '0 0 96px' }} data-tip={`Номер выпуска системы, задаётся при сборке. В регистре 0x1001 — ${slave.version}`}>
+                  <span className="cap">Версия</span>
+                  <span className="mb-ro">{slave.release || '—'}</span>
+                </div>
                 {slave.max_records != null && (
                   <>
                     <span className="vsep" />
@@ -563,7 +566,7 @@ const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dic
                 <div key={i} className={`mb-reg${i === 6 ? ' is-live' : ''}`}>
                   <span className="a">0x{hex(0x1000 + i)}</span>
                   <span className="v">{v}</span>
-                  <span className="c">{BLOCK_CAPS[i]}</span>
+                  <span className="c">{i === 1 && slave.release ? `версия ${slave.release}` : BLOCK_CAPS[i]}</span>
                   {i === 6 && queue.visible > v && <span className="mb-q">в очереди {formatInt(queue.visible)}</span>}
                 </div>
               ))}

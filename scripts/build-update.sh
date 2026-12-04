@@ -269,15 +269,14 @@ done
 # ========== Ядро ==========
 
 MC_BUILD_DIR="$BUILD_ROOT/media-center"
-MC_VERSION="$(sed -n 's/^project(media-center VERSION \([0-9.]*\).*/\1/p' "$REPO_ROOT/media-center/CMakeLists.txt")"
-[[ -n "$MC_VERSION" ]] || die "не нашёл версию в media-center/CMakeLists.txt"
-MC_VERSION="$MC_VERSION+$DEB_SUFFIX"
+# Ядро собирается с номером выпуска: его показывают «Устройства»; у пакета к номеру добавлены время и коммит
+MC_VERSION="${NUMBER%-dirty}+$DEB_SUFFIX"
 
 echo "==> Сборка ядра Release в $MC_BUILD_DIR (-j$MC_JOBS)"
 (
 	set +u
 	source /opt/gstreamer-1.28/env.sh
-	cmake -S "$REPO_ROOT/media-center" -B "$MC_BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+	cmake -S "$REPO_ROOT/media-center" -B "$MC_BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DVARAN_VERSION="$NUMBER"
 	nice cmake --build "$MC_BUILD_DIR" -j"$MC_JOBS"
 )
 

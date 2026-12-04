@@ -79,6 +79,9 @@ services:
       dockerfile: Dockerfile
     container_name: message-gateway
     network_mode: host
+    # Номер выпуска (NUMBER из .env роли) — регистр 0x1001 АС КРСПС
+    environment:
+      VARAN_RELEASE: ${NUMBER:-}
     command: [
       "--rest-port", "9090", "--grpc-port", "50051", "--heartbeat", "5",
       # Шина: интерфейс поднимается на хосте заранее

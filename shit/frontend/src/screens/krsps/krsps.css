@@ -230,6 +230,8 @@
 .mb-fold summary .seps{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--fg-2)}
 .mb-fold .msg-b{gap:16px}
 .mb-retry{margin-left:auto;font-family:var(--mono);font-size:11px;opacity:.85}
+/* Значение не настраивается здесь (номер выпуска): рамка пунктиром вместо поля ввода */
+.mb-ro{display:flex;align-items:center;height:34px;box-sizing:border-box;padding:0 10px;border:1px dashed var(--line-hi);border-radius:var(--r);font-family:var(--mono);font-size:12.5px;color:var(--fg-2);white-space:nowrap}
 .mb-regs{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px}
 .mb-reg{display:flex;flex-direction:column;gap:3px;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--input);min-width:0}
 .mb-reg .a{font-family:var(--mono);font-size:9.5px;color:var(--fg-3)}

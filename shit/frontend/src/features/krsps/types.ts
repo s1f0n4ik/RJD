@@ -264,8 +264,9 @@ export interface GwModbusExchange {
 
 // Модуль Modbus RTU Искры; age_ms = -1 — событий ещё не было
 export interface GwModbusModule extends Omit<GwModule, 'log'> {
-  // limit_records — 0x1006 не больше max_records; у шлюза без ограничения полей нет
-  slave: { address: number; device_id: number; version: number; limit_records?: boolean; max_records?: number };
+  // limit_records — 0x1006 не больше max_records; у шлюза без ограничения полей нет.
+  // version — значение 0x1001 из номера выпуска release (1.0.1 → 10001); у прежнего шлюза release нет
+  slave: { address: number; device_id: number; version: number; release?: string; limit_records?: boolean; max_records?: number };
   master: { online: boolean; age_ms: number };
   // Значения 0x1000–0x1006; 0x1006 — отправленное ведущему, настоящее — queue.visible
   block: number[];
@@ -372,7 +373,6 @@ export interface GwModbusConfigPatch {
   stop_bits?: number;
   slave?: number;
   device_id?: number;
-  version?: number;
   limit_records?: boolean;
   max_records?: number;
   enabled?: boolean;

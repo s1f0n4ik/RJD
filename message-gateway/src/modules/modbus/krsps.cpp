@@ -35,6 +35,28 @@ namespace gateway {
             return start < to && from < start + count;
         }
 
+        // Номер выпуска системы из окружения (NUMBER роли: «1.0.1», у сборки из незакоммиченного дерева «1.0.1-dirty»)
+        const std::string& release_name() {
+            static const std::string name = [] {
+                const char* env = std::getenv("VARAN_RELEASE");
+                return std::string(env ? env : "");
+            }();
+            return name;
+        }
+
+        // Регистр 0x1001: мажор×10000 + минор×100 + патч, 1.0.1 → 10001. Нет номера или он вне 0.0.0–6.55.35 — 0
+        std::uint16_t release_code() {
+            static const std::uint16_t code = [] {
+                unsigned major = 0, minor = 0, patch = 0;
+                if (std::sscanf(release_name().c_str(), "%u.%u.%u", &major, &minor, &patch) != 3 || minor > 99 || patch > 99) {
+                    return std::uint16_t{ 0 };
+                }
+                const unsigned value = major * 10000 + minor * 100 + patch;
+                return static_cast<std::uint16_t>(value > 0xFFFF ? 0 : value);
+            }();
+            return code;
+        }
+
         // Значение 0x1006: записей в очереди, при ограничении не больше максимума
         std::uint16_t reported_count(std::size_t visible, const FModbusConfig& cfg) {
             const std::size_t limit = cfg.limit_records ? static_cast<std::size_t>(cfg.max_records) : 65535;
@@ -150,7 +172,7 @@ namespace gateway {
         const std::uint16_t reported = reported_count(visible, cfg);
         // Идентификатор, версия, длина записи, регистров окна, регистров команд, регистров состояния, записей, состояние
         std::vector<std::uint16_t> block{
-            static_cast<std::uint16_t>(cfg.device_id), static_cast<std::uint16_t>(cfg.version), record_length(),
+            static_cast<std::uint16_t>(cfg.device_id), release_code(), record_length(),
             static_cast<std::uint16_t>(UModbusQueue::WINDOW), COMMAND_REGS,
             static_cast<std::uint16_t>(std::max<std::size_t>(states.size(), 1)), reported };
         for (const auto& s : states) {
@@ -341,11 +363,12 @@ namespace gateway {
 
         auto& slave = m["slave"].as_object();
         slave["device_id"] = cfg.device_id;
-        slave["version"] = cfg.version;
+        slave["version"] = release_code();
+        slave["release"] = release_name();
         slave["limit_records"] = cfg.limit_records;
         slave["max_records"] = cfg.max_records;
 
-        m["block"] = json::array{ cfg.device_id, cfg.version, record_length(), UModbusQueue::WINDOW, COMMAND_REGS,
+        m["block"] = json::array{ cfg.device_id, release_code(), record_length(), UModbusQueue::WINDOW, COMMAND_REGS,
             std::max<std::size_t>(states.size(), 1), reported_count(snap.visible, cfg) };
 
         json::array registers;

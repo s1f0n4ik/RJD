@@ -9,6 +9,6 @@ namespace version
     inline constexpr int minor = @PROJECT_VERSION_MINOR@;
     inline constexpr int patch = @PROJECT_VERSION_PATCH@;
 
-    inline constexpr std::string_view string = "@PROJECT_VERSION@";
+    inline constexpr std::string_view string = "@VARAN_VERSION@";
 } // version
 } // varan

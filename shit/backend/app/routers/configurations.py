@@ -226,7 +226,7 @@ def source_status(result: dict, sources: dict) -> None:
                     message["id"] = "—"
         elif module["id"] == "modbus":
             module["slave"].update({("address" if key == "slave" else key): source[key]
-                                    for key in ("slave", "device_id", "version", "limit_records", "max_records") if key in source})
+                                    for key in ("slave", "device_id", "limit_records", "max_records") if key in source})
 
 
 def merge(source: dict, patch: dict) -> dict:

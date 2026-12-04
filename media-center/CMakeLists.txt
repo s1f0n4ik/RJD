@@ -1,7 +1,18 @@
 # CMakeLists.txt для media-center с GStreamer 1.28
 
 cmake_minimum_required(VERSION 3.18)
-project(media-center VERSION 1.1.0 LANGUAGES C CXX)
+
+# Версия ядра — номер выпуска системы: её показывают «Устройства». Сборка из репозитория читает VERSION в его корне,
+# сборка залитых на плату исходников и выпуск передают номер через -DVARAN_VERSION (у выпуска из грязного дерева — 1.0.1-dirty)
+if(NOT VARAN_VERSION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" VARAN_VERSION LIMIT_COUNT 1)
+    string(STRIP "${VARAN_VERSION}" VARAN_VERSION)
+endif()
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" VARAN_VERSION_NUMBER "${VARAN_VERSION}")
+if(NOT VARAN_VERSION_NUMBER)
+    message(FATAL_ERROR "Нет номера выпуска: передайте -DVARAN_VERSION=1.2.3 или соберите из репозитория с файлом VERSION")
+endif()
+project(media-center VERSION ${VARAN_VERSION_NUMBER} LANGUAGES C CXX)
 
 # Стандарт C++
 set(CMAKE_CXX_STANDARD 20)
