@@ -1,0 +1,15 @@
+[Unit]
+Description=VARAN first boot: own machine-id and keys, root partition over the whole disk
+# Ключи и machine-id нужны раньше SSH, туннеля и сети
+After=local-fs.target systemd-machine-id-commit.service
+Before=ssh.service wstunnel.service NetworkManager.service docker.service
+ConditionPathExists=!/var/lib/varan-image/firstboot.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/varan-firstboot
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
