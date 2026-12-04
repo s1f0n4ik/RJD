@@ -369,6 +369,19 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     async def put_auto_update(machine_id: int, body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:
         return {"machine": fleet_call(fleet.set_auto_update, machine_id, admin, body.on)}
 
+    # Автообновление всего парка одной операцией и настройка для новых карточек
+    @router.get("/fleet/auto-update")
+    async def get_fleet_auto_update(admin: dict = Depends(current_admin)) -> dict:
+        return {"new": fleet.auto_update_new()}
+
+    @router.put("/fleet/auto-update")
+    async def put_fleet_auto_update(body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"changed": fleet_call(fleet.set_fleet_auto_update, admin, body.on)}
+
+    @router.put("/fleet/auto-update-new")
+    async def put_auto_update_new(body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:
+        return {"new": fleet_call(fleet.set_auto_update_new, admin, body.on)}
+
     @router.post("/machines/{machine_id}/card-request")
     async def answer_card_request(machine_id: int, body: CardRequestBody, admin: dict = Depends(current_admin)) -> dict:
         return {"machine": fleet_call(fleet.resolve_request, machine_id, admin, body.at, body.accept)}

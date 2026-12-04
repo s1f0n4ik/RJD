@@ -6,7 +6,8 @@ import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
 import { api, ApiError } from '../api';
 import { useFleet } from '../fleet';
-import { crd, date, frameUrl, sizeText, type FleetDetection, type FramesStorage } from '../model';
+import { crd, date, frameUrl, plural, sizeText, type FleetDetection, type FramesStorage } from '../model';
+import { machineTitle } from './garland';
 import { useAlive } from './parts';
 
 // Журнал парка (C3, ADR 0010): закрытые обнаружения всех машин, новые сверху. Картинка записи (C6) — главный кадр с рамкой,
@@ -104,14 +105,32 @@ function StorageModal({ storage, onClose, onDone }: { storage: FramesStorage; on
     );
 }
 
-function StorageLine({ storage, onEdit }: { storage: FramesStorage | null; onEdit: () => void }) {
-    if (!storage) return null;
+// Сводка вверху журнала: обнаружения парка за сутки (из снимков машин), за выбранный период, классы — быстрый фильтр, хранилище
+function Summary({ page, period, cls, onClass, storage, onStorage }:
+    { page: Page | null; period: string; cls: string; onClass: (c: string) => void; storage: FramesStorage | null; onStorage: () => void }) {
+    const { machines } = useFleet();
+    const day = machines.reduce((sum, m) => sum + (m.det.day ?? 0), 0);
+    const last = machines.flatMap(m => m.det.last).sort((a, b) => b.at - a.at)[0];
+    const share = storage && storage.limit_gb ? Math.min(100, (storage.used / (storage.limit_gb * 2 ** 30)) * 100) : null;
     return (
-        <span className="sm-storage">
-            {storage.problem ? <span className="sm-warn" title={storage.dir}><Icon name="warn" size={14} />Картинки не принимаются: {storage.problem}</span>
-                : <span className="muted" title={storage.dir}>Картинки: {sizeText(storage.used)}{storage.limit_gb ? ` из ${storage.limit_gb} ГБ` : ''}</span>}
-            <button className="btn btn--sm btn--ghost" onClick={onEdit}>Хранилище</button>
-        </span>
+        <section className="sm-dsum">
+            <div className="sm-big"><small>За сутки</small><b>{day}</b><span>{last ? `последнее ${last.t}` : 'по снимкам машин'}</span></div>
+            <div className="sm-big"><small>{PERIODS.find(p => p.value === period)?.label.replace(/^за /, 'За ') ?? 'За период'}</small><b>{page ? page.total : '—'}</b><span>в журнале сервера</span></div>
+            <div className="sm-dcls">
+                {(page?.classes ?? []).map(c => (
+                    <button key={c} className={`tag${cls === c ? ' is-acc' : ''}`} onClick={() => onClass(cls === c ? '' : c)}>{c}</button>
+                ))}
+            </div>
+            {storage ? (
+                <div className="sm-dstore">
+                    <div className="row"><Icon name="img" size={14} />Картинки журнала
+                        <span className="num">{sizeText(storage.used)}{storage.limit_gb ? ` из ${storage.limit_gb} ГБ` : ''}</span></div>
+                    {share != null ? <div className="bar sm"><i className={share >= 90 ? 'is-warn' : ''} style={{ width: `${share}%` }} /></div> : null}
+                    <div className="row">{storage.problem ? <span className="sm-warn">Не принимаются: {storage.problem}</span> : <span className="muted" title={storage.dir}>хранятся {page?.days ?? 365} дней</span>}
+                        <button className="btn btn--sm btn--ghost" onClick={onStorage}>Хранилище</button></div>
+                </div>
+            ) : null}
+        </section>
     );
 }
 
@@ -169,50 +188,52 @@ export function Detections() {
     return (
         <section className="screen">
             <div className="sm-scroll">
-                <section className="sm-panel">
-                    <div className="sm-panel-h sm-journal-h">
-                        <h3>Обнаружения парка</h3>
-                        {page ? <span className="muted num">{page.total}</span> : null}
-                        <StorageLine storage={storage} onEdit={() => setEditing(true)} />
+                <div className="sm-cpage">
+                    <Summary page={page} period={period} cls={cls} onClass={setCls} storage={storage} onStorage={() => setEditing(true)} />
+                    <div className="sm-dfilters">
+                        <div className="seg" role="group" aria-label="Период">
+                            {PERIODS.map(p => (
+                                <button key={p.value} className={period === p.value ? 'is-on' : ''} aria-pressed={period === p.value} onClick={() => setPeriod(p.value)}>
+                                    {p.label.replace(/^за /, '').replace(/^./, c => c.toUpperCase())}</button>
+                            ))}
+                        </div>
+                        <Select value={machine} onChange={setMachine} className="sm-audit-sel"
+                            options={[{ value: '', label: 'Все машины' }, ...machines.map(m => ({ value: String(m.id), label: machineTitle(m) }))]} />
+                        <Select value={cls} onChange={setCls} className="sm-audit-sel" options={option(page?.classes, 'Все классы')} />
+                        <Select value={zone} onChange={setZone} className="sm-audit-sel" options={option(page?.zones, 'Все зоны')} />
                         <span className="spacer" />
                         {failed ? <button className="btn btn--sm btn--ghost sm-warn" onClick={() => void load()}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
-                        <Select value={machine} onChange={setMachine} className="sm-audit-sel"
-                            options={[{ value: '', label: 'все машины' }, ...machines.map(m => ({ value: String(m.id), label: m.name }))]} />
-                        <Select value={period} onChange={setPeriod} className="sm-audit-sel" options={PERIODS} />
-                        <Select value={cls} onChange={setCls} className="sm-audit-sel" options={option(page?.classes, 'все классы')} />
-                        <Select value={zone} onChange={setZone} className="sm-audit-sel" options={option(page?.zones, 'все зоны')} />
+                        {page ? <span className="sm-count">{page.total} {plural(page.total, 'запись', 'записи', 'записей')}</span> : null}
                     </div>
-                    <table className="tab">
-                        <thead><tr><th className="sm-thumb-col">Кадр</th><th>Время</th><th>Машина</th><th>Класс</th><th>Зона</th><th className="c-hide">Камера</th><th className="c-hide">Координаты</th><th>Оценка</th></tr></thead>
-                        <tbody>
-                            {items === null ? <tr><td colSpan={8}>{failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />}</td></tr>
-                                : !items.length ? (
-                                    <tr><td colSpan={8} className="muted">
-                                        Обнаружений нет. Машины присылают закрытые обнаружения сами; сервер хранит их {page?.days ?? 365} дней.
-                                    </td></tr>
-                                ) : items.map(d => {
-                                    const verdict = VERDICT[d.verdict] ?? VERDICT.unverified;
-                                    return (
-                                        <tr key={`${d.machine_id}:${d.id}:${d.started_at}`} className="sm-click" onClick={() => navigate(`/machines/${d.machine_id}`)}>
-                                            <td className="sm-thumb-col"><FrameThumb d={d} onOpen={setOpen} /></td>
-                                            <td className="src">{detectionTime(d)}</td>
-                                            <td className="nm">{d.machine}</td>
-                                            <td><ClassTag d={d} /></td>
-                                            <td><ZoneTag d={d} /></td>
-                                            <td className="c-hide">{d.camera || '—'}</td>
-                                            <td className="c-hide mono">{d.lat != null && d.lon != null ? `${crd(d.lat)}, ${crd(d.lon)}` : <span className="muted">нет</span>}</td>
-                                            <td className={verdict.cls} title={d.verdict_note || undefined}>{verdict.text}</td>
-                                        </tr>
-                                    );
-                                })}
-                        </tbody>
-                    </table>
-                    {more && items?.length ? (
-                        <div style={{ padding: 10, textAlign: 'center' }}>
-                            <button className="btn btn--sm btn--ghost" onClick={() => void load(items[items.length - 1])}>Показать ещё</button>
+                    <section className="sm-cp">
+                        <div className="sm-cp-h"><h3>Журнал</h3><span className="end">обновляется сам</span></div>
+                        <p className="sm-cp-d">Закрытые обнаружения всех машин, новые сверху. Строка открывает карточку машины, кадр — крупно.</p>
+                        <div className="sm-cp-b sm-dlist">
+                            {items === null ? (failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />)
+                                : !items.length ? <span className="muted">Обнаружений нет. Машины присылают закрытые обнаружения сами; сервер хранит их {page?.days ?? 365} дней.</span>
+                                    : items.map(d => {
+                                        const verdict = VERDICT[d.verdict] ?? VERDICT.unverified;
+                                        const end = d.ended_at && d.ended_at - d.started_at >= 1000 ? `${Math.round((d.ended_at - d.started_at) / 1000)} с` : '';
+                                        return (
+                                            <div key={`${d.machine_id}:${d.id}:${d.started_at}`} className="sm-drow" role="link" tabIndex={0}
+                                                onClick={() => navigate(`/machines/${d.machine_id}`)} onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate(`/machines/${d.machine_id}`); }}>
+                                                <span className="fr" onClick={e => e.stopPropagation()}><FrameThumb d={d} onOpen={setOpen} /></span>
+                                                <span className="t"><b>{new Date(d.started_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</b>
+                                                    <small>{date(d.started_at)}{end ? ` · ${end}` : ''}</small></span>
+                                                <span className="m"><b>{d.machine}</b><small>{d.camera || 'камера неизвестна'}</small></span>
+                                                <span className="tags"><ClassTag d={d} /><ZoneTag d={d} /></span>
+                                                <span className="crd">{d.lat != null && d.lon != null ? `${crd(d.lat)}, ${crd(d.lon)}` : <span className="muted">нет координат</span>}</span>
+                                                <span className={`sm-verdict ${verdict.cls}`} title={d.verdict_note || undefined}>{verdict.text}</span>
+                                            </div>
+                                        );
+                                    })}
                         </div>
-                    ) : null}
-                </section>
+                        {more && items?.length ? (
+                            <div className="sm-cp-f"><span className="muted">Показано {items.length}{page ? ` из ${page.total}` : ''}</span><span className="spacer" />
+                                <button className="btn btn--sm" onClick={() => void load(items[items.length - 1])}>Показать ещё {PAGE}</button></div>
+                        ) : null}
+                    </section>
+                </div>
             </div>
             {open ? <FrameModal d={open} onClose={() => setOpen(null)} /> : null}
             {editing && storage ? <StorageModal storage={storage} onClose={() => setEditing(false)}

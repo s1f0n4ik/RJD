@@ -9,10 +9,11 @@ import mptArt from '../assets/machines/mpt-iso.webp';
 
 // Изометрия машины по виду (как картинки машин на платах): своя у РСМ-2000 и у Искры (АС-01), у остальных — чертёж МПТ.
 // Вид — из карточки; без него — по профилю
-export const artFor = (m: Machine) => {
-    const kind = (m.series || m.profile.id || '').toLowerCase();
+export const artOf = (series: string, profileId?: string | null) => {
+    const kind = (series || profileId || '').toLowerCase();
     return /рсм|rsm/.test(kind) ? rsmArt : /ас-?01|искра|iskra|ac-?01/.test(kind) ? acArt : mptArt;
 };
+export const artFor = (m: Machine) => artOf(m.series, m.profile.id);
 
 // Имя машины: у карточки на сервере — вид и заводской номер, иначе имя, которое ввели при приёме
 const carded = (m: Machine) => !!(m.api.card && m.series && m.serial);

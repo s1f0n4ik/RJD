@@ -5,6 +5,7 @@ import { useToast } from '@rjd/app/Toast';
 import { api, ApiError } from '../api';
 import { useFleet } from '../fleet';
 import { crd, DAY, dotTone, dur, plural, profileText, when, type ApiRequest, type AuditItem, type Machine } from '../model';
+import { artOf } from './garland';
 import { CloseButton, Drawer, useAlive, useSerialLoad } from './parts';
 
 const ago = (ms: number) => `${dur(Math.max(0, Date.now() - ms))} назад`;
@@ -23,12 +24,6 @@ const REASONS: Record<string, string> = {
     'Machine not found': 'Карточку удалили',
 };
 const reason = (err: unknown) => (err instanceof ApiError ? REASONS[err.detail] ?? err.detail : 'Сервер не ответил');
-
-function Pos({ r }: { r: ApiRequest }) {
-    const p = r.identity.position;
-    if (!p) return <span className="two"><span className="sm-warn">не пришло</span><small>{r.identity.position_note || 'положения нет'}</small></span>;
-    return <span className="two"><span className="num">{crd(p.lat)}, {crd(p.lon)}</span><small>{p.valid ? 'GPS' : 'устарело'}</small></span>;
-}
 
 function machineLine(r: ApiRequest) {
     const id = r.identity.machine;
@@ -174,6 +169,42 @@ function BindDrawer({ r, machines, onClose, onDone }: { r: ApiRequest; machines:
     );
 }
 
+// Плитка заявки — как плитка парка: машина, вид и номер из её паспорта, что она сообщила, действия внизу
+function RequestTile({ r, sel, busy, canBind, onOpen, onReject }:
+    { r: ApiRequest; sel: boolean; busy: boolean; canBind: boolean; onOpen: (kind: 'create' | 'bind') => void; onReject: () => void }) {
+    const id = r.identity.machine;
+    const p = r.identity.position;
+    return (
+        <article className={`sm-rq${r.match ? ' is-dup' : ''}${sel ? ' is-sel' : ''}`}>
+            <i className="art" style={{ backgroundImage: `url(${artOf(id.series, r.identity.profile?.id)})` }} />
+            <div className="sm-rq-h">
+                <span className="when"><i className={`sm-link ${r.online ? 'on' : 'off'}`} />{r.online ? 'на связи' : `была ${ago(r.last_seen_at)}`} · впервые {when(r.first_seen_at)}</span>
+                {id.series && id.serial ? <b>{id.series}<span className="no">№ {id.serial}</span></b> : <b>{r.name}</b>}
+                <small>{id.series && id.serial ? `вид и номер — из паспорта машины${id.imei ? `, IMEI ${id.imei}` : ''}` : machineLine(r)}</small>
+            </div>
+            <dl className="sm-facts">
+                <div><dt>Положение</dt><dd>{p ? <span className="num">{crd(p.lat)}, {crd(p.lon)}</span> : <span className="muted">{r.identity.position_note || 'не пришло'}</span>}</dd></div>
+                <div><dt>Профиль</dt><dd>{r.identity.profile ? profileText(r.identity.profile) : <span className="muted">нет</span>}</dd></div>
+                <div><dt>Состав</dt><dd>{composition(r).join(' · ')}</dd></div>
+                <div><dt>Ключ · адрес</dt><dd className="num" title={r.key_fp}>{r.key_fp.slice(0, 15)}… <span className="muted">{r.ip}</span></dd></div>
+            </dl>
+            {r.match ? <div className="sm-rq-dup"><Icon name="warn" size={15} /><span>Карточка <b>«{r.match.name}»</b> с таким видом и номером уже есть.
+                Если машину переустановили — привяжите заявку к ней, ключ заменится.</span></div> : null}
+            <footer className="sm-rq-f">
+                {r.match ? <>
+                    <button className="btn btn--sm btn--acc" onClick={() => onOpen('bind')}>Привязать к карточке</button>
+                    <button className="btn btn--sm" onClick={() => onOpen('create')}>Новая карточка</button>
+                </> : <>
+                    <button className="btn btn--sm btn--acc" onClick={() => onOpen('create')}>Завести карточку</button>
+                    <button className="btn btn--sm" disabled={!canBind} onClick={() => onOpen('bind')}>Привязать</button>
+                </>}
+                <span className="spacer" />
+                <button className="btn btn--sm btn--ghost" disabled={busy} onClick={onReject}>Отклонить</button>
+            </footer>
+        </article>
+    );
+}
+
 export function Requests() {
     const { requests, machines, requestsLoaded, requestsError, requestsStale, updatedAt, reload } = useFleet();
     const toast = useToast();
@@ -181,7 +212,7 @@ export function Requests() {
     const screen = useAlive();
     const [open, setOpen] = useState<{ id: number; key: string; kind: 'create' | 'bind' } | null>(null);
     const [now, setNow] = useState(Date.now());
-    // Действия над строками: одно на заявку, пока сервер не ответил
+    // Действия над заявками: одно на заявку, пока сервер не ответил
     const [busy, setBusy] = useState<Set<number>>(new Set());
     // Карточка заведена или привязана: экран открывает её, если оператор всё ещё на нём
     const done = (machineId: number) => { if (screen.current) navigate(`/machines/${machineId}`); };
@@ -228,63 +259,35 @@ export function Requests() {
     );
     else body = (
         <>
-            {waiting.length ? (
-                <div className="sm-panel">
-                    <div className="sm-panel-h"><h3>Ждут карточки</h3><span className="sm-count">{waiting.length}</span><span className="end">Машины подключились сами. Вид и номер — из их карточки</span></div>
-                    <table className="tab sm-tab">
-                        <thead><tr><th>Машина</th><th>Положение</th><th className="c-hide">Профиль</th><th className="c-hide">Ключ, адрес</th><th>Последний раз</th><th className="c-hide" /></tr></thead>
-                        <tbody>
-                            {waiting.map(r => (
-                                <tr key={r.id} className={open?.id === r.id ? 'is-sel' : ''}>
-                                    <td>
-                                        <span className="two">
-                                            {r.match
-                                                ? <b className="sm-rq-nm is-dup" tabIndex={0} data-tip={`Карточка с таким видом и номером уже есть: «${r.match.name}». Возможно, машину переустановили`}><Icon name="warn" size={14} />{r.name}</b>
-                                                : <b className="sm-rq-nm">{r.name}</b>}
-                                            <small className="seps"><span>{machineLine(r)}</span>{r.online ? <span className="sm-ok">на связи</span> : null}</small>
-                                        </span>
-                                    </td>
-                                    <td><Pos r={r} /></td>
-                                    <td className="c-hide"><span className="two"><span>{r.identity.profile ? profileText(r.identity.profile) : '—'}</span><small className="seps">{composition(r).map(p => <span key={p}>{p}</span>)}</small></span></td>
-                                    <td className="c-hide"><span className="two"><span className="sm-fp">{r.key_fp.slice(0, 15)}…{r.key_fp.slice(-8)}</span><small className="num">{r.ip}</small></span></td>
-                                    <td><span className="two"><span>{ago(r.last_seen_at)}</span><small>впервые {new Date(r.first_seen_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small></span></td>
-                                    <td className="c-hide">
-                                        <span className="acts">
-                                            {r.match ? <>
-                                                <button className="btn btn--sm btn--acc" onClick={() => setOpen({ id: r.id, key: r.key_fp, kind: 'bind' })}>Привязать</button>
-                                                <button className="btn btn--sm" onClick={() => setOpen({ id: r.id, key: r.key_fp, kind: 'create' })}>Новая карточка</button>
-                                            </> : <>
-                                                <button className="btn btn--sm btn--acc" onClick={() => setOpen({ id: r.id, key: r.key_fp, kind: 'create' })}>Завести карточку</button>
-                                                <button className="btn btn--sm" disabled={!machines.length} onClick={() => setOpen({ id: r.id, key: r.key_fp, kind: 'bind' })}>Привязать</button>
-                                            </>}
-                                            <button className="btn btn--sm btn--ghost" disabled={busy.has(r.id)} onClick={() => void act(r, '/reject')}>Отклонить</button>
-                                        </span>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
+            {waiting.length ? <>
+                <h2 className="sm-h2">Ждут карточки <span className="n">{waiting.length}</span><small>машины подключились сами — заведите карточку или привяжите к существующей</small></h2>
+                <div className="sm-rq-grid">
+                    {waiting.map(r => (
+                        <RequestTile key={r.id} r={r} sel={open?.id === r.id} busy={busy.has(r.id)} canBind={!!machines.length}
+                            onOpen={kind => setOpen({ id: r.id, key: r.key_fp, kind })} onReject={() => void act(r, '/reject')} />
+                    ))}
                 </div>
-            ) : null}
+            </> : null}
             {rejected.length ? (
-                <div className="sm-panel" style={{ marginTop: 14 }}>
-                    <div className="sm-panel-h"><h3>Отклонённые</h3><span className="sm-count">{rejected.length}</span><span className="end">Машине отвечают «доступ отключён»</span></div>
-                    <table className="tab sm-tab">
-                        <tbody>
+                <section className="sm-cp">
+                    <div className="sm-cp-h"><h3>Отклонённые</h3><span className="end">{rejected.length}</span></div>
+                    <p className="sm-cp-d">Машине отвечают «доступ отключён». Заявку можно вернуть.</p>
+                    <div className="sm-cp-b">
+                        <div className="sm-rq-list">
                             {rejected.map(r => (
-                                <tr key={r.id}>
-                                    <td><span className="two"><b className="sm-rq-nm">{r.name}</b><small>{machineLine(r)}</small></span></td>
-                                    <td><span className="two"><span className="sm-fp">{r.key_fp.slice(0, 15)}…{r.key_fp.slice(-8)}</span><small className="num">{r.ip}</small></span></td>
-                                    <td>{ago(r.last_seen_at)}</td>
-                                    <td><span className="acts">
+                                <div key={r.id}>
+                                    <span><b>{r.name}</b><small>{machineLine(r)}</small></span>
+                                    <span className="num" title={r.key_fp}>{r.key_fp.slice(0, 15)}…{r.key_fp.slice(-8)}<small>{r.ip}</small></span>
+                                    <span className="muted">{ago(r.last_seen_at)}</span>
+                                    <span className="acts">
                                         <button className="btn btn--sm" disabled={busy.has(r.id)} onClick={() => void act(r, '/restore')}>Вернуть в заявки</button>
                                         <button className="btn btn--sm btn--ghost" disabled={busy.has(r.id)} onClick={() => void act(r, '')}>Удалить</button>
-                                    </span></td>
-                                </tr>
+                                    </span>
+                                </div>
                             ))}
-                        </tbody>
-                    </table>
-                </div>
+                        </div>
+                    </div>
+                </section>
             ) : null}
         </>
     );
@@ -292,29 +295,27 @@ export function Requests() {
         <section className="screen">
             <div className={`sm-with-drawer${current ? ' has-dr' : ''}`}>
                 <div className={`sm-scroll${(requestsError && requestsLoaded) || requestsStale ? ' sm-stale' : ''}`}>
-                    {(requestsError && requestsLoaded) || requestsStale ? (
-                        <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />
-                            {requestsError ? 'Список заявок не обновился.' : 'Обновления с сервера не приходят, список может быть устаревшим.'}
-                            <button className="btn btn--sm" onClick={() => void reload()}>Повторить</button></div>
-                    ) : null}
-                    {alertsLoad.error ? (
-                        <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />Тревоги второго соединения ключа не загрузились.</div>
-                    ) : null}
-                    {shownAlerts.length ? (
-                        <div className="sm-alerts">
-                            {shownAlerts.slice(0, 3).map(a => (
-                                <div key={a.id} className="banner is-err">
-                                    <Icon name="warn" size={15} />
-                                    <span className="bt">
-                                        <b>{a.details.name ? `Ключ карточки «${String(a.details.name)}» пришёл во втором соединении` : 'Ключ пришёл во втором соединении'}</b>
-                                        <span>Второе соединение с {String(a.details.ip ?? 'неизвестного адреса')} отклонено {when(a.at)}. Первое не тронуто. Возможно, образ машины скопирован на другую плату.</span>
-                                    </span>
-                                    {a.machine_id ? <button className="btn btn--sm" onClick={() => navigate(`/machines/${a.machine_id}`)}>Карточка</button> : null}
-                                </div>
-                            ))}
-                        </div>
-                    ) : null}
-                    {body}
+                    <div className="sm-cpage">
+                        {(requestsError && requestsLoaded) || requestsStale ? (
+                            <div className="banner is-err"><Icon name="warn" size={15} />
+                                {requestsError ? 'Список заявок не обновился.' : 'Обновления с сервера не приходят, список может быть устаревшим.'}
+                                <button className="btn btn--sm" onClick={() => void reload()}>Повторить</button></div>
+                        ) : null}
+                        {alertsLoad.error ? <div className="banner is-err"><Icon name="warn" size={15} />Тревоги второго соединения ключа не загрузились.</div> : null}
+                        {shownAlerts.length ? (
+                            <section className="sm-attn"><h2>Требует внимания <span className="n">{Math.min(3, shownAlerts.length)}</span></h2>
+                                {shownAlerts.slice(0, 3).map(a => (
+                                    <div key={a.id} className="sm-item is-err">
+                                        <span className="orb"><Icon name="warn" size={15} /></span>
+                                        <div className="t"><b>{a.details.name ? `Ключ карточки «${String(a.details.name)}» пришёл во втором соединении` : 'Ключ пришёл во втором соединении'}</b>
+                                            <small>Второе соединение с {String(a.details.ip ?? 'неизвестного адреса')} отклонено {when(a.at)}. Первое не тронуто. Возможно, образ машины скопирован на другую плату.</small></div>
+                                        {a.machine_id ? <button className="btn btn--sm" onClick={() => navigate(`/machines/${a.machine_id}`)}>Карточка</button> : null}
+                                    </div>
+                                ))}
+                            </section>
+                        ) : null}
+                        {body}
+                    </div>
                 </div>
                 {current && open?.kind === 'create' ? <CreateDrawer key={current.id} r={current} onClose={() => setOpen(null)} onDone={done} /> : null}
                 {current && open?.kind === 'bind' ? <BindDrawer key={current.id} r={current} machines={machines} onClose={() => setOpen(null)} onDone={done} /> : null}

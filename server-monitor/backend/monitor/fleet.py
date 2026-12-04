@@ -948,6 +948,31 @@ class Fleet:
         self.publish("machines")
         return self.machine(machine_id)
 
+    # Автообновление всего парка (решение 04.12.2026): одной операцией на всех карточках, одна запись в журнале.
+    # Выключенное — выпуск только доставляется, ставят кнопкой. Новым карточкам — по настройке сервера (meta auto_update_new)
+    def auto_update_new(self) -> bool:
+        row = self.db.one("SELECT value FROM meta WHERE key='auto_update_new'")
+        return bool(row and row["value"] == "1")
+
+    def set_fleet_auto_update(self, admin: dict, on: bool) -> int:
+        flag = 1 if on else 0
+        with self.db.tx() as tx:
+            changed = tx.execute("UPDATE machines SET auto_update=? WHERE auto_update<>?", (flag, flag)).rowcount
+            if changed:
+                audit.insert(tx, "auto_update_all_on" if on else "auto_update_all_off", admin, None, count=changed)
+        if changed:
+            self.publish("machines")
+        return changed
+
+    def set_auto_update_new(self, admin: dict, on: bool) -> bool:
+        with self.db.tx() as tx:
+            row = tx.execute("SELECT value FROM meta WHERE key='auto_update_new'").fetchone()
+            if bool(row and row["value"] == "1") != on:
+                tx.execute("INSERT INTO meta(key, value) VALUES('auto_update_new', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           ("1" if on else "0",))
+                audit.insert(tx, "auto_update_new_on" if on else "auto_update_new_off", admin, None)
+        return on
+
     def set_state(self, machine_id: int, admin: dict, active: bool) -> dict:
         with self.db.tx() as tx:
             row = tx.execute("SELECT * FROM machines WHERE id=?", (machine_id,)).fetchone()
@@ -1023,15 +1048,17 @@ class Fleet:
             if tx.execute("SELECT 1 FROM machines WHERE key_fp=?", (row["key_fp"],)).fetchone():
                 raise FleetError("Key is already bound to a card", 409)
             host_name = self._check_host(tx, host_name)
+            # Автообновление новой карточки — по настройке парка «Новым карточкам — включать сразу»
+            auto = tx.execute("SELECT value FROM meta WHERE key='auto_update_new'").fetchone()
             machine_id = tx.execute(
                 "INSERT INTO machines(key_fp, identity_json, org, note, host_name, created_by, created_at, last_seen_at, last_ip, key_by, key_at, "
-                "card_json, journal_since) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "card_json, journal_since, auto_update) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["key_fp"], row["identity_json"], _text(org, 200), _text(note, 2000), host_name, admin["login"], now_ms(),
                  row["last_seen_at"], row["ip"], admin["login"], now_ms(),
                  # Карточка начинается с того, что машина прислала: это уже в её паспорте, отправлять нечего
                  dumps(clean_card(load_identity(row["identity_json"])["machine"])),
                  # Журнал парка: прошлый журнал машины — на заданное число дней до заведения карточки
-                 max(0, now_ms() - max(0, min(journal_days, 365)) * 86_400_000))).lastrowid
+                 max(0, now_ms() - max(0, min(journal_days, 365)) * 86_400_000), 1 if auto and auto["value"] == "1" else 0)).lastrowid
             tx.execute("DELETE FROM requests WHERE id=?", (request_id,))
             audit.insert(tx, "machine_create", admin, machine_id, name=display_name(load_identity(row["identity_json"]), host_name),
                          key=row["key_fp"], host_name=host_name)

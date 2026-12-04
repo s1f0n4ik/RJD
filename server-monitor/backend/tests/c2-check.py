@@ -110,6 +110,24 @@ def main() -> None:
     actions = [row["action"] for row in db.query("SELECT action FROM audit WHERE machine_id=? ORDER BY id", (machine_id,))]
     assert "auto_update_on" in actions and "auto_update_off" in actions, actions
 
+    # Весь парк одной операцией (04.12.2026): одна запись в журнале, повтор ничего не меняет
+    assert fleet.set_fleet_auto_update(ADMIN, True) == 1 and fleet.machine(machine_id)["auto_update"] is True
+    assert fleet.set_fleet_auto_update(ADMIN, True) == 0
+    assert db.one("SELECT COUNT(*) AS n FROM audit WHERE action='auto_update_all_on'")["n"] == 1
+    assert fleet.set_fleet_auto_update(ADMIN, False) == 1 and fleet.machine(machine_id)["auto_update"] is False
+    # Новые карточки — по настройке парка «Новым карточкам — включать сразу»
+    assert fleet.auto_update_new() is False
+    fleet.set_auto_update_new(ADMIN, True)
+    fleet.set_auto_update_new(ADMIN, True)
+    assert fleet.auto_update_new() is True
+    assert db.one("SELECT COUNT(*) AS n FROM audit WHERE action='auto_update_new_on'")["n"] == 1
+    other = conn("SHA256:b")
+    fleet.connected(other, "a2V5")
+    fleet.identity(other, {"machine": {"series": "РСМ-2000", "serial": "0154", "imei": ""}})
+    request = next(r for r in fleet.requests() if r["key_fp"] == "SHA256:b")
+    new_id = fleet.accept(request["id"], ADMIN, "SHA256:b", "", "", "rsm-0154")["id"]
+    assert fleet.machine(new_id)["auto_update"] is True, "new cards follow the fleet setting"
+
     # Сроки ответа машины на удалённом входе — как у nginx машины
     owner = next(value for value in vars(front).values() if isinstance(value, type) and hasattr(value, "machine_wait"))
     wait = owner.machine_wait

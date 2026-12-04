@@ -217,7 +217,6 @@
 
 /* ── Карточка машины: страница ── */
 /* Версия машины в шапке: номер выпуска, отзыв или новый релиз, предыдущая */
-.sm-col{display:flex;flex-direction:column;gap:14px;min-width:0}
 .sm-panel{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);min-width:0;overflow:hidden}
 .sm-with-drawer.has-dr .c-hide{display:none}
 .sm-panel-h{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line)}
@@ -227,13 +226,6 @@
 .sm-panel-b .kv .k{flex:0 0 120px}
 .sm-panel-b .kv .v{min-width:0;overflow-wrap:anywhere}
 .sm-mini{height:170px;border-bottom:1px solid var(--line);position:relative;overflow:hidden}
-.sm-list{display:flex;flex-direction:column}
-.sm-li{display:flex;align-items:baseline;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
-.sm-li:last-child{border-bottom:none}
-.sm-li .tm{font-family:var(--mono);font-size:11.5px;color:var(--fg-3);flex:0 0 44px}
-.sm-li .w{flex:1;min-width:0}
-.sm-li .w b{color:var(--fg);font-weight:500}
-.sm-li .w small{display:block;font-size:11px;color:var(--fg-3)}
 
 /* ── Заявки ── */
 .sm-code{font-family:var(--mono);font-size:15px;font-weight:600;letter-spacing:.12em;color:var(--fg)}
@@ -242,28 +234,20 @@
 .sm-tab tbody td{height:58px}
 .sm-tab td .two{display:flex;flex-direction:column;gap:2px;line-height:1.3}
 .sm-tab td .two small{font-size:11px;color:var(--fg-3)}
-.sm-alerts{display:flex;flex-direction:column;gap:8px;margin-bottom:16px}
-.sm-alerts .banner{line-height:1.45}
-.sm-alerts .banner .bt{display:flex;flex-direction:column;gap:2px;min-width:0}
-.sm-alerts .banner .bt span{color:var(--fg-2)}
 .sm-match{display:flex;align-items:center;gap:7px;font-size:12px}
 
 /* ── Обновления ── */
-.sm-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;align-items:start}
 .sm-prog{display:flex;align-items:center;gap:8px;min-width:150px}
 .sm-prog .bar{flex:1}
 .sm-prog .num{font-size:11px;color:var(--fg-3);width:42px;text-align:right}
-.sm-upd-bar{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
 .empty .btn svg{width:14px;height:14px}
 .sm-rel-sub{display:block;margin-top:2px;font-size:11px;font-weight:400;color:var(--fg-3)}
 .sm-rel-sub .sm-cur{margin:0 6px 0 0}
 .sm-rel td.nm{white-space:normal;overflow-wrap:anywhere}
-.sm-upd-bar .tag{display:inline-flex;align-items:center;gap:5px}
 .sm-link{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left}
 .sm-link:hover{color:var(--acc);text-decoration:underline}
 
 /* ── Админы и журнал ── */
-.sm-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:14px;align-items:start}
 
 /* ── Вход на портал ── */
 .sm-login .login-wrap{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(1100px 560px at 50% -240px,var(--acc-glow),transparent 70%),var(--bg)}
@@ -313,10 +297,6 @@
 .sm-mlist .row-item>.ico{margin-top:4px;color:var(--fg-3);flex:0 0 12px}
 
 /* ── Заявки без кодов ── */
-.sm-src{display:inline-block;margin-left:7px;padding:0 6px;border-radius:4px;background:var(--panel-2);border:1px solid var(--line);font-size:10.5px;font-weight:500;color:var(--fg-3);vertical-align:1px}
-.sm-rq-nm{font-size:13px;font-weight:600;color:var(--fg)}
-.sm-rq-tag{align-self:flex-start;margin-top:3px;font-size:11px;padding:1px 7px}
-.sm-tab td .two{white-space:normal}
 .sm-mini--dr{height:150px;border-radius:0}
 .sm-cands{padding:8px 12px;display:flex;flex-direction:column;gap:2px}
 .sm-cands .row-item .tag{font-size:11px;padding:1px 7px}
@@ -329,10 +309,6 @@
 .sm-row{transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
 
 /* Заявка с видом и номером существующей карточки */
-.sm-rq-nm.is-dup{display:inline-flex;align-items:center;gap:6px;color:var(--warn);cursor:help;align-self:flex-start;border-radius:4px}
-.sm-rq-nm.is-dup .ico{flex:0 0 14px;color:var(--warn)}
-.sm-rq-nm.is-dup:focus-visible{outline:2px solid var(--warn-edge);outline-offset:2px}
-.sm-cur{margin-left:6px;font-size:10.5px;padding:0 6px;vertical-align:1px}
 
 /* Подпись карты и кнопка «i» — в тёмной теме портала (стили MapLibre грузятся позже: селекторы с запасом специфичности) */
 .sm-map .maplibregl-ctrl.maplibregl-ctrl-attrib,.sm-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact,
@@ -361,6 +337,151 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 .sm-pp-list .row-item{width:100%}
 /* Колонки карточки перестраиваются по ширине области (узкое окно, открытая шторка): значения не ломаются по буквам */
 .sm-with-drawer>.sm-scroll{container-type:inline-size}
+.stage>.screen>.sm-scroll{container-type:inline-size}
+
+/* ── Разделы (макет .most/previews/sections): общее ── */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sm-h2{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;margin-top:4px;font-size:15px;font-weight:650}
+.sm-h2 .n{font-family:var(--mono);font-size:12px;color:var(--fg-3)}
+.sm-h2 small{font-size:12.5px;font-weight:400;color:var(--fg-3)}
+/* Панель с прокруткой внутри: высота задаётся сеткой раздела */
+.sm-inscroll{flex:1;min-height:0;overflow-y:auto}
+/* Таблица разделов: шапка прилипает к верху прокрутки */
+.sm-utab{width:100%;border-collapse:collapse;font-size:13px}
+.sm-utab th{position:sticky;top:0;z-index:1;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line);font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-3);text-align:left}
+.sm-utab td{padding:9px 10px;border-bottom:1px solid var(--line);color:var(--fg-2);vertical-align:middle}
+.sm-utab tr:last-child td{border-bottom:none}
+.sm-utab td b{color:var(--fg);font-weight:600}
+.sm-utab .sw{gap:0}
+.sm-link-btn{color:var(--fg);font-weight:600;text-align:left}
+.sm-link-btn:hover{color:var(--acc)}
+
+/* Обнаружения: сводка, фильтры, строки с крупным кадром */
+.sm-dsum{display:grid;grid-template-columns:auto auto minmax(0,1fr) minmax(260px,auto);align-items:center;gap:28px;padding:18px 22px;border:1px solid var(--line);border-radius:16px;
+  background:linear-gradient(180deg,#262a33,var(--panel))}
+.sm-big{display:flex;flex-direction:column;gap:2px;padding-left:14px;border-left:1px solid var(--line)}
+.sm-big:first-child{padding-left:0;border-left:none}
+.sm-big small{font-size:11.5px;color:var(--fg-3)}
+.sm-big b{font-family:var(--mono);font-size:26px;font-weight:600;line-height:1.15}
+.sm-big span{font-size:12px;color:var(--fg-3)}
+.sm-dcls{display:flex;flex-wrap:wrap;gap:6px}
+.sm-dcls .tag{font-size:12px;padding:3px 10px;cursor:pointer}
+.sm-dcls .tag:hover{border-color:var(--line-hi);color:var(--fg)}
+.sm-dstore{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--fg-2)}
+.sm-dstore .row{display:flex;align-items:center;gap:10px}
+.sm-dstore .row .num,.sm-dstore .row .btn{margin-left:auto}
+.sm-dfilters{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.sm-dfilters .spacer{flex:1}
+.sm-dfilters .sm-audit-sel{width:190px}
+.sm-dlist{gap:0;padding-top:4px}
+.sm-drow{display:grid;grid-template-columns:136px 96px minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,1fr) 140px;align-items:center;gap:16px;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer;outline:none;transition:var(--tr-ui)}
+.sm-drow:last-child{border-bottom:none}
+.sm-drow:hover,.sm-drow:focus-visible{background:var(--panel-2);box-shadow:-16px 0 0 var(--panel-2),16px 0 0 var(--panel-2)}
+.sm-drow .fr .sm-thumb{width:100%;flex:none;border-radius:7px}
+.sm-drow .t b{display:block;font-family:var(--mono);font-size:15px;font-weight:600}
+.sm-drow .t small,.sm-drow .m small{display:block;font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-drow .m b{display:block;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-drow .tags{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.sm-drow .crd{font-family:var(--mono);font-size:12px;color:var(--fg-2)}
+.sm-verdict{justify-self:start;display:inline-flex;align-items:center;padding:3px 10px;border-radius:12px;border:1px solid var(--line);font-size:12px}
+.sm-verdict.sm-ok{border-color:var(--ok-edge)}
+.sm-verdict.sm-warn{border-color:var(--warn-edge)}
+@container (max-width: 1100px){
+  .sm-dsum{grid-template-columns:auto auto minmax(0,1fr)}
+  .sm-dstore{grid-column:1/-1}
+  .sm-drow{grid-template-columns:120px 84px minmax(0,1fr) minmax(0,1fr) 120px}
+  .sm-drow .crd{display:none}
+}
+
+/* Заявки: плитки, как в парке */
+.sm-rq-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:16px}
+.sm-rq{position:relative;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--line);border-radius:var(--r-lg);
+  background:radial-gradient(110% 95% at 100% 40%,#2d323c 0,var(--panel) 62%)}
+.sm-rq.is-dup{border-color:var(--warn-edge)}
+.sm-rq.is-sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.sm-rq .art{position:absolute;right:8px;top:8px;width:min(190px,46%);aspect-ratio:1200/680;background:center/contain no-repeat;pointer-events:none;
+  -webkit-mask-image:linear-gradient(180deg,#000 72%,transparent);mask-image:linear-gradient(180deg,#000 72%,transparent)}
+.sm-rq-h{position:relative;padding:16px 18px 0;max-width:58%}
+.sm-rq-h .when{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg-3)}
+.sm-rq-h .when .sm-link{margin:0}
+.sm-rq-h>b{display:block;margin-top:6px;font-size:16px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-rq-h>b .no{margin-left:7px;font-family:var(--mono);font-size:14px;font-weight:500;color:var(--fg-2)}
+.sm-rq-h>small{display:block;margin-top:2px;font-size:12px;color:var(--fg-3)}
+.sm-rq .sm-facts{margin-top:40px}
+.sm-rq-dup{display:flex;align-items:flex-start;gap:10px;margin:0 16px 12px;padding:9px 12px;border-radius:10px;border:1px solid var(--warn-edge);background:rgba(237,188,81,.08);font-size:12.5px;color:var(--fg-2)}
+.sm-rq-dup>.ico{flex:none;margin-top:1px;color:var(--warn)}
+.sm-rq-dup b{color:var(--fg);font-weight:600}
+.sm-rq-f{display:flex;align-items:center;gap:8px;margin-top:auto;padding:10px 16px;border-top:1px solid var(--line);background:rgba(26,30,38,.66)}
+.sm-rq-f .spacer{flex:1}
+.sm-rq-list{display:flex;flex-direction:column}
+.sm-rq-list>div{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 120px auto;align-items:center;gap:16px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.sm-rq-list>div:last-child{border-bottom:none}
+.sm-rq-list b{font-weight:600}
+.sm-rq-list small{display:block;font-family:var(--ui);font-size:12px;color:var(--fg-3)}
+.sm-rq-list .acts{display:flex;gap:6px}
+
+/* Обновления: паспорт выпуска и полоса парка */
+.sm-uhero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:28px;align-items:center;padding:20px 24px;border:1px solid var(--line);border-radius:16px;
+  background:radial-gradient(70% 130% at 90% 0%,rgba(var(--acc-rgb),.10),transparent 60%),linear-gradient(180deg,#262a33,var(--panel))}
+.sm-uhero .eyebrow{font-size:12px;color:var(--fg-3)}
+.sm-uhero h1{margin-top:4px;font-family:var(--mono);font-size:40px;font-weight:600;line-height:1.05;overflow-wrap:anywhere}
+.sm-uhero h1.is-long{font-size:22px;line-height:1.3}
+.sm-uhero .meta{margin-top:6px;font-size:12.5px;color:var(--fg-3)}
+.sm-uhero .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.sm-fleet{display:flex;flex-direction:column;gap:12px}
+.sm-fleet-bar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--input);border:1px solid var(--line)}
+.sm-fleet-bar i{display:block;height:100%;flex-basis:0}
+.sm-fleet-bar i+i{box-shadow:inset 2px 0 0 var(--panel)}
+.sm-fleet-legend{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:12.5px;color:var(--fg-2)}
+.sm-fleet-legend span{display:inline-flex;align-items:center;gap:7px}
+.sm-fleet-legend span.is-zero{opacity:.45}
+.sm-fleet-legend i{width:10px;height:10px;border-radius:3px}
+.sm-fleet-legend b{font-family:var(--mono);font-weight:600;color:var(--fg)}
+.c-inst{background:var(--ok)}
+.c-deliv{background:#3d9a72}
+.c-down{background:var(--acc)}
+.c-miss{background:var(--err)}
+.c-off{background:var(--line-hi)}
+.sm-auto{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px;align-items:center}
+.sm-auto-state{display:flex;align-items:center;gap:14px}
+.sm-auto-state .big{font-family:var(--mono);font-size:28px;font-weight:600;white-space:nowrap}
+.sm-auto-state .big small{font-size:16px;color:var(--fg-3)}
+.sm-auto-state p{font-size:13px;color:var(--fg-2);line-height:1.45}
+.sm-auto-acts{display:flex;gap:8px}
+#sec-auto .sw{align-self:flex-start}
+.sm-ugrid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:14px;align-items:stretch}
+.sm-ucol{display:flex;flex-direction:column;gap:14px;min-width:0}
+.sm-uscroll{max-height:480px;overflow-y:auto}
+.sm-ulist{display:flex;flex-direction:column}
+.sm-uitem{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.sm-uitem:last-child{border-bottom:none}
+.sm-uitem .w{min-width:0}
+.sm-uitem .t{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.sm-uitem .t b{font-weight:600}
+.sm-uitem .t b.num{font-size:15px}
+.sm-uitem small{display:block;margin-top:2px;font-size:11.5px;color:var(--fg-3);overflow-wrap:anywhere}
+.sm-uitem.is-cur .t b{color:var(--acc)}
+.sm-uitem .cnt{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--fg-3);text-align:right;white-space:nowrap}
+.sm-uitem .cnt b{font-family:var(--mono);font-weight:600;color:var(--fg)}
+@container (max-width: 1100px){.sm-uhero,.sm-ugrid{grid-template-columns:minmax(0,1fr)}.sm-auto{grid-template-columns:minmax(0,1fr)}}
+
+/* Администраторы: список и журнал высотой с окно, прокрутка внутри панелей */
+.sm-adm-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px;height:calc(100vh - 112px);min-height:420px}
+.sm-adm-grid>.sm-cp{min-height:0}
+.sm-adm{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sm-adm:last-child{border-bottom:none}
+.sm-adm .avatar{width:34px;height:34px;flex:0 0 34px;font-size:12px}
+.sm-adm.is-off .avatar{background:var(--panel-2);color:var(--fg-3)}
+.sm-adm .w{flex:1;min-width:0}
+.sm-adm .w b{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600}
+.sm-adm .w small{display:block;font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-adm.is-off .w b{color:var(--fg-3)}
+.sm-adm .last{font-size:12px;color:var(--fg-3);text-align:right;white-space:nowrap}
+.sm-adm .last b{display:block;font-weight:500;color:var(--fg-2)}
+.sm-alog-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 16px 0}
+.sm-alog-h .spacer{flex:1}
+.sm-alog-h .sm-audit-sel{width:240px;flex:none}
+@container (max-width: 900px){.sm-adm-grid{grid-template-columns:minmax(0,1fr);height:auto}.sm-adm-grid .sm-inscroll{max-height:60vh}}
 
 /* ── Большая карточка (макет .most/previews/machine-card) ── */
 .sm-cpage{display:flex;flex-direction:column;gap:16px}
@@ -519,8 +640,6 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 .sm-ssh-modal .modal-text a{color:var(--acc);text-decoration:underline;text-underline-offset:2px}
 
 /* Журнал парка (C3): фильтры в заголовке переносятся, строка ведёт на карточку машины */
-.sm-journal-h{flex-wrap:wrap;row-gap:8px}
-.sm-journal-h .sm-audit-sel{width:180px}
 .tab tr.sm-click{cursor:pointer}
 .tab tr.sm-click:hover td{background:var(--panel-2)}
 .tab td .tag{white-space:nowrap}
@@ -532,11 +651,8 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 button.sm-thumb:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .tab .sm-thumb-col{width:80px}
 .tab td.sm-thumb-col{padding-top:4px;padding-bottom:4px}
-.sm-li.sm-li-det{align-items:center}
 .sm-frame{display:block;max-width:min(640px,100%);max-height:70vh;margin:0 auto;border-radius:6px}
 .sm-frame-meta{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding-top:10px;font-size:12.5px;color:var(--fg-2)}
-.sm-storage{display:inline-flex;align-items:center;gap:8px;font-size:12.5px}
-.sm-storage .sm-warn{display:inline-flex;align-items:center;gap:6px}
 .modal.sm-storage-modal{--modal-w:520px}
 .sm-disks{display:flex;flex-direction:column;gap:4px}
 .sm-disk{display:flex;justify-content:space-between;gap:12px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;

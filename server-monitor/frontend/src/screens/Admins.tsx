@@ -7,13 +7,20 @@ import { api, ApiError, type Admin } from '../api';
 import { auditMachine, auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { date, when, type AuditItem } from '../model';
+import { machineTitle } from './garland';
 import { Pop, useAlive } from './parts';
 
 type AdminRow = Admin;
 
 const PASSWORD_MIN = 12;
 const LOGIN_RE = /^[A-Za-z0-9._@-]{1,64}$/;
-const PAGE = 100;
+// Журнал показывает последние записи порциями: число выбирает администратор, старые — «Показать ещё» или фильтром
+const LIMITS = [50, 100, 200];
+
+const initials = (row: AdminRow) => {
+    const words = (row.name || row.login).split(/[\s.]+/).filter(Boolean);
+    return ((words[0]?.[0] ?? '') + (words[1]?.[0] ?? '')).toUpperCase() || '?';
+};
 
 const errorText = (err: unknown) => {
     if (!(err instanceof ApiError)) return 'Сервер не ответил';
@@ -117,24 +124,23 @@ function AdminsPanel({ me, onChanged }: { me: Admin; onChanged: () => void }) {
         }
     };
     return (
-        <section className="sm-panel">
-            <div className="sm-panel-h"><h3>Администраторы</h3><span className="sm-count">{rows?.length ?? ''}</span><span className="spacer" />
-                {failed ? <button className="btn btn--sm btn--ghost sm-warn" onClick={load}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
-                <button className="btn btn--sm" onClick={() => setForm({ kind: 'new' })}><Icon name="plus" size={14} />Добавить</button></div>
-            <table className="tab">
-                <thead><tr><th>Логин</th><th>Имя</th><th>Последний вход</th><th>Создан</th><th /></tr></thead>
-                <tbody>
-                    {rows === null ? <tr><td colSpan={5}>{failed ? <span className="muted">Список не загрузился</span> : <div className="skel" style={{ width: '60%' }} />}</td></tr> : rows.map(row => (
-                        <tr key={row.id} className={row.disabled ? 'muted' : ''}>
-                            <td className="nm">{row.login}{row.id === me.id ? <span className="tag is-acc" style={{ marginLeft: 8 }}>вы</span> : null}{row.disabled ? <span className="tag" style={{ marginLeft: 8 }}>отключён</span> : null}</td>
-                            <td>{row.name || <span className="muted">—</span>}</td>
-                            <td>{row.id === me.id ? 'сейчас' : row.last_login_at ? when(row.last_login_at) : <span className="muted">не входил</span>}</td>
-                            <td>{date(row.created_at)}</td>
-                            <td><button className="icon-btn" aria-label="Действия" onClick={e => setMenu({ row, el: e.currentTarget })}><Icon name="dots" size={15} /></button></td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
+        <section className="sm-cp">
+            <div className="sm-cp-h"><h3>Администраторы</h3><span className="end">{rows?.length ?? ''}</span></div>
+            <p className="sm-cp-d">У каждого свой вход. Отключённый не войдёт, его записи в журнале останутся.</p>
+            {/* Список прокручивается внутри панели: высота панели — по окну */}
+            <div className="sm-cp-b sm-inscroll">
+                {failed ? <button className="btn btn--sm btn--ghost sm-warn" style={{ alignSelf: 'flex-start' }} onClick={load}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
+                {rows === null ? (failed ? <span className="muted">Список не загрузился</span> : <div className="skel" style={{ width: '60%' }} />) : rows.map(row => (
+                    <div key={row.id} className={`sm-adm${row.disabled ? ' is-off' : ''}`}>
+                        <span className="avatar">{initials(row)}</span>
+                        <span className="w"><b>{row.login}{row.id === me.id ? <span className="tag is-acc">вы</span> : null}{row.disabled ? <span className="tag">отключён</span> : null}</b>
+                            <small>{row.name || 'имя не указано'} · создан {date(row.created_at)}</small></span>
+                        <span className="last"><b>{row.id === me.id ? 'сейчас' : row.last_login_at ? when(row.last_login_at) : 'не входил'}</b>последний вход</span>
+                        <button className="icon-btn" aria-label="Действия" onClick={e => setMenu({ row, el: e.currentTarget })}><Icon name="dots" size={15} /></button>
+                    </div>
+                ))}
+            </div>
+            <div className="sm-cp-f"><button className="btn btn--sm btn--acc" onClick={() => setForm({ kind: 'new' })}><Icon name="plus" size={14} />Добавить администратора</button></div>
             {menu ? (
                 <Pop anchor={menu.el} onClose={() => setMenu(null)}>
                     <button onClick={() => setForm({ kind: 'name', row: menu.row })}><Icon name="pen" size={14} />Изменить имя</button>
@@ -162,6 +168,7 @@ function AdminsPanel({ me, onChanged }: { me: Admin; onChanged: () => void }) {
 function AuditPanel({ refresh }: { refresh: number }) {
     const { machines } = useFleet();
     const [machine, setMachine] = useState('');
+    const [limit, setLimit] = useState(100);
     const [items, setItems] = useState<AuditItem[] | null>(null);
     const [more, setMore] = useState(false);
     const [failed, setFailed] = useState(false);
@@ -175,14 +182,14 @@ function AuditPanel({ refresh }: { refresh: number }) {
         if (before && loading.current?.generation === mine && loading.current.cursor === cursor) return;
         const lock = { generation: mine, cursor };
         loading.current = lock;
-        const query = new URLSearchParams({ limit: String(PAGE) });
+        const query = new URLSearchParams({ limit: String(limit) });
         if (machine) query.set('machine', machine);
         if (before) query.set('before', String(before));
         try {
             const body = await api<{ items: AuditItem[] }>(`/audit?${query}`);
             if (mine !== generation.current) return;
             setItems(prev => (before && prev ? [...prev, ...body.items] : body.items));
-            setMore(body.items.length === PAGE);
+            setMore(body.items.length === limit);
             setFailed(false);
         } catch {
             if (mine !== generation.current) return;
@@ -191,33 +198,46 @@ function AuditPanel({ refresh }: { refresh: number }) {
         } finally {
             if (loading.current === lock) loading.current = null;
         }
-    }, [machine]);
+    }, [machine, limit]);
     // Смена выборки — заново с пустого списка; обновление той же выборки — прежние строки до успешной замены
-    useEffect(() => { setItems(null); setMore(false); }, [machine]);
+    useEffect(() => { setItems(null); setMore(false); }, [machine, limit]);
     useEffect(() => { void load(); }, [load, refresh]);
-    const options = [{ value: '', label: 'все' }, ...machines.map(m => ({ value: String(m.id), label: m.name }))];
+    const options = [{ value: '', label: 'Все машины' }, ...machines.map(m => ({ value: String(m.id), label: machineTitle(m) }))];
     return (
-        <section className="sm-panel">
-            <div className="sm-panel-h"><h3>Журнал действий</h3><span className="spacer" />
+        <section className="sm-cp">
+            <div className="sm-cp-h"><h3>Журнал действий</h3><span className="end">{items?.length ? `показано ${items.length}` : ''}</span></div>
+            <p className="sm-cp-d">Что делали администраторы и сервер. Новые сверху.</p>
+            <div className="sm-alog-h">
+                <Select value={machine} options={options} onChange={setMachine} className="sm-audit-sel" />
+                <span className="spacer" />
                 {failed ? <button className="btn btn--sm btn--ghost sm-warn" onClick={() => void load()}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
-                <span className="muted" style={{ fontSize: 12 }}>Машина</span>
-                <Select value={machine} options={options} onChange={setMachine} className="sm-audit-sel" /></div>
-            <table className="tab">
-                <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Машина</th></tr></thead>
-                <tbody>
-                    {items === null ? <tr><td colSpan={4}>{failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />}</td></tr>
-                        : !items.length ? <tr><td colSpan={4} className="muted">Записей нет</td></tr>
-                            : items.map(a => (
-                                <tr key={a.id}>
-                                    <td className="src">{when(a.at)}</td>
-                                    <td className={a.server ? 'muted' : 'nm'}>{a.actor}</td>
-                                    <td>{auditText(a)}</td>
-                                    <td>{auditMachine(a, names)}</td>
-                                </tr>
-                            ))}
-                </tbody>
-            </table>
-            {more && items?.length ? <div style={{ padding: 10, textAlign: 'center' }}><button className="btn btn--sm btn--ghost" onClick={() => void load(items[items.length - 1].id)}>Показать ещё</button></div> : null}
+                <span className="muted" style={{ fontSize: 12 }}>Показывать</span>
+                <div className="seg" role="group" aria-label="Число записей">
+                    {LIMITS.map(n => <button key={n} className={limit === n ? 'is-on' : ''} aria-pressed={limit === n} onClick={() => setLimit(n)}>{n}</button>)}
+                </div>
+            </div>
+            {/* Журнал прокручивается внутри панели, шапка таблицы остаётся на месте */}
+            <div className="sm-cp-b sm-inscroll">
+                <table className="sm-utab">
+                    <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Машина</th></tr></thead>
+                    <tbody>
+                        {items === null ? <tr><td colSpan={4}>{failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />}</td></tr>
+                            : !items.length ? <tr><td colSpan={4} className="muted">Записей нет</td></tr>
+                                : items.map(a => (
+                                    <tr key={a.id}>
+                                        <td className="num muted">{when(a.at)}</td>
+                                        <td className={a.server ? 'muted' : ''}>{a.server ? a.actor : <b>{a.actor}</b>}</td>
+                                        <td>{auditText(a)}</td>
+                                        <td>{auditMachine(a, names)}</td>
+                                    </tr>
+                                ))}
+                    </tbody>
+                </table>
+            </div>
+            {more && items?.length ? (
+                <div className="sm-cp-f"><span className="muted">Старые записи — «Показать ещё» или фильтром по машине</span><span className="spacer" />
+                    <button className="btn btn--sm" onClick={() => void load(items[items.length - 1].id)}>Показать ещё {limit}</button></div>
+            ) : null}
         </section>
     );
 }
@@ -228,7 +248,7 @@ export function Admins({ me }: { me: Admin }) {
     return (
         <section className="screen">
             <div className="sm-scroll">
-                <div className="sm-two">
+                <div className="sm-adm-grid">
                     <AdminsPanel me={me} onChanged={() => setRefresh(n => n + 1)} />
                     <AuditPanel refresh={refresh} />
                 </div>

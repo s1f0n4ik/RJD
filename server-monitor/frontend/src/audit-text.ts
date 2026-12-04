@@ -31,6 +31,10 @@ export function auditText(a: AuditItem): string {
         case 'card_request_new': return 'машина просит изменить карточку';
         case 'auto_update_on': return 'автообновление включено';
         case 'auto_update_off': return 'автообновление выключено';
+        case 'auto_update_all_on': return `автообновление включено для всех машин${typeof d.count === 'number' ? ` (изменено: ${d.count})` : ''}`;
+        case 'auto_update_all_off': return `автообновление выключено для всех машин${typeof d.count === 'number' ? ` (изменено: ${d.count})` : ''}`;
+        case 'auto_update_new_on': return 'новым карточкам автообновление включается сразу';
+        case 'auto_update_new_off': return 'новым карточкам автообновление не включается';
         case 'card_request_accept': return 'правка карточки с машины принята';
         case 'card_request_reject': return 'правка карточки с машины отклонена';
         case 'machine_disable': return 'карточка отключена';
