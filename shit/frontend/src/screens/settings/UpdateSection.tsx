@@ -26,10 +26,6 @@ const elapsed = (seconds: number) => {
     const s = Math.max(0, Math.round(seconds));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-const elapsedWords = (seconds: number) => {
-    const s = Math.max(0, Math.round(seconds));
-    return s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин ${String(s % 60).padStart(2, '0')} с`;
-};
 const names = (list: Array<{ name: string }>) => list.map(item => `«${item.name}»`).join(', ');
 
 interface Line { c: string; b: string; s: string }
@@ -310,8 +306,9 @@ export default function UpdateSection() {
     } else if (failed) {
         banner = <Banner tone="is-err" icon="warn" title="Служба обновления не отвечает" text="Показаны последние полученные данные." />;
     } else if (shown && post && shown.phase === 'done' && update) {
-        const away = skipped.length ? ` ${names(skipped)} ${skipped.length > 1 ? 'были офлайн и не обновлены' : 'была офлайн и не обновлена'}.` : '';
-        banner = <Banner tone="is-ok" icon="check" title={`Система обновлена до ${shown.target_label}`} text={`Платы прошли проверку за ${elapsedWords(spent)}.${away}`} />;
+        // Успешное обновление без баннера; только платы, пропущенные офлайн
+        if (skipped.length)
+            banner = <Banner tone="is-warn" icon="warn" title={`${names(skipped)} ${skipped.length > 1 ? 'были офлайн и не обновлены' : 'была офлайн и не обновлена'}`} text={`Остальные платы обновлены до ${shown.target_label}.`} />;
     } else if (shown && post && shown.phase === 'done') {
         banner = <Banner tone="is-ok" icon="undo" title={`Система возвращена на ${shown.target_label}`} text={`Повторное нажатие «Вернуть предыдущую версию» вернёт ${state.system.prev_label ?? 'прежнюю версию'}.`} />;
     } else if (shown && post && shown.phase === 'rollback_failed') {
