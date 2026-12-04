@@ -7,8 +7,8 @@ import { EASE_OUT, reducedMotion } from '../../app/motion';
 import { reloadIceConfig } from '../../components/webrtc/WebRTCManager';
 import { sameJson } from '../../utils/same-json';
 import {
-    RA_REASON, RA_STATE, RemoteError, deliveryLines, remoteApi,
-    type IcePath, type RaAttempt, type RaSent, type RaSettings, type RaSource, type RaStatus, type RaTone, type RaView, type ServerRow, type SshState,
+    FRAMES_DEFAULT, RA_REASON, RA_STATE, RemoteError, deliveryLines, remoteApi,
+    type FrameSize, type FramesSettings, type IcePath, type RaAttempt, type RaSent, type RaSettings, type RaSource, type RaStatus, type RaTone, type RaView, type ServerRow, type SshState,
 } from './remote-api';
 import './remote.css';
 
@@ -29,6 +29,14 @@ const PATH_TEXT: Record<IcePath, string> = { direct: 'напрямую', relay: 
 const SSH_PORT = 1668;
 const SSH_USER = 'orangepi';
 const KEY_MASK = '•'.repeat(32);
+// Разрешение картинок журнала: кадр вписывается в формат, меньший не увеличивается
+const FRAME_SIZES: { value: FrameSize; label: string; tip: string }[] = [
+    { value: 'original', label: 'Исходное', tip: 'Кадр как есть, без пережатия' },
+    { value: '1080', label: '1080p', tip: 'Вписать в 1920×1080' },
+    { value: '720', label: '720p', tip: 'Вписать в 1280×720' },
+    { value: '480', label: '480p', tip: 'Вписать в 854×480' },
+    { value: '360', label: '360p', tip: 'Вписать в 640×360' },
+];
 
 let lastId = 0;
 const nextId = () => ++lastId;
@@ -54,6 +62,7 @@ interface Form {
     relay_port: string;
     ice: IceFormRow[];
     ssh_enabled: boolean;
+    frames: FramesSettings;
 }
 
 interface CaFile {
@@ -71,6 +80,19 @@ const toForm = (view: RaView): Form => ({
         path: row.path, enabled: row.enabled,
     })),
     ssh_enabled: view.ssh.enabled,
+    frames: { ...FRAMES_DEFAULT, ...view.frames },
+});
+
+// Пауза после ввода в поле, затем правка уходит на мастер
+const AUTOSAVE_MS = 800;
+
+type SaveState = { state: 'idle' } | { state: 'saving' } | { state: 'saved'; at: number } | { state: 'error'; why: string };
+
+// Значения мастера с id строк формы по месту: строки не пересоздаются, поле ввода не теряет фокус
+const keepIds = (current: Form, fresh: Form): Form => ({
+    ...fresh,
+    servers: fresh.servers.map((row, i) => ({ ...row, id: current.servers[i]?.id ?? row.id })),
+    ice: fresh.ice.map((row, i) => ({ ...row, id: current.ice[i]?.id ?? row.id })),
 });
 
 const toSettings = (form: Form): RaSettings => ({
@@ -88,6 +110,7 @@ const toSettings = (form: Form): RaSettings => ({
         }
         : { source: row.source, urls: row.urls, path: row.path, enabled: row.enabled })),
     ssh_enabled: form.ssh_enabled,
+    frames: form.frames,
 });
 
 function validIpv6(host: string): boolean {
@@ -304,6 +327,30 @@ function StateBlock({ tone, title, text }: { tone: RaTone; title: string; text: 
     );
 }
 
+// Ход сохранения на лету — как у «Словарей и соответствий»; invalid — причина, по которой правка не уходит
+function SavePill({ save, pending, invalid, onRetry }: { save: SaveState; pending: boolean; invalid: string; onRetry: () => void }) {
+    if (invalid) {
+        return <span className="pill err ra-save" role="status" data-tip={invalid}><span className="dot" />Не сохранено — исправьте поле</span>;
+    }
+    if (save.state === 'error') {
+        return (
+            <span className="ra-save">
+                <span className="ra-save-why">{save.why}</span>
+                <span className="pill err" role="status"><span className="dot" />Не сохранено</span>
+                <button type="button" className="btn btn--sm" onClick={onRetry}><Icon name="refresh" size={13} />Повторить</button>
+            </span>
+        );
+    }
+    if (save.state === 'saving' || pending) {
+        return <span className="pill ra-save" role="status"><span className="spin" />Сохранение…</span>;
+    }
+    if (save.state === 'saved') {
+        const at = new Date(save.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+        return <span className="pill ok ra-save" role="status"><span className="dot" />Сохранено в {at}</span>;
+    }
+    return <span className="pill ra-save" role="status"><span className="dot" />Изменения сохраняются сразу</span>;
+}
+
 export default function RemoteSection() {
     const toast = useToast();
     const [view, setView] = useState<RaView | null>(null);
@@ -315,7 +362,7 @@ export default function RemoteSection() {
     // Часы агента на момент ответа: сроки считаются от них, а не от часов браузера
     const [statusAt, setStatusAt] = useState(0);
     const [loadFailed, setLoadFailed] = useState(false);
-    const [saving, setSaving] = useState(false);
+    const [save, setSave] = useState<SaveState>({ state: 'idle' });
     const [checking, setChecking] = useState(false);
     const [askKey, setAskKey] = useState(false);
     const [askSshKey, setAskSshKey] = useState(false);
@@ -351,6 +398,78 @@ export default function RemoteSection() {
     }, [showStatus]);
 
     useEffect(() => { load(); }, [load]);
+
+    // ── Сохранение на лету: правка уходит на мастер сама, поля ввода — после паузы в наборе ──
+    // Пауза перед сохранением следующей правки: у полей ввода — AUTOSAVE_MS, у переключателей и списков — сразу
+    const delay = useRef(0);
+    // Сохранения идут по одному; неудачное тело повторно само не уходит — только после правки или «Повторить»
+    const inFlight = useRef(false);
+    const failed = useRef<string | null>(null);
+    const [settled, setSettled] = useState(0);
+    // Отложенное сохранение: при уходе со страницы уходит сразу
+    const pending = useRef<(() => void) | null>(null);
+
+    const persist = useCallback(async (sent: Form, ca: CaFile | null, remove: boolean) => {
+        const body = toSettings(sent);
+        const key = JSON.stringify([body, ca?.pem ?? '', remove]);
+        inFlight.current = true;
+        setSave({ state: 'saving' });
+        try {
+            const next = await remoteApi.save({ ...body, ...(ca ? { ca_pem: ca.pem } : {}), ...(remove ? { ca_remove: true } : {}) });
+            const fresh = toForm(next);
+            failed.current = null;
+            setView(next);
+            setBase(fresh);
+            // Форму не трогали, пока шло сохранение: она принимает значения мастера, строки остаются теми же (фокус не теряется)
+            setForm(current => (current && sameJson(toSettings(current), body) ? keepIds(current, fresh) : current));
+            if (ca) setCaFile(current => (current === ca ? null : current));
+            if (remove) setCaRemove(false);
+            reloadIceConfig();
+            refreshStatus();
+            setSave({ state: 'saved', at: Date.now() });
+        }
+        catch (error) {
+            failed.current = key;
+            const why = error instanceof RemoteError && (error.status === 400 || error.status === 422)
+                ? 'Мастер не принял значения: проверьте адреса, сертификат и список ICE'
+                : 'Мастер не ответил';
+            setSave({ state: 'error', why });
+            // Плашка в заголовке может быть за прокруткой: о сбое — и всплывающим сообщением, раз на попытку
+            toast('Настройки не сохранены', why, 'err');
+        }
+        finally {
+            inFlight.current = false;
+            setSettled(n => n + 1);
+        }
+    }, [refreshStatus, toast]);
+
+    useEffect(() => {
+        pending.current = null;
+        if (!form || !base || inFlight.current) return;
+        const changed = !!caFile || caRemove || !sameJson(toSettings(form), toSettings(base));
+        if (!changed || Object.keys(validate(form)).length) return;
+        if (failed.current === JSON.stringify([toSettings(form), caFile?.pem ?? '', caRemove])) return;
+        // Запускается один раз: по таймеру, при уходе из поля или со страницы — что раньше
+        const run = () => {
+            if (pending.current !== run) return;
+            pending.current = null;
+            void persist(form, caFile, caRemove);
+        };
+        pending.current = run;
+        const timer = window.setTimeout(run, delay.current);
+        return () => window.clearTimeout(timer);
+    }, [form, base, caFile, caRemove, settled, persist]);
+
+    useEffect(() => () => pending.current?.(), []);
+
+    const retry = () => {
+        failed.current = null;
+        delay.current = 0;
+        setSettled(n => n + 1);
+    };
+
+    // Ушли из поля — правка уходит сразу, без паузы
+    const flush = () => pending.current?.();
 
     useEffect(() => {
         refreshStatus();
@@ -397,11 +516,18 @@ export default function RemoteSection() {
     const errors = validate(form);
     const firstError = Object.values(errors)[0] ?? '';
     const dirty = !!caFile || caRemove || !sameJson(toSettings(form), toSettings(base));
-    const patch = (change: Partial<Form>) => setForm({ ...form, ...change });
-    const patchServer = (id: number, change: Partial<SrvRow>) =>
-        patch({ servers: form.servers.map(row => (row.id === id ? { ...row, ...change } : row)) });
-    const patchIce = (id: number, change: Partial<IceFormRow>) =>
-        patch({ ice: form.ice.map(row => (row.id === id ? { ...row, ...change } : row)) });
+    // wait — пауза перед сохранением: у полей ввода, пока печатают; остальное уходит сразу
+    const patch = (change: Partial<Form>, wait = 0) => {
+        delay.current = wait;
+        setForm({ ...form, ...change });
+    };
+    const patchServer = (id: number, change: Partial<SrvRow>, wait = 0) =>
+        patch({ servers: form.servers.map(row => (row.id === id ? { ...row, ...change } : row)) }, wait);
+    const patchIce = (id: number, change: Partial<IceFormRow>, wait = 0) =>
+        patch({ ice: form.ice.map(row => (row.id === id ? { ...row, ...change } : row)) }, wait);
+    // Ошибки по группам: под таблицей адресов и под таблицей ICE
+    const serverError = errors.servers ?? form.servers.map(row => errors[`srv-${row.id}`]).find(Boolean);
+    const iceError = errors.ice ?? form.ice.map(row => errors[`url-${row.id}`] ?? errors[`cred-${row.id}`]).find(Boolean);
 
     const moveServer = (id: number, to: number) => {
         const from = form.servers.findIndex(row => row.id === id);
@@ -432,34 +558,6 @@ export default function RemoteSection() {
         const row: IceFormRow = { id, source: 'manual', urls: '', username: '', credential: '', path: 'direct', enabled: true };
         setFocusNew(id);
         patch({ ice: [...form.ice.slice(0, at), row, ...form.ice.slice(at)] });
-    };
-
-    const save = async () => {
-        if (firstError) {
-            toast('Настройки не сохранены', firstError, 'err');
-            return;
-        }
-        setSaving(true);
-        try {
-            const next = await remoteApi.save({
-                ...toSettings(form), ...(caFile ? { ca_pem: caFile.pem } : {}), ...(caRemove ? { ca_remove: true } : {}),
-            });
-            accept(next);
-            setCaFile(null);
-            setCaRemove(false);
-            reloadIceConfig();
-            toast('Настройки удалённого доступа сохранены', '', 'ok');
-            refreshStatus();
-        }
-        catch (error) {
-            const why = error instanceof RemoteError && (error.status === 400 || error.status === 422)
-                ? 'Мастер не принял значения: проверьте адреса, сертификат и список ICE'
-                : 'Мастер не ответил';
-            toast('Настройки не сохранены', why, 'err');
-        }
-        finally {
-            setSaving(false);
-        }
     };
 
     const check = async () => {
@@ -597,7 +695,16 @@ export default function RemoteSection() {
 
                     <div className="ra-main">
                         <div className="ra-groups">
-                            <div className="ra-gh">Подключение к серверу</div>
+                            <div className="ra-gh">
+                                Подключение к серверу
+                                <SavePill
+                                    save={save.state === 'error' && !dirty ? { state: 'idle' } : save}
+                                    pending={dirty && !firstError}
+                                    invalid={dirty ? firstError : ''}
+                                    onRetry={retry}
+                                />
+
+                            </div>
                             <div className="ra-g">
                                 <div className="ra-line">
                                     <span className="k">Удалённый доступ</span>
@@ -665,7 +772,8 @@ export default function RemoteSection() {
                                                                 aria-label="Адрес сервера"
                                                                 data-tip={error}
                                                                 autoFocus={focusNew === row.id}
-                                                                onChange={e => patchServer(row.id, { address: e.target.value })}
+                                                                onChange={e => patchServer(row.id, { address: e.target.value }, AUTOSAVE_MS)}
+                                                                onBlur={flush}
                                                             />
                                                         ) : <span className="ra-addr">{row.address}</span>}
                                                     </td>
@@ -694,6 +802,7 @@ export default function RemoteSection() {
                                     <button type="button" className="btn btn--sm" disabled={form.servers.length >= MAX_SERVERS} onClick={addServer}>
                                         <Icon name="plus" size={14} />Добавить адрес
                                     </button>
+                                    {serverError && <span className="ra-err">{serverError}</span>}
                                 </div>
                                 <div className="ra-line">
                                     <span className="k">Корневой сертификат</span>
@@ -775,7 +884,8 @@ export default function RemoteSection() {
                                                                     aria-label="Адрес ICE-сервера"
                                                                     data-tip={urlError}
                                                                     autoFocus={focusNew === row.id}
-                                                                    onChange={e => patchIce(row.id, { urls: e.target.value })}
+                                                                    onChange={e => patchIce(row.id, { urls: e.target.value }, AUTOSAVE_MS)}
+                                                                    onBlur={flush}
                                                                 />
                                                                 {!isStun(row.urls) && (
                                                                     <span className="ra-cred">
@@ -786,7 +896,8 @@ export default function RemoteSection() {
                                                                             aria-label="Логин"
                                                                             data-tip={credError && !row.username ? credError : undefined}
                                                                             autoComplete="off"
-                                                                            onChange={e => patchIce(row.id, { username: e.target.value })}
+                                                                            onChange={e => patchIce(row.id, { username: e.target.value }, AUTOSAVE_MS)}
+                                                                            onBlur={flush}
                                                                         />
                                                                         <input
                                                                             className={`inp inp--text ra-in${credError && !row.credential ? ' is-err' : ''}`}
@@ -796,7 +907,8 @@ export default function RemoteSection() {
                                                                             aria-label="Пароль"
                                                                             data-tip={credError && !row.credential ? credError : undefined}
                                                                             autoComplete="new-password"
-                                                                            onChange={e => patchIce(row.id, { credential: e.target.value })}
+                                                                            onChange={e => patchIce(row.id, { credential: e.target.value }, AUTOSAVE_MS)}
+                                                                            onBlur={flush}
                                                                         />
                                                                     </span>
                                                                 )}
@@ -830,6 +942,7 @@ export default function RemoteSection() {
                                     <button type="button" className="btn btn--sm" disabled={form.ice.length >= MAX_ICE} onClick={addIce}>
                                         <Icon name="plus" size={14} />Добавить ICE-сервер
                                     </button>
+                                    {iceError && <span className="ra-err">{iceError}</span>}
                                 </div>
                                 <div className="ra-line">
                                     <span className="k">Ретранслятор мастера</span>
@@ -840,9 +953,11 @@ export default function RemoteSection() {
                                             inputMode="numeric"
                                             aria-label="Порт ретранслятора"
                                             data-tip={errors.port}
-                                            onChange={e => patch({ relay_port: e.target.value.trim() })}
+                                            onChange={e => patch({ relay_port: e.target.value.trim() }, AUTOSAVE_MS)}
+                                            onBlur={flush}
                                         />
                                         <span className="unit">TCP</span>
+                                        {errors.port && <span className="ra-err">{errors.port}</span>}
                                     </span>
                                 </div>
                             </div>
@@ -884,6 +999,48 @@ export default function RemoteSection() {
                                 )}
                             </div>
 
+                            <div className="ra-gh">Картинки журнала на сервер</div>
+                            <div className="ra-g">
+                                <div className="ra-line">
+                                    <span className="k">Отправка</span>
+                                    <span className="v">
+                                        <Seg>
+                                            <button type="button" className={form.frames.enabled ? '' : 'is-on'} onClick={() => patch({ frames: { ...form.frames, enabled: false } })}>Выключена</button>
+                                            <button type="button" className={form.frames.enabled ? 'is-on' : ''} onClick={() => patch({ frames: { ...form.frames, enabled: true } })}>Включена</button>
+                                        </Seg>
+                                    </span>
+                                </div>
+                                {form.frames.enabled && (
+                                    <>
+                                        <div className="ra-line">
+                                            <span className="k">Разрешение</span>
+                                            <span className="v">
+                                                <Seg>
+                                                    {FRAME_SIZES.map(size => (
+                                                        <button key={size.value} type="button" data-tip={size.tip} className={form.frames.size === size.value ? 'is-on' : ''}
+                                                            onClick={() => patch({ frames: { ...form.frames, size: size.value } })}>{size.label}</button>
+                                                    ))}
+                                                </Seg>
+                                            </span>
+                                        </div>
+                                        <div className="ra-line">
+                                            <span className="k">Рамка объекта</span>
+                                            <span className="v">
+                                                <Seg>
+                                                    <button type="button" className={form.frames.boxes ? '' : 'is-on'} onClick={() => patch({ frames: { ...form.frames, boxes: false } })}>Не рисовать</button>
+                                                    <button type="button" className={form.frames.boxes ? 'is-on' : ''} onClick={() => patch({ frames: { ...form.frames, boxes: true } })}>Рисовать на кадре</button>
+                                                </Seg>
+                                            </span>
+                                        </div>
+                                    </>
+                                )}
+                                <p className="hint ra-frames-hint">
+                                    {form.frames.enabled
+                                        ? 'Главный кадр каждого обнаружения уходит на сервер, когда нет удалённого подключения и обновления. Без рамки на кадре её рисует сервер на своих превью.'
+                                        : 'Сервер получает обнаружения без картинок. После включения машина дошлёт кадры, которые ещё есть в журнале, начиная с новых.'}
+                                </p>
+                            </div>
+
                             <div className="ra-gh">Ключ машины</div>
                             <div className="ra-g">
                                 <div className="ra-line">
@@ -904,22 +1061,6 @@ export default function RemoteSection() {
                         </div>
                     </div>
                 </div>
-            </div>
-
-            <div className="ra-foot">
-                {dirty && <span className={`note${firstError ? ' is-err' : ''}`}>{firstError || 'Есть несохранённые изменения'}</span>}
-                <span className="spacer" />
-                <button
-                    type="button"
-                    className="btn btn--ghost"
-                    disabled={!dirty || saving}
-                    onClick={() => { setForm(base); setCaFile(null); setCaRemove(false); }}
-                >
-                    Отменить
-                </button>
-                <button type="button" className="btn btn--save" disabled={!dirty || saving} onClick={() => void save()}>
-                    {saving ? 'Сохраняем…' : 'Сохранить'}
-                </button>
             </div>
 
             {askKey && (

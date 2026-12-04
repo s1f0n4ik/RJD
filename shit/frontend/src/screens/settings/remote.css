@@ -2,8 +2,9 @@
 
 .ra-screen{overflow:hidden}
 .ra-body{flex:1;min-height:0;display:flex;overflow:hidden}
-.ra-split{display:grid;grid-template-columns:440px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:18px;max-width:1320px;width:100%;height:100%;box-sizing:border-box;margin:0 auto;padding:20px 24px;align-items:stretch}
-.ra-side,.ra-main{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.ra-split{display:grid;grid-template-columns:440px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:18px;width:100%;height:100%;box-sizing:border-box;padding:0 24px;align-items:stretch}
+/* Отступы сверху и снизу — внутри прокрутки: колонки доходят до края окна, а не обрезаются над пустой полосой */
+.ra-side,.ra-main{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:20px 0}
 .ra-side>.ra-groups,.ra-main>.ra-groups{flex:0 0 auto}
 .ra-side .ra-groups{background:var(--panel)}
 
@@ -18,6 +19,7 @@
 .ra-line .inp{flex:1;width:auto;text-align:left}
 .ra-line .inp.ra-port{flex:0 0 94px;width:94px;min-width:0;text-align:right}
 .ra-line .unit{width:auto;flex:0 0 auto}
+.ra-frames-hint{margin:0 0 0 234px;max-width:640px}
 .ra-fp{font-family:var(--mono);font-size:11.5px;color:var(--fg-2);overflow-wrap:anywhere}
 .ra-fp.is-err{font-family:var(--ui);font-size:13px;color:var(--err)}
 
@@ -75,9 +77,13 @@
 .ra-cmd-h .btn{margin-left:auto}
 .ra-cmd{display:block;font-family:var(--mono);font-size:11.5px;line-height:1.55;color:var(--fg);overflow-wrap:anywhere;user-select:all}
 
-.ra-foot{display:flex;align-items:center;gap:9px;padding:12px 24px;border-top:1px solid var(--line);background:var(--surface);flex:0 0 auto}
-.ra-foot .note{font-size:12.5px;color:var(--save)}
-.ra-foot .note.is-err{color:var(--err)}
+/* Сохранение на лету: плашка хода в заголовке настроек, причина отказа — у своей таблицы или поля */
+.ra-gh .ra-save{margin-left:auto;font-weight:500}
+.ra-save .spin{width:12px;height:12px;border-width:1.5px}
+.ra-gh span.ra-save:not(.pill){display:inline-flex;align-items:center;gap:8px}
+.ra-save-why{font-size:12px;font-weight:400;color:var(--err)}
+.ra-save .btn{min-height:28px}
+.ra-err{align-self:center;font-size:12px;line-height:1.4;color:var(--err)}
 .ra-modal-p{font-size:13px;color:var(--fg-2);line-height:1.5}
 
 .ra-state{transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
@@ -89,8 +95,8 @@
 /* Уже 1360 px боковое меню, колонка состояния и фиксированные колонки ICE не оставляют места адресу */
 @media (max-width:1359px){
   .ra-body{display:block;overflow-y:auto}
-  .ra-split{grid-template-columns:minmax(0,1fr);height:auto}
-  .ra-side,.ra-main{overflow:visible}
+  .ra-split{grid-template-columns:minmax(0,1fr);height:auto;padding:20px 24px}
+  .ra-side,.ra-main{overflow:visible;padding:0}
 }
 
 @media (prefers-reduced-motion:reduce){

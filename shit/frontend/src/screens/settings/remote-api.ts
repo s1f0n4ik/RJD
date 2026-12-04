@@ -22,6 +22,15 @@ export interface IceRow {
     enabled: boolean;
 }
 
+// Картинки журнала на сервер парка: разрешение — исходное или вписать в формат (1920×1080 и меньше)
+export type FrameSize = 'original' | '1080' | '720' | '480' | '360';
+export interface FramesSettings {
+    enabled: boolean;
+    size: FrameSize;
+    boxes: boolean;
+}
+export const FRAMES_DEFAULT: FramesSettings = { enabled: true, size: 'original', boxes: false };
+
 export interface RaSettings {
     enabled: boolean;
     servers: ServerRow[];
@@ -29,6 +38,7 @@ export interface RaSettings {
     relay_port: number;
     ice: IceRow[];
     ssh_enabled: boolean;
+    frames: FramesSettings;
 }
 
 export interface SshSettings {
