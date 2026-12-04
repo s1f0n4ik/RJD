@@ -14,6 +14,7 @@ import type {
     VideoStream,
 } from './types';
 import { mcPath, moduleDeviceId } from '../../../services/devices';
+import { authHeaders, machineHeaders, portalAnswer } from '../../../utils/auth';
 
 // Пустая строка — тот же origin
 export const API_HOST = '';
@@ -98,13 +99,34 @@ export const neuralApi = {
     // ── Модели библиотеки мастера ──
     listModels: () => get<ModelFile[]>(master('/neural/models')),
 
-    /** Тело — бинарь файла *.rknn или *.rjdm */
-    uploadModel: (file: File) =>
-        fetch(master('/neural/models', { filename: file.name }), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: file,
-        }).then(res => unwrap<ModelFile>(res)),
+    /**
+     * Тело — бинарь файла *.rknn или *.rjdm. XHR даёт ход отправки (sent — байт ушло); проверку .rjdm мастер делает
+     * после приёма тела, до ответа. abort прерывает передачу, done отклоняется AbortError
+     */
+    uploadModel(file: File, onProgress: (sent: number) => void): { done: Promise<ModelFile>; abort: () => void } {
+        const xhr = new XMLHttpRequest();
+        const done = new Promise<ModelFile>((resolve, reject) => {
+            xhr.open('POST', master('/neural/models', { filename: file.name }));
+            Object.entries({ ...authHeaders(), ...machineHeaders() }).forEach(([key, value]) => xhr.setRequestHeader(key, value));
+            xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+            xhr.upload.onprogress = e => onProgress(e.loaded);
+            xhr.onload = () => {
+                // Отказ входного прокси сервера парка — как у остальных запросов
+                if (portalAnswer({ status: xhr.status, headers: { get: name => xhr.getResponseHeader(name) } })) {
+                    reject(new Error('Нужен вход на сервер парка'));
+                    return;
+                }
+                let body: { data?: ModelFile; detail?: string; error?: string } | null = null;
+                try { body = JSON.parse(xhr.responseText); } catch { body = null; }
+                if (xhr.status >= 200 && xhr.status < 300 && body) resolve((body.data ?? body) as ModelFile);
+                else reject(new Error(body?.detail ?? body?.error ?? `HTTP ${xhr.status}`));
+            };
+            xhr.onerror = () => reject(new Error('Связь с мастером прервалась'));
+            xhr.onabort = () => reject(new DOMException('Загрузка прервана', 'AbortError'));
+            xhr.send(file);
+        });
+        return { done, abort: () => xhr.abort() };
+    },
 
     // ── Камеры всех устройств (GET /api/cameras) ──
     listCameras: () => get<{ cameras: Record<string, CameraInfo> | null }>(`${API_HOST}/api/cameras`),

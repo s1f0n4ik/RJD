@@ -8,7 +8,9 @@ import { neuralApi } from '../../features/neural/api/client';
 import type { ConfigSummary, ModelFile, NeuralConfig, TrackerType } from '../../features/neural/api/types';
 import { ConfigEditor, type OwnClasses } from './ConfigEditor';
 import { ImportModal } from './ImportModal';
-import { modelSize, modelQuant, modelStem, plural } from './model-desc';
+import { ModelBand } from './ModelBand';
+import { ModelGate } from './ModelGate';
+import { dropLostZoneClasses, modelSize, modelQuant, modelStem, plural } from './model-desc';
 
 const blankConfig = (): NeuralConfig => ({
     name: '',
@@ -57,6 +59,13 @@ export function ConfigsScreen() {
 
     const [toDelete, setToDelete] = useState<ConfigSummary | null>(null);
     const [importOpen, setImportOpen] = useState(false);
+    // Идёт замена весов: настройки приглушены, сохранение ждёт решения
+    const [swapOpen, setSwapOpen] = useState(false);
+    // Модель новой конфигурации только что выбрана: паспорт садится из рамки карточки, блоки раскрываются
+    const [dock, setDock] = useState<DOMRect | null>(null);
+    const [reveal, setReveal] = useState(false);
+    const [fromManifest, setFromManifest] = useState(false);
+    const [flash, setFlash] = useState(0);
 
     const reloadList = useCallback(async () => {
         try {
@@ -131,7 +140,13 @@ export function ConfigsScreen() {
         return null;
     }, [creating, idDraft, items]);
 
-    const canSave = !!draft && dirty && !saving && !!draft.model_path && (!creating || (!!idDraft.trim() && !idError));
+    const canSave = !!draft && dirty && !saving && !swapOpen && !!draft.model_path && (!creating || (!!idDraft.trim() && !idError));
+
+    const settle = () => {
+        setDock(null);
+        setReveal(false);
+        setFromManifest(false);
+    };
 
     const startCreate = () => {
         setCreating(true);
@@ -140,16 +155,62 @@ export function ConfigsScreen() {
         setDraft(blankConfig());
         setOwn(null);
         setErr(null);
+        settle();
     };
 
     const selectExisting = (id: string) => {
         setCreating(false);
         setSelectedId(id);
+        settle();
+    };
+
+    // Модель новой конфигурации: из .rjdm — название, свободный идентификатор, классы и суперклассы
+    const pickNewModel = (file: ModelFile, from: DOMRect | null) => {
+        const pkg = file.package;
+        setDraft({ ...blankConfig(), model_path: file.path, ...(pkg ? { name: pkg.name, classes: pkg.classes, superclasses: pkg.superclasses } : {}) });
+        if (pkg && !items.some(c => c.id === pkg.id)) setIdDraft(cur => cur.trim() || pkg.id);
+        setFromManifest(!!pkg);
+        setDock(from);
+        setReveal(true);
+    };
+
+    // «Другая модель» до создания: снова выбор модели
+    const otherModel = () => {
+        setDraft(blankConfig());
+        setIdDraft('');
+        settle();
+    };
+
+    // Новые веса открытой конфигурации; take — классы и суперклассы из манифеста, свои откладываются до сохранения
+    const replaceModel = (file: ModelFile, take: boolean) => {
+        if (!draft) return;
+        const next = { ...draft, model_path: file.path };
+        if (take && file.package) {
+            if (!own) setOwn({ classes: draft.classes, superclasses: draft.superclasses });
+            setDraft(dropLostZoneClasses({ ...next, classes: file.package.classes, superclasses: file.package.superclasses }));
+        } else {
+            setDraft(next);
+        }
+        setFlash(n => n + 1);
+    };
+
+    const fillFromModel = () => {
+        const pkg = models.find(m => m.path === draft?.model_path)?.package;
+        if (!draft || !pkg) return;
+        if (!own) setOwn({ classes: draft.classes, superclasses: draft.superclasses });
+        setDraft(dropLostZoneClasses({ ...draft, name: draft.name || pkg.name, classes: pkg.classes, superclasses: pkg.superclasses }));
+    };
+
+    const restoreOwn = () => {
+        if (!draft || !own) return;
+        setDraft(dropLostZoneClasses({ ...draft, ...own }));
+        setOwn(null);
     };
 
     const cancel = () => {
         setErr(null);
         setOwn(null);
+        settle();
         if (creating) {
             // Выбранная конфигурация перезагрузится эффектом по смене creating
             setCreating(false);
@@ -173,6 +234,7 @@ export function ConfigsScreen() {
             setOriginal(fresh);
             setDraft(clone(fresh));
             setOwn(null);
+            settle();
             setSelectedId(id);
             setCreating(false);
             await reloadList();
@@ -197,18 +259,6 @@ export function ConfigsScreen() {
             reloadUsage();
         } catch (e) {
             toast('Не удалось удалить', e instanceof Error ? e.message : String(e), 'err');
-        }
-    };
-
-    const uploadModel = async (file: File): Promise<ModelFile | null> => {
-        try {
-            const saved = await neuralApi.uploadModel(file);
-            reloadModels();
-            toast('Модель загружена', saved.filename, 'ok');
-            return saved;
-        } catch (e) {
-            toast('Модель не загрузилась', e instanceof Error ? e.message : String(e), 'err');
-            return null;
         }
     };
 
@@ -241,21 +291,42 @@ export function ConfigsScreen() {
                                     <div className="skel" style={{ height: 160 }} />
                                     <div className="skel" style={{ height: 120 }} />
                                 </div>
+                            ) : creating && !draft.model_path ? (
+                                <ModelGate models={models} onPicked={pickNewModel} onUploaded={reloadModels} />
                             ) : (
-                                <ConfigEditor
-                                    value={draft}
-                                    onChange={setDraft}
-                                    creating={creating}
-                                    id={creating ? idDraft : selectedId ?? ''}
-                                    onIdChange={setIdDraft}
-                                    idError={idError}
-                                    models={models}
-                                    onUploadModel={uploadModel}
-                                    trackerTypes={trackerTypes}
-                                    saved={creating ? null : original}
-                                    own={own}
-                                    onOwn={setOwn}
-                                />
+                                <div className="nv-stack">
+                                    <ModelBand
+                                        key={creating ? `new:${draft.model_path}` : selectedId}
+                                        value={draft}
+                                        models={models}
+                                        creating={creating}
+                                        slots={used}
+                                        where={where}
+                                        hasOwn={!!own}
+                                        dockFrom={dock}
+                                        flash={flash}
+                                        onUploaded={reloadModels}
+                                        onReplace={replaceModel}
+                                        onOther={otherModel}
+                                        onFill={fillFromModel}
+                                        onRestore={restoreOwn}
+                                        onSwapChange={setSwapOpen}
+                                    />
+                                    <ConfigEditor
+                                        value={draft}
+                                        onChange={setDraft}
+                                        creating={creating}
+                                        id={creating ? idDraft : selectedId ?? ''}
+                                        onIdChange={setIdDraft}
+                                        idError={idError}
+                                        trackerTypes={trackerTypes}
+                                        saved={creating ? null : original}
+                                        pkg={models.find(m => m.path === draft.model_path)?.package}
+                                        fromManifest={fromManifest}
+                                        reveal={reveal}
+                                        dim={swapOpen}
+                                    />
+                                </div>
                             )}
                         </>
                     ) : loading ? (

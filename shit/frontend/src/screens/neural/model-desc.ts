@@ -16,6 +16,8 @@ export const isSegModel = (m: ModelDesc) => m.layout.endsWith('_SEG') || /mask/i
 export const modelTask = (m: ModelDesc) => (isSegModel(m) ? 'сегментация' : 'детекция');
 export const modelStem = (m: ModelDesc) => m.file.replace(/\.(rknn|rjdm)$/i, '');
 export const modelClasses = (n: number) => `${n} ${plural(n, 'класс', 'класса', 'классов')}`;
+// Версия модели — дата ГГГГ-ММ-ДД из .rjdm, оператору — ДД.ММ.ГГГГ; у модели без даты — пусто
+export const modelDate = (iso?: string) => (iso ? iso.split('-').reverse().join('.') : '');
 export const modelMb = (m: ModelDesc) => `${(m.weight_bytes / (1 << 20)).toFixed(1).replace('.', ',')} МБ`;
 
 /** Описание относится к выбранному файлу модели */
@@ -37,6 +39,15 @@ export const zoneCount = (n: number) => (n ? `${n} ${plural(n, 'зона', 'зо
 
 /** Зона задана классом модели: в видеопотоках её не рисуют */
 export const isClassZone = (z: ZoneDef) => z.class != null;
+
+// Зона без класса: ключа нет совсем, мастер принимает только существующий класс
+export const withoutClass = ({ class: _, ...zone }: ZoneDef): ZoneDef => zone;
+
+// Класс удалили или его унесла новая модель — зона снова рисуется в потоках
+export const dropLostZoneClasses = (cfg: NeuralConfig): NeuralConfig =>
+    cfg.zones?.some(z => z.class != null && !(z.class in cfg.classes))
+        ? { ...cfg, zones: cfg.zones.map(z => (z.class != null && !(z.class in cfg.classes) ? withoutClass(z) : z)) }
+        : cfg;
 
 /** Зона каталога для редактора потока: у зоны из класса — имя класса для подсказки */
 export type CatalogZone = ZoneDef & { className?: string };

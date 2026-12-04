@@ -506,32 +506,166 @@
 .sl-card .card-b>.nv-fold:not(.is-open){margin-top:-12px}
 .sl-card .card-b>.nv-fold{transition:grid-template-rows var(--t-mid) var(--ease-out),opacity var(--t-mid) var(--ease-out),margin-top var(--t-mid) var(--ease-out)}
 
-/* ── «Основное»: поля слева, паспорт модели справа крупными значениями ── */
-.nvb .blk-b.nv-basic{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:18px;align-items:stretch}
-.nv-basic-f{display:flex;flex-direction:column;gap:14px;min-width:0}
-.nv-basic-f .tf.id{flex:none}
-.nv-sheet{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r);background:var(--input);overflow:hidden}
-.nv-sheet.is-unknown{border-style:dashed}
-.nv-sheet.is-empty{display:grid;place-items:center;min-height:150px;font-size:12.5px;color:var(--fg-3);border-style:dashed}
-.nv-sheet-h{display:flex;align-items:baseline;gap:10px;padding:11px 14px 0;font-size:12px;color:var(--fg-3)}
-.nv-file{font-family:var(--mono);font-size:13px;font-weight:600;color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nv-mb{margin-left:auto;font-family:var(--mono);white-space:nowrap}
-.nv-cells{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;padding:12px 0 14px}
-.nv-cells>div{display:flex;flex-direction:column;gap:4px;padding:0 14px;min-width:0}
-.nv-cells>div+div{border-left:1px solid var(--line)}
-.nv-cells .k{font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nv-cells .v{font-family:var(--mono);font-size:20px;font-weight:600;letter-spacing:-.02em;white-space:nowrap;font-variant-numeric:tabular-nums}
-.nv-cells .v small{font-size:14px;color:var(--fg-3);margin:0 1px}
-.nv-cells .v.w{color:var(--warn)}
-.nv-cells .v.is-unknown{color:var(--fg-3);font-weight:400}
-.nv-sheet-f{display:flex;align-items:center;gap:10px;margin-top:auto;padding:9px 14px;border-top:1px solid var(--line);font-size:12px;line-height:1.45;color:var(--fg-2)}
-.nv-sheet-f .seps{font-family:var(--mono);font-size:11.5px}
-.nv-sheet-f .tag{margin-left:auto;font-size:11px;padding:1px 7px}
-.nv-sheet-f button.tag{cursor:pointer}
-.nv-sheet-f button.tag:hover{border-color:var(--acc)}
-.nv-sheet-f.is-warn{background:rgba(237,188,81,.05)}
-.nv-sheet-f.is-warn svg{color:var(--warn);flex:0 0 14px}
-@media (max-width:1180px){.nvb .blk-b.nv-basic{grid-template-columns:1fr}}
+/* ── Новая конфигурация: сначала модель. Приёмник файла и библиотека рядом ── */
+.nv-gate{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);overflow:hidden;box-shadow:var(--shadow)}
+.nv-gate-main{padding:16px;display:flex;min-width:0}
+.nv-drop{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;min-height:380px;padding:28px;border:1.5px dashed var(--line-hi);border-radius:var(--r-lg);background:var(--input);text-align:center;transition:var(--tr-ui)}
+.nv-drop:hover,.nv-drop.is-over{border-color:var(--acc-dim);background:rgba(var(--acc-rgb),.05)}
+.nv-drop-t b{display:block;font-size:17px;font-weight:700;letter-spacing:-.01em}
+.nv-drop-t span{display:block;margin-top:5px;font-size:13px;color:var(--fg-3)}
+.nv-drop-kinds{display:grid;grid-template-columns:auto auto;gap:8px 10px;align-items:center;text-align:left;font-size:12.5px;color:var(--fg-2)}
+.nv-drop-kinds .tag{justify-self:end;font-family:var(--mono);font-size:11px}
+.nv-drop-after{font-size:12px;color:var(--fg-3)}
+.nv-lib{border-left:1px solid var(--line);background:var(--surface);padding:14px 10px;display:flex;flex-direction:column;gap:3px;min-width:0;overflow-y:auto}
+.nv-lib .eyebrow{padding:4px 10px 8px}
+.nv-lib-hint{padding:0 10px 8px;font-size:12px;line-height:1.45;color:var(--fg-3)}
+.nv-lib-row{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;column-gap:10px;row-gap:2px;align-items:center;padding:8px 10px;border-radius:var(--r);border:1px solid transparent;text-align:left;transition:var(--tr-ui)}
+.nv-lib-row:hover:not([disabled]){background:var(--panel);border-color:var(--line)}
+.nv-lib-row[disabled]{opacity:.45;cursor:not-allowed}
+.nv-lib-row b{font-family:var(--mono);font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-lib-row .tag{grid-row:span 2;font-family:var(--mono);font-size:10.5px}
+.nv-lib-row .seps{font-size:11.5px;color:var(--fg-3)}
+@media (max-width:1180px){.nv-gate{grid-template-columns:1fr}.nv-lib{border-left:none;border-top:1px solid var(--line)}}
+
+/* Гнездо модели: ножки загораются по ходу передачи; зелёное — модель принята, красное — отказ */
+.nv-sock{position:relative;width:76px;height:76px;flex:0 0 auto}
+.nv-sock .core{position:absolute;inset:14px;display:grid;place-items:center;border-radius:10px;background:rgba(var(--acc-rgb),.12);color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc-edge)}
+.nv-sock .core::after{content:'';width:18px;height:18px;border-radius:4px;border:1.5px solid currentColor;opacity:.9}
+.nv-sock i{position:absolute;width:3px;height:9px;border-radius:2px;background:var(--line-hi);transition:background-color var(--t-mid) var(--ease-out),box-shadow var(--t-mid) var(--ease-out)}
+.nv-sock i.is-lit{background:var(--acc);box-shadow:0 0 6px rgba(var(--acc-rgb),.7)}
+.nv-sock.is-ok .core{background:var(--ok-bg);color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok-edge)}
+.nv-sock.is-ok i{background:var(--ok);box-shadow:none}
+.nv-sock.is-err .core{background:var(--err-bg);color:var(--err);box-shadow:inset 0 0 0 1px var(--err-edge)}
+.nv-sock.is-err i.is-lit{background:var(--err);box-shadow:none}
+.nv-sock.sm{width:48px;height:48px}
+.nv-sock.sm .core{inset:9px;border-radius:7px}
+.nv-sock.sm .core::after{width:11px;height:11px;border-radius:3px}
+.nv-sock.sm i{width:2px;height:6px}
+
+/* Ход загрузки: файл, полоса, шаги по порядку; причина отказа — в шаге, где проверка упала */
+.nv-job{flex:1;display:flex;flex-direction:column;gap:16px;min-height:380px;padding:22px 24px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--input)}
+.nv-job-file{display:flex;align-items:center;gap:16px}
+.nv-job-file .nm{flex:1;min-width:0}
+.nv-job-file .nm b{display:block;font-family:var(--mono);font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-job-file .nm span{display:block;margin-top:3px;font-size:12px;color:var(--fg-3);font-variant-numeric:tabular-nums}
+.nv-job-bar{height:4px;border-radius:2px;background:var(--line);overflow:hidden}
+.nv-job-bar i{display:block;height:100%;width:0;border-radius:2px;background:var(--acc);transition:width 120ms linear}
+.nv-job.is-err .nv-job-bar i{background:var(--err)}
+.nv-job.is-ok .nv-job-bar i{background:var(--ok)}
+.nv-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.nv-steps li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;column-gap:12px;padding:9px 0;font-size:13px;color:var(--fg-3);border-top:1px solid var(--line)}
+.nv-steps li:first-child{border-top:none}
+.nv-steps li b{font-weight:600}
+.nv-steps li .d{grid-column:2/-1;font-size:12px;line-height:1.45;color:var(--fg-3)}
+.nv-steps li .r{font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
+.nv-steps .st{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--line-hi);display:grid;place-items:center}
+.nv-steps li.is-on{color:var(--fg)}
+.nv-steps li.is-on .st{border-color:var(--line);border-top-color:var(--acc);animation:nv-spin .8s linear infinite}
+.nv-steps li.is-done{color:var(--fg-2)}
+.nv-steps li.is-done .st{border-color:var(--ok-edge);background:var(--ok-bg);color:var(--ok)}
+.nv-steps li.is-err{color:var(--fg)}
+.nv-steps li.is-err .st{border-color:var(--err-edge);background:var(--err-bg);color:var(--err)}
+.nv-steps li.is-err .d{color:var(--fg-2)}
+@keyframes nv-spin{to{transform:rotate(360deg)}}
+.nv-job-act{display:flex;gap:8px;margin-top:auto}
+
+/* ── Паспорт модели полосой над настройками ── */
+.nv-band{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);overflow:hidden;box-shadow:var(--shadow)}
+.nv-band-id{display:flex;align-items:center;gap:14px;padding:12px 16px 12px 14px;background:var(--input);border-bottom:1px solid var(--line)}
+.nv-band-id .nm{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.nv-band-id .nm b{font-family:var(--mono);font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-band-id .seps{font-size:12px;color:var(--fg-3)}
+.nv-band-id .seps .ver{color:var(--fg-2)}
+/* «Заменить веса» — выбор файла или модели библиотеки в виде кнопки */
+.uisel.nv-swap{width:auto;flex:0 0 auto}
+.nv-swap .uisel-btn{width:auto;height:30px;padding:0 11px;gap:8px;border-color:var(--line-hi);background:var(--panel-2);font-size:12px;font-weight:600}
+.nv-swap .uisel-btn:hover{border-color:var(--acc-dim)}
+.nv-swap .uisel-val{display:inline-flex;align-items:center;gap:8px;overflow:visible}
+.nv-band-cells{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:14px 0}
+.nv-band-cells>div{display:flex;flex-direction:column;gap:5px;padding:0 18px;min-width:0}
+.nv-band-cells>div+div{border-left:1px solid var(--line)}
+.nv-band-cells .k{font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-band-cells .v{font-family:var(--mono);font-size:20px;font-weight:600;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.nv-band-cells .v small{font-size:12px;font-weight:500;color:var(--fg-3);margin-left:6px;letter-spacing:0}
+.nv-band-cells .v.w{color:var(--warn)}
+.nv-band-cells .v.is-unknown{color:var(--fg-3);font-weight:400}
+.nv-band-note{display:flex;align-items:center;gap:10px;padding:10px 18px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.45;color:var(--fg-2)}
+.nv-band-note>span:first-child{flex:1;min-width:0}
+.nv-band-note .tag{flex:0 0 auto;font-size:11px;padding:1px 7px}
+.nv-band-note button.tag{cursor:pointer}
+.nv-band-note button.tag:hover{border-color:var(--acc)}
+.nv-band-note.is-warn{align-items:flex-start;background:rgba(237,188,81,.05)}
+.nv-band-note.is-warn svg{color:var(--warn);flex:0 0 14px;margin-top:2px}
+.nv-band.is-unknown .nv-band-cells{padding-bottom:12px}
+.nv-band.is-flash{animation:nv-band-flash 1.4s var(--ease-out)}
+@keyframes nv-band-flash{from{border-color:var(--acc);box-shadow:0 0 0 3px rgba(var(--acc-rgb),.18),0 0 28px rgba(var(--acc-rgb),.2)}}
+.nv-band.is-docking>*{animation:nv-fade 360ms var(--ease-out) 160ms both}
+@keyframes nv-fade{from{opacity:0}}
+
+/* Настройки под паспортом: раскрытие по очереди после выбора модели, приглушение на время замены весов */
+.nv-ed{transition:opacity var(--t-slow) var(--ease-out)}
+.nv-ed.is-dim{opacity:.35;pointer-events:none}
+.nv-unfold{animation:nv-unfold 460ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 110ms + 220ms)}
+@keyframes nv-unfold{from{opacity:0;transform:translateY(18px)}}
+.nv-mf-hint{font-size:12px;color:var(--fg-3)}
+.nv-mf-hint b{color:var(--acc);font-weight:600}
+
+/* ── Сверка структуры новых весов с нынешней моделью ── */
+.nv-cmp{margin:0 16px 16px;border:1px solid var(--line-hi);border-radius:var(--r);background:var(--surface);overflow:hidden;animation:nv-cmp-in var(--t-slow) var(--ease-out)}
+@keyframes nv-cmp-in{from{opacity:0;transform:translateY(-6px)}}
+.nv-cmp.is-same{border-color:var(--ok-edge)}
+.nv-cmp.is-diff{border-color:var(--warn-edge)}
+.nv-cmp.is-unknown{border-style:dashed}
+.nv-cmp .nv-job{min-height:0;margin:14px 16px 16px;padding:16px 18px;gap:12px}
+.nv-cmp-h{display:flex;align-items:center;gap:12px;padding:13px 16px;border-bottom:1px solid var(--line)}
+.nv-cmp-h .mark{width:30px;height:30px;flex:0 0 30px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:14px}
+.nv-cmp.is-same .mark{background:var(--ok-bg);color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok-edge)}
+.nv-cmp.is-diff .mark{background:rgba(237,188,81,.12);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warn-edge)}
+.nv-cmp.is-unknown .mark{background:var(--panel-2);color:var(--fg-3);box-shadow:inset 0 0 0 1px var(--line-hi)}
+.nv-cmp.is-checking .mark{background:var(--acc-bg);color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc-edge)}
+.nv-cmp-h .tt{flex:1;min-width:0}
+.nv-cmp-h .tt b{display:block;font-size:14px}
+.nv-cmp-h .tt span{display:block;margin-top:2px;font-family:var(--mono);font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-cmp-t{padding:4px 16px 8px}
+.nv-cmp-r{display:grid;grid-template-columns:180px minmax(0,1fr) minmax(0,1fr) 104px;align-items:center;column-gap:14px;min-height:36px;border-bottom:1px solid var(--line);font-size:13px}
+.nv-cmp-r:last-child{border-bottom:none}
+.nv-cmp-r.is-head{min-height:30px;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:600;color:var(--fg-3)}
+.nv-cmp-r .k{color:var(--fg-2)}
+.nv-cmp-r .a,.nv-cmp-r .b{font-family:var(--mono);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-cmp-r .a{color:var(--fg-3)}
+.nv-cmp-r.is-ne .b{color:var(--warn);font-weight:600}
+.nv-cmp-r.is-unknown .b{color:var(--fg-3)}
+.nv-cmp-r .m{justify-self:end;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;white-space:nowrap}
+.nv-cmp-r .m::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+.nv-cmp-r.is-eq .m{color:var(--ok)}
+.nv-cmp-r.is-ne .m{color:var(--warn)}
+.nv-cmp-r.is-unknown .m,.nv-cmp-r.is-info .m{color:var(--fg-3)}
+.nv-cmp-r.is-info .m::before{display:none}
+/* Признаки отмечаются по очереди, как проходит сверка */
+.nv-cmp-r:not(.is-head) .b,.nv-cmp-r:not(.is-head) .m{animation:nv-fade 220ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 120ms + 120ms)}
+.nv-cmp-r:not(.is-head){animation:nv-cmp-lit 520ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 120ms + 120ms)}
+@keyframes nv-cmp-lit{from{background:rgba(var(--acc-rgb),.12)}}
+.nv-cmp-cls{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:2px 16px 14px}
+.nv-cmp-cls .lbl{font-size:12px;color:var(--fg-3);margin-right:4px}
+.nv-cmp-c{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px 0 4px;border-radius:7px;border:1px solid var(--line);background:var(--panel-2);font-size:12.5px;white-space:nowrap}
+.nv-cmp-c i{font-style:normal;font-family:var(--mono);font-size:10.5px;min-width:20px;height:20px;padding:0 4px;display:grid;place-items:center;border-radius:5px;background:var(--input);color:var(--fg-3)}
+.nv-cmp-c s{color:var(--fg-3)}
+.nv-cmp-c em{font-style:normal;color:var(--fg-3);font-size:11px}
+.nv-cmp-c.is-ren{border-color:var(--warn-edge)}
+.nv-cmp-c.is-add{border-color:var(--ok-edge)}
+.nv-cmp-c.is-del{border-color:var(--err-edge)}
+.nv-cmp-c.is-kept{color:var(--fg-3);border-style:dashed;background:transparent}
+.nv-cmp-fx{padding:12px 16px 14px;border-top:1px solid var(--line);background:var(--input)}
+.nv-cmp-fx ul{margin:7px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.5;color:var(--fg-2)}
+.nv-cmp-fx li.is-warn{color:var(--fg)}
+.nv-cmp-fx li.is-warn::marker{color:var(--warn)}
+.nv-cmp-act{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+.nv-cmp-act .spacer{margin-left:auto}
+
+@media (prefers-reduced-motion:reduce){
+    .nv-unfold,.nv-cmp,.nv-cmp-r:not(.is-head),.nv-cmp-r .b,.nv-cmp-r .m,.nv-band.is-flash,.nv-band.is-docking>*{animation:none}
+    .nv-steps li.is-on .st{animation-duration:2.4s}
+}
 
 /* ── Видеопотоки: одна сетка карточек одинаковой высоты; превью 4:3, схема вписана в него ── */
 .nv-vl{align-items:stretch}
