@@ -29,20 +29,79 @@
 .sm-pop .sep{height:1px;background:var(--line);margin:5px 0}
 .sm-pop button.is-err{color:var(--err)}
 
+/* ── Экран машин без верхней планки (макет .most/previews/fleet-cards) ── */
+.sm-park>.sm-scroll{padding:78px 24px 32px}
+/* Парящие островки: плитки уходят под них при прокрутке. Портал открывают в браузере администратора, не на плате:
+   backdrop-filter здесь допустим */
+.sm-float{position:absolute;z-index:5;top:16px;left:24px;right:30px;display:flex;align-items:center;gap:10px;pointer-events:none}
+.sm-float>*{pointer-events:auto}
+.sm-float>.spacer{flex:1;pointer-events:none}
+.sm-isle{display:flex;align-items:center;gap:6px;padding:5px;border-radius:12px;
+  background:rgba(36,40,48,.72);border:1px solid rgba(81,86,96,.7);
+  box-shadow:0 12px 32px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.05);
+  -webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}
+.sm-park.is-scrolled .sm-isle{background:rgba(26,30,38,.82)}
+.sm-isle .sm-search{height:36px;min-width:300px;flex:0 1 380px;background:rgba(17,20,26,.55);border-color:transparent}
+.sm-isle .sm-search:focus-within{border-color:var(--acc-dim)}
+.sm-isle .sm-fbtn{background:transparent;border-color:transparent}
+.sm-isle .sm-fbtn:hover{background:var(--panel-2)}
+.sm-isle .sm-count{padding:0 8px 0 4px;white-space:nowrap}
+.sm-isle .pill{background:transparent;border-color:transparent}
+.sm-isle .btn--sm{min-height:36px}
+
 /* ── Плитка машины ── */
-.sm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;align-content:start}
-.sm-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);transition:var(--tr-ui)}
-.sm-card:hover{border-color:var(--line-hi)}
-.sm-card.is-bad{border-color:var(--err-edge)}
-.sm-card.is-warn{border-color:var(--warn-edge)}
-.sm-card.is-off{background:repeating-linear-gradient(45deg,rgba(135,140,151,.05) 0 6px,var(--panel) 6px 12px)}
-.sm-card.is-off .sm-kvs,.sm-card.is-off .sm-nm b{opacity:.6}
-.sm-card-h{display:flex;align-items:flex-start;gap:10px;padding:13px 14px 0}
-.sm-card-h>.dot{margin-top:7px}
-.sm-nm{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
-.sm-nm b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sm-nm small{font-size:11.5px;color:var(--fg-3)}
-.sm-nm small .org{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.sm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;align-content:start}
+.sm-tile{position:relative;display:flex;flex-direction:column;min-width:0;height:256px;overflow:hidden;
+  border:1px solid var(--line);border-radius:var(--r-lg);
+  background:radial-gradient(110% 95% at 100% 62%,#2d323c 0,var(--panel) 62%);user-select:none;outline:none;
+  transition:border-color var(--t-mid) var(--ease-out),box-shadow var(--t-mid) var(--ease-out)}
+.sm-tile:hover{border-color:var(--line-hi);box-shadow:0 8px 22px rgba(0,0,0,.3)}
+.sm-tile:focus-visible{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 0 18px rgba(var(--acc-rgb),.25)}
+.sm-tile.is-dis{background:repeating-linear-gradient(45deg,rgba(135,140,151,.05) 0 6px,var(--panel) 6px 12px)}
+/* Машина: изометрия передом влево-вниз, справа вверху; низ тает над фактами */
+.sm-tile-art{position:absolute;right:-2px;top:4px;width:min(208px,57%);aspect-ratio:1200/680;pointer-events:none;background:center/contain no-repeat;
+  -webkit-mask-image:linear-gradient(180deg,#000 72%,transparent 100%);mask-image:linear-gradient(180deg,#000 72%,transparent 100%);
+  transition:transform var(--t-slow) var(--ease-out),filter var(--t-slow) var(--ease-out),opacity var(--t-slow) var(--ease-out)}
+/* Наведение: машина чуть подаётся вперёд по своей оси */
+.sm-tile:hover .sm-tile-art{transform:translate(-6px,3px)}
+.sm-tile.is-off .sm-tile-art{filter:grayscale(1) brightness(.75);opacity:.5}
+.sm-tile.is-dis .sm-tile-art{filter:grayscale(1) brightness(.6);opacity:.3}
+.sm-tile-h{position:relative;display:flex;align-items:flex-start;gap:10px;padding:16px 12px 0 18px}
+/* Связь — огоньком перед именем: зелёный — на связи, пустой — нет связи, серый — отключена */
+.sm-link{flex:0 0 9px;width:9px;height:9px;margin-top:7px;border-radius:50%;background:var(--fg-3)}
+.sm-link.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.sm-link.off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--fg-3)}
+.sm-tile-nm{flex:1;min-width:0}
+.sm-tile-nm b{display:block;font-size:15.5px;font-weight:650;letter-spacing:-.01em;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px rgba(17,20,26,.9)}
+.sm-tile-nm b .no{font-family:var(--mono);font-size:14px;font-weight:500;color:var(--fg-2);letter-spacing:0;margin-left:7px}
+.sm-tile-nm small{display:block;margin-top:1px;font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-tile-h .icon-btn{flex:0 0 30px;border-color:transparent;background:rgba(17,20,26,.45)}
+.sm-tile-h .icon-btn:hover,.sm-tile-h .icon-btn[aria-expanded=true]{border-color:var(--line-hi)}
+/* Факты — сеткой 2×2 под машиной: подпись над значением, без цветов */
+.sm-facts{position:relative;margin-top:auto;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:9px 16px;padding:0 18px 12px}
+.sm-facts>div{min-width:0}
+.sm-facts dt{font-size:11px;line-height:15px;color:var(--fg-3)}
+.sm-facts dd{min-width:0;font-size:13.5px;line-height:20px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px rgba(17,20,26,.9)}
+.sm-facts .num{font-size:12.5px}
+.sm-tile.is-off .sm-facts dd,.sm-tile.is-dis .sm-facts dd{color:var(--fg-2)}
+/* Гирлянда: постоянные места; погасший огонёк — контур, горящий — заливка тоном и свечение */
+.sm-leds{display:flex;align-items:center;gap:6px;padding:8px 12px 9px 14px;border-top:1px solid var(--line);background:rgba(26,30,38,.66)}
+.sm-led{width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;border-radius:50%;border:1px solid var(--line);color:var(--fg-3);opacity:.5;transition:var(--tr-ui);outline:none}
+.sm-led:hover,.sm-led:focus-visible{opacity:1;border-color:var(--line-hi);color:var(--fg-2)}
+.sm-led.is-warn,.sm-led.is-err,.sm-led.is-acc{opacity:1}
+.sm-led.is-warn{color:var(--warn);background:rgba(237,188,81,.14);border-color:var(--warn-edge);box-shadow:0 0 12px rgba(237,188,81,.3)}
+.sm-led.is-err{color:var(--err);background:var(--err-bg);border-color:var(--err-edge);box-shadow:0 0 12px rgba(246,103,115,.38)}
+.sm-led.is-acc{color:var(--acc);background:var(--acc-bg);border-color:var(--acc-edge);box-shadow:0 0 12px rgba(var(--acc-rgb),.3)}
+.sm-led.is-warn:hover,.sm-led.is-warn:focus-visible{border-color:var(--warn);color:var(--warn)}
+.sm-led.is-err:hover,.sm-led.is-err:focus-visible{border-color:var(--err);color:var(--err)}
+.sm-led.is-acc:hover,.sm-led.is-acc:focus-visible{border-color:var(--acc);color:var(--acc)}
+.sm-tile.is-off .sm-led,.sm-tile.is-dis .sm-led{opacity:.22}
+/* Подсказки гирлянды многострочные: заголовок места и находки — по строке */
+.tip-body>span{white-space:pre-line}
+.sm-pop button[disabled]{opacity:.4;cursor:default}
+.sm-pop button[disabled]:hover{background:none;color:var(--fg-2)}
+
+/* Ключ — значение в окнах и на карте */
 .sm-kvs{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;padding:12px 14px;font-size:12.5px}
 .sm-kvs dt{color:var(--fg-3)}
 .sm-kvs dd{min-width:0;color:var(--fg-2);display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -51,8 +110,6 @@
 .sm-kvs .bar{flex:0 0 74px}
 .sm-probs{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 12px}
 .sm-probs .tag{font-size:11px;padding:2px 8px}
-.sm-card-f{display:flex;align-items:center;gap:8px;margin-top:auto;padding:10px 14px;border-top:1px solid var(--line)}
-.sm-card-f .meta{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--fg-3)}
 
 /* ── Вариант B: фасеты слева ── */
 .sm-work{flex:1;min-height:0;display:flex}
@@ -280,8 +337,6 @@
 @keyframes sm-pop-in{from{opacity:0;transform:translateY(-4px) scale(.98)}}
 .maplibregl-popup.sm-popup .maplibregl-popup-content{animation:sm-pop-in var(--t-mid) var(--ease-out);transform-origin:bottom center}
 .bar i{transition:width var(--t-slow) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
-.sm-card{transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out),box-shadow var(--t-mid) var(--ease-out)}
-.sm-card:hover{box-shadow:0 6px 18px rgba(0,0,0,.28)}
 .sm-row{transition:border-color var(--t-mid) var(--ease-out),background-color var(--t-mid) var(--ease-out)}
 
 /* Заявка с видом и номером существующей карточки */

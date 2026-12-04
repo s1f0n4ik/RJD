@@ -10,6 +10,7 @@ import {
     type FacetKey,
 } from '../filters';
 import { crd, dur, plural, versionText, type Machine } from '../model';
+import { usePortal } from '../portal-state';
 
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
 
@@ -261,10 +262,16 @@ export function MachineMenu({ m, anchor, onClose }: { m: Machine; anchor: HTMLEl
     const navigate = useNavigate();
     const toast = useToast();
     const { reload } = useFleet();
+    const open = useOpenMachine();
     const toggle = () => toggleMachine(m, reload, toast);
+    // Подключения — первыми: ради них меню открывают чаще всего; SSH — окно большой карточки (?ssh=1)
     return (
         <Pop anchor={anchor} onClose={onClose}>
-            <button onClick={() => navigate(`/machines/${m.id}`)}><Icon name="file" size={14} />Карточка</button>
+            <button disabled={m.state !== 'on'} onClick={() => void open(m)}><Icon name="full" size={14} />Удалённое подключение
+                {m.state !== 'on' ? <span className="n">нет связи</span> : null}</button>
+            <button disabled={m.state === 'disabled'} onClick={() => navigate(`/machines/${m.id}?ssh=1`)}><Icon name="link" size={14} />Подключение по SSH</button>
+            <div className="sep" />
+            <button onClick={() => navigate(`/machines/${m.id}`)}><Icon name="file" size={14} />Открыть карточку<span className="n">2× клик</span></button>
             <button onClick={() => navigate(`/machines/${m.id}?edit=1`)}><Icon name="pen" size={14} />Изменить</button>
             <button onClick={() => void toggle()}><Icon name="lock" size={14} />{m.state === 'disabled' ? 'Включить' : 'Отключить'}</button>
             <div className="sep" />
@@ -317,9 +324,10 @@ function FilterMenu({ anchor, bar, onClose }: { anchor: HTMLElement; bar: HTMLEl
     const ref = useRef<HTMLDivElement>(null);
     const [pos, setPos] = useState({ left: 0, top: 0 });
     useLayoutEffect(() => {
-        const screen = bar.closest('.screen')?.getBoundingClientRect();
+        // Отсчёт — от контейнера меню: экран у обычной строки поиска, парящая панель — у экрана машин
+        const box = (ref.current?.offsetParent ?? bar.closest('.screen'))?.getBoundingClientRect();
         const r = anchor.getBoundingClientRect(), b = bar.getBoundingClientRect();
-        setPos({ left: r.left - (screen?.left ?? 0), top: b.bottom - (screen?.top ?? 0) - 6 });
+        setPos({ left: r.left - (box?.left ?? 0), top: b.bottom - (box?.top ?? 0) - 6 });
         animate(ref.current, [{ opacity: 0, transform: 'translateY(-6px) scale(.985)' }, { opacity: 1, transform: 'none' }], { duration: 200 });
     }, [anchor, bar]);
     useEffect(() => {
@@ -355,8 +363,31 @@ export function SearchBar({ kind, onSwitch }: { kind: 'cards' | 'map'; onSwitch:
     const [open, setOpen] = useState(false);
     const barRef = useRef<HTMLDivElement>(null);
     const searchRef = useRef<HTMLLabelElement>(null);
+    const { pills } = usePortal();
     const n = activeGroups(filters);
     const shown = visible(filters, machines).length;
+    // Экран машин без верхней планки: поиск и счётчики парят над плитками двумя островками
+    if (kind === 'cards') return (
+        <div className="sm-float" ref={barRef}>
+            <div className="sm-isle">
+                <label className="fld sm-search" ref={searchRef}>
+                    <Icon name="search" size={14} />
+                    <input className="sm-fld-in" value={filters.q} placeholder="Название, номер, организация"
+                        onChange={e => { const q = e.target.value; setFilters(f => ({ ...f, q })); }} />
+                </label>
+                <button className={`btn sm-fbtn${n ? ' is-on' : ''}${open ? ' is-open' : ''}`} aria-expanded={open} onClick={() => setOpen(v => !v)}>
+                    <Icon name="tune" size={15} />Фильтр<span className="n" hidden={!n}>{n}</span>
+                </button>
+                <span className="sm-count">{countText(shown, machines.length)}</span>
+            </div>
+            <span className="spacer" />
+            <div className="sm-isle">
+                {pills}
+                <button className="btn btn--sm" onClick={onSwitch}><Icon name="map" size={14} />Карта</button>
+            </div>
+            {open && barRef.current && searchRef.current ? <FilterMenu anchor={searchRef.current} bar={barRef.current} onClose={() => setOpen(false)} /> : null}
+        </div>
+    );
     return (
         <div className="filters sm-bar" ref={barRef}>
             <label className="fld sm-search" ref={searchRef}>

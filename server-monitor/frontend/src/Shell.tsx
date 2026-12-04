@@ -127,7 +127,8 @@ export function Shell({ admin, onLogout }: ShellProps) {
                     </div>
                 </nav>
                 <div className="main">
-                    <header className="topbar">
+                    {/* На экране машин планки нет: её счётчики — в парящей панели над плитками */}
+                    <header className="topbar" hidden={pathname === '/machines'}>
                         <div className="crumbs">
                             {crumbs.map((part, i) => (
                                 <span key={part + i} style={{ display: 'contents' }}>
