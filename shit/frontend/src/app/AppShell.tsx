@@ -6,6 +6,7 @@ import { canOpen, needsProfile, useNav } from './role';
 import { DownloadsPill } from './DownloadsPill';
 import { UpdateBanner, UpdatePill, useUpdateLock } from './UpdatePill';
 import { RemotePill } from './RemotePill';
+import { RemoteEntrancePill } from './RemoteEntrancePill';
 import { useSystem } from './SystemContext';
 import { ToastProvider } from './Toast';
 import { formatDeviceTime, useDeviceClock } from './useDeviceClock';
@@ -189,6 +190,7 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
                         </div>
 
                         <div className="top-right">
+                            <RemoteEntrancePill />
                             <RemotePill role={role} />
                             <UpdatePill role={role} lock={updateLock} />
                             <DownloadsPill />

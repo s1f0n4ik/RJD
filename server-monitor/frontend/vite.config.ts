@@ -22,8 +22,9 @@ function rjdFonts(): Plugin {
     };
 }
 
-export default defineConfig({
-    base: '/_monitor/',
+// Страницы портала — в корне адреса; файлы сборки на сервере лежат под /_monitor/ рядом с API
+export default defineConfig(({ command }) => ({
+    base: command === 'build' ? '/_monitor/' : '/',
     publicDir: false,
     plugins: [rjdFonts(), react()],
     resolve: {
@@ -42,7 +43,7 @@ export default defineConfig({
         proxy: { '/_monitor/api': { target: DEV_SERVER, changeOrigin: false, secure: false } },
     },
     build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
-});
+}));
 
 // Проверка, что исходники RJD на месте: без них портал собирать не из чего
 if (!fs.existsSync(path.join(RJD, 'src', 'styles', 'tokens.css'))) {

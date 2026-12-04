@@ -486,10 +486,18 @@ async def scenario(root: Path, env: dict, ports: dict) -> None:
     assert failed.status_code == 502 and await audit_count(portal, machine_id, "machine_open") == 1, failed.status_code
     # B4R2-08: поток выделен, машина закрыла его до ответа — переход по ссылке ведёт на карточку, а не на текст 502
     failed = await machine.get("/", headers={"cookie": second, "accept": "text/html"})
-    card_url = f"https://monitor.test:{ports['portal']}/_monitor/machines/{machine_id}?open=failed"
+    card_url = f"https://monitor.test:{ports['portal']}/machines/{machine_id}?open=failed"
     assert failed.status_code == 302 and failed.headers["location"] == card_url, failed.headers
     entrance.ENTRANCE = port_ok
     assert (await machine.get("/", headers={"cookie": second})).status_code == 200
+    assert await audit_count(portal, machine_id, "machine_open") == 2
+    # Плашка удалённого режима: имя машины из карточки и адрес списка машин портала отвечает сам прокси; без входа — 401
+    pill = await machine.get("/api/remote/entrance", headers={"cookie": second})
+    body = pill.json()
+    assert pill.status_code == 200 and body["machine"]["id"] == machine_id and body["machine"]["name"], body
+    assert body["portal"] == f"https://monitor.test:{ports['portal']}/machines", body
+    assert pill.headers["x-monitor-machine"] == str(machine_id), pill.headers
+    assert (await machine.get("/api/remote/entrance", headers={"cookie": ""})).status_code == 401
     assert await audit_count(portal, machine_id, "machine_open") == 2
     # B4R1-10: журнал недоступен — ответ машины не уходит, открытие не отмечено; журнал вернулся — запись есть
     third = await sign_in()
@@ -509,9 +517,9 @@ async def scenario(root: Path, env: dict, ports: dict) -> None:
 
     # Без сессии: переход по ссылке — на вход портала, запрос API — 401 с адресом входа портала (B4R1-15, B4R1-17)
     bare = await machine.get("/", headers={"cookie": "", "accept": "text/html"})
-    assert bare.status_code == 302 and "/_monitor/login" in bare.headers["location"], bare.status_code
+    assert bare.status_code == 302 and bare.headers["location"].startswith(f"https://monitor.test:{ports['portal']}/login?next="), bare.headers
     bare = await machine.get("/api/devices", headers={"cookie": ""})
-    assert bare.status_code == 401 and bare.headers.get("x-monitor-portal") == f"https://monitor.test:{ports['portal']}/_monitor/login", bare.headers
+    assert bare.status_code == 401 and bare.headers.get("x-monitor-portal") == f"https://monitor.test:{ports['portal']}/login", bare.headers
 
     # SSH: пропуск только по паролю (B4R1-03)
     assert (await portal.post(f"/_monitor/api/machines/{machine_id}/ssh-pass", json={})).status_code == 422

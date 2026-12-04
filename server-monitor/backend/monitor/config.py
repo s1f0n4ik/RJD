@@ -20,6 +20,11 @@ class Settings:
     agents_port: int
     portal_port: int
     internal_port: int
+    # Вход в приложения машин без домена: отдельный порт, чтобы портал на своём порту открывался всегда сам
+    machines_port: int = 8445
+    # Порты портала и машин, которые видит браузер (за NAT могут отличаться от тех, что слушает сервер)
+    public_portal_port: int = 8443
+    public_machines_port: int = 8445
     domain: str = ""
     ips: list[str] = field(default_factory=list)
     # Адреса «host:port», которые сервер сообщает агентам в их пул адресов
@@ -110,9 +115,10 @@ def load() -> Settings:
         data_dir=data_dir,
         static_dir=Path(os.environ.get("MONITOR_STATIC", str(Path(__file__).resolve().parent.parent / "static"))),
         bind=os.environ.get("MONITOR_BIND", "0.0.0.0"),
-        agents_port=_int("MONITOR_AGENTS_PORT", 443),
+        agents_port=_int("MONITOR_AGENTS_PORT", 10443),
         portal_port=_int("MONITOR_PORTAL_PORT", 8443),
         internal_port=_int("MONITOR_INTERNAL_PORT", 8444),
+        machines_port=_int("MONITOR_MACHINES_PORT", 8445),
         map_dir=Path(os.environ.get("MONITOR_MAP_DIR", "/var/lib/monitor/journal")),
         turn_host=_host(os.environ.get("MONITOR_TURN_HOST", "")),
         turn_port=turn_port,
@@ -136,8 +142,10 @@ def load() -> Settings:
         suffix = "" if port == 443 else f":{port}"
         hosts = [settings.domain] if settings.domain else [ip for ip in settings.ips if not ip.startswith("127.") and ip != "::1"]
         settings.advertise = [(f"[{h}]" if ":" in h else h) + suffix for h in hosts]
+    settings.public_portal_port = _int("MONITOR_PUBLIC_PORTAL_PORT", settings.portal_port)
+    settings.public_machines_port = _int("MONITOR_PUBLIC_MACHINES_PORT", settings.machines_port)
     if settings.domain:
-        portal = _int("MONITOR_PUBLIC_PORTAL_PORT", settings.portal_port)
+        portal = settings.public_portal_port
         settings.machine_url = f"https://{{host}}.{settings.domain}{'' if portal == 443 else f':{portal}'}/"
     return settings
 

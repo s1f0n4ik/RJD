@@ -1,7 +1,8 @@
-# Входной прокси (8443): по Host и пути — портал или приложение машины; разбор HTTP/1.1 через h11.
-# К машине тела и WebSocket идут потоком, к API портала — короткое тело целиком
+# Входной прокси: портал (8443) и, без домена, приложения машин на своём порту (8445); с доменом машина — поддомен
+# на порту портала. Разбор HTTP/1.1 через h11. К машине тела и WebSocket идут потоком, к API портала — короткое тело целиком
 
 import asyncio
+import functools
 import ipaddress
 import json
 import logging
@@ -61,6 +62,8 @@ MACHINE_HOST = b"127.0.0.1:8090"
 SSH_HOST = b"127.0.0.1:1668"
 # Список ICE для видео в приложении машины на удалённом входе отвечает сам прокси: coturn сервера, только relay
 ICE_PATH = "/api/remote/ice"
+# Плашка удалённого режима в приложении машины: имя машины из карточки и адрес списка машин портала — тоже отвечает прокси
+ENTRANCE_PATH = "/api/remote/entrance"
 TEXT = b"text/plain; charset=utf-8"
 # SSH через сервер: /_monitor/ssh/<имя адреса>/<ключ туннеля машины>/… с пропуском в заголовке X-Monitor-Pass
 SSH_PREFIX = PORTAL_PREFIX + "/ssh/"
@@ -80,6 +83,16 @@ DROP_TO_MACHINE = (b"expect", b"forwarded", b"x-real-ip", b"authorization", CLIE
 SERVER_COOKIES = (SESSION_COOKIE, MACHINE_COOKIE)
 UNSAFE = (b"POST", b"PUT", b"PATCH", b"DELETE")
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# Страницы портала — в корне его адреса и все отдаются одним index.html; под PORTAL_PREFIX остаются API (им пользуются и
+# приложения установки), файлы сборки и SSH — в адресной строке их нет. Прежние адреса страниц /_monitor/… ведут в корень
+PORTAL_INDEX = (PORTAL_PREFIX + "/").encode("latin-1")
+PORTAL_FILES = (PORTAL_PREFIX + "/api/", PORTAL_PREFIX + "/assets/")
+
+
+def page_target(target: str) -> str:
+    # Прежний адрес страницы /_monitor/… → тот же адрес в корне
+    rest = target[len(PORTAL_PREFIX):]
+    return rest if rest.startswith("/") else "/" + rest
 
 # Открывает поток к машине (entrance — приложение, ssh — wstunnel машины): (reader, writer) или исключение MachineUnavailable
 MachineOpener = Callable[[dict, str], Awaitable[tuple]]
@@ -287,36 +300,45 @@ class Front:
         self.opener = opener
         self.on_open = on_open
         self.ssh_check = ssh_check
-        self.server: Optional[asyncio.base_events.Server] = None
+        self.servers: list[asyncio.base_events.Server] = []
         self._handlers: set[asyncio.Task] = set()
 
     async def start(self, ssl_context: Optional[ssl.SSLContext]) -> None:
-        self.server = await asyncio.start_server(self.serve, self.settings.bind, self.settings.portal_port,
-                                                 ssl=ssl_context, limit=READ)
-        logger.info("Portal entrance listening on %s:%s", self.settings.bind, self.settings.portal_port)
+        settings = self.settings
+        self.servers.append(await asyncio.start_server(self.serve, settings.bind, settings.portal_port, ssl=ssl_context, limit=READ))
+        logger.info("Portal entrance listening on %s:%s", settings.bind, settings.portal_port)
+        if not settings.domain:
+            # Без домена машины открываются на своём порту: порт портала всегда отдаёт портал
+            self.servers.append(await asyncio.start_server(functools.partial(self.serve, machines=True), settings.bind,
+                                                           settings.machines_port, ssl=ssl_context, limit=READ))
+            logger.info("Machines entrance listening on %s:%s", settings.bind, settings.machines_port)
 
     async def stop(self) -> None:
         # Новые соединения не принимаются, активные (keep-alive, WebSocket) закрываются
-        if self.server:
-            self.server.close()
+        for server in self.servers:
+            server.close()
         handlers = list(self._handlers)
         for task in handlers:
             task.cancel()
         if handlers:
             await asyncio.wait(handlers, timeout=STOP_S)
-        if self.server:
+        for server in self.servers:
             try:
-                await asyncio.wait_for(self.server.wait_closed(), STOP_S)
+                await asyncio.wait_for(server.wait_closed(), STOP_S)
             except asyncio.TimeoutError:
                 pass
 
-    def portal_url(self, port: str, path: str) -> str:
-        # Адрес портала: при домене — сам домен с тем же портом, иначе тот же адрес
-        if not self.settings.domain:
-            return path
-        return f"https://{self.settings.domain}{':' + port if port else ''}{path}"
+    def portal_url(self, hostname: str, port: str, path: str, machines: bool = False) -> str:
+        # Адрес страницы портала: при домене — сам домен с тем же портом; без домена с порта машин — тот же адрес
+        # на порту портала; иначе — путь на этом же адресе
+        if self.settings.domain:
+            return f"https://{self.settings.domain}{':' + port if port else ''}{path}"
+        if machines:
+            public = self.settings.public_portal_port
+            return f"https://{hostname}{'' if public == 443 else f':{public}'}{path}"
+        return path
 
-    def route(self, request: h11.Request) -> Route:
+    def route(self, request: h11.Request, machines: bool = False) -> Route:
         target = request.target.decode("latin-1")
         if not target.startswith("/") or target.startswith("//") or "#" in target:
             return Route("reply", status=400, text="Only origin-form request targets are accepted")
@@ -328,27 +350,32 @@ class Front:
             return Route("reply", status=400, text="Bad Host header")
         hostname, port = authority
         path = target.split("?", 1)[0]
-        portal_path = path == PORTAL_PREFIX or path.startswith(PORTAL_PREFIX + "/")
+        prefixed = path == PORTAL_PREFIX or path.startswith(PORTAL_PREFIX + "/")
+        # Адрес страницы портала для этого запроса: прежний /_monitor/… — в корне, файлы и API — как есть
+        page = page_target(target) if prefixed and not path.startswith(PORTAL_FILES) else target
         domain = self.settings.domain
-        if path.startswith(SSH_PREFIX) and (not domain or hostname == domain):
-            return self.ssh_route(request, target)
         sub = None
-        if domain:
-            if hostname == domain:
-                if portal_path:
-                    return self.portal_route(request, path)
-                return Route("redirect", location=PORTAL_PREFIX + "/")
+        if machines:
+            # Порт приложений машин (только без домена): портал отсюда не отдаётся, переход ведёт на порт портала
+            if prefixed:
+                if navigation(request):
+                    return Route("redirect", location=self.portal_url(hostname, port, page, True))
+                return Route("reply", status=404, text="The fleet portal is on its own port")
+        elif domain and hostname != domain:
             if not hostname.endswith("." + domain):
                 # Портал только на домене: на IP браузер не примет cookie домена
-                return Route("redirect", location=self.portal_url(port, target if portal_path else PORTAL_PREFIX + "/"))
+                return Route("redirect", location=self.portal_url(hostname, port, page))
             sub = hostname[: -len(domain) - 1]
             if "." in sub:
                 return Route("reply", status=404, text="Unknown machine address")
-            if portal_path:
+            if prefixed:
                 # Страница машины и портал — разные сайты: портал на поддомене машины не отдаётся
-                return Route("redirect", location=self.portal_url(port, target))
-        elif portal_path:
-            return self.portal_route(request, path)
+                return Route("redirect", location=self.portal_url(hostname, port, page))
+        else:
+            # Порт портала без домена или сам домен: только портал
+            if path.startswith(SSH_PREFIX):
+                return self.ssh_route(request, target)
+            return self.portal_route(request, path, prefixed, page)
         # Запись и WebSocket к машине — только со страниц этой же машины (соседний поддомен — тот же сайт для cookie)
         origin = header(request.headers, b"origin")
         upgrade = bool(header(request.headers, b"upgrade"))
@@ -358,22 +385,23 @@ class Front:
         token = pairs.get(SESSION_COOKIE, "")
         admin = auth.session_admin(self.db, token)
         machine_id = pairs.get(MACHINE_COOKIE) if sub is None else None
+        portal = functools.partial(self.portal_url, hostname, port, machines=machines)
         # Сначала сессия сервера, затем выбор машины: запрос API без обеих cookie получает 401 с адресом входа, а не перенаправление
         if not admin:
             if navigation(request):
                 if sub is None and not machine_id:
-                    return Route("redirect", location=PORTAL_PREFIX + "/")
-                back = f"https://{host.decode('latin-1')}{target}" if sub is not None else target
-                return Route("redirect", location=self.portal_url(port, f"{PORTAL_PREFIX}/login?next={quote(back, safe='')}"))
+                    return Route("redirect", location=portal("/"))
+                back = f"https://{host.decode('latin-1')}{target}"
+                return Route("redirect", location=portal(f"/login?next={quote(back, safe='')}"))
             # Приложение машины по этому заголовку отличает конец сессии сервера от отказа самой машины
-            return Route("reply", status=401, text="Login to the fleet server required", portal=self.portal_url(port, f"{PORTAL_PREFIX}/login"))
+            return Route("reply", status=401, text="Login to the fleet server required", portal=portal("/login"))
         machine = self.lookup(sub, machine_id) if self.lookup and (sub is not None or machine_id) else None
         if not machine:
             # Машина не выбрана, неизвестна или карточка отключена: переход — к списку машин, запрос API — 409 с его адресом
-            machines = self.portal_url(port, f"{PORTAL_PREFIX}/machines")
+            listing = portal("/machines")
             if navigation(request):
-                return Route("redirect", location=machines)
-            return Route("reply", status=409, text="No machine is selected for this address", portal=machines)
+                return Route("redirect", location=listing)
+            return Route("reply", status=409, text="No machine is selected for this address", portal=listing)
         expected = header(request.headers, MACHINE_HEADER)
         if expected and expected.decode("latin-1").strip() != str(machine["id"]):
             # Вкладка открыта для другой машины, а в браузере уже выбрана эта: запрос не уходит не той машине
@@ -382,10 +410,22 @@ class Front:
             # Браузер вне ЛВС машины достаёт только coturn сервера: учётные данные на 12 ч выдаёт сервер, машина не спрашивается
             answer = ice.browser_answer(self.settings, machine["id"])
             return Route("reply", status=200, text=json.dumps(answer), content_type=b"application/json", selected=machine["id"])
-        return Route("machine", machine={**machine, "admin": admin}, token=token,
-                     card=self.portal_url(port, f"{PORTAL_PREFIX}/machines/{machine['id']}?open=failed"))
+        if canonical_path(path) == ENTRANCE_PATH and request.method in (b"GET", b"HEAD"):
+            answer = {"machine": {"id": machine["id"], "name": machine["name"]}, "portal": portal("/machines")}
+            return Route("reply", status=200, text=json.dumps(answer, ensure_ascii=False), content_type=b"application/json",
+                         selected=machine["id"])
+        return Route("machine", machine={**machine, "admin": admin}, token=token, card=portal(f"/machines/{machine['id']}?open=failed"))
 
-    def portal_route(self, request: h11.Request, path: str) -> Route:
+    def portal_route(self, request: h11.Request, path: str, prefixed: bool, page: str) -> Route:
+        reading = request.method in (b"GET", b"HEAD")
+        if not prefixed:
+            # Страница портала в корне: порталу уходит его index.html, приложение само разбирает адрес
+            if not reading:
+                return Route("reply", status=405, text="Method not allowed")
+            return Route("portal", target=PORTAL_INDEX)
+        if reading and page != request.target.decode("latin-1"):
+            # Прежний адрес страницы /_monitor/… — в корень, с тем же запросом
+            return Route("redirect", location=page)
         # Загрузка файла — потоком и только с действующей сессией: без входа тело не читается и до портала не доходит
         if request.method != b"POST" or (canonical_path(path) not in UPLOAD_PATHS and not WEIGHTS_UPLOAD.fullmatch(canonical_path(path))):
             return Route("portal")
@@ -412,7 +452,7 @@ class Front:
         return Route("machine", machine=machine, token=token, stream="ssh", target=("/" + tail).encode("latin-1"), upstream_host=SSH_HOST,
                      expires_at=machine.get("expires_at", 0))
 
-    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, machines: bool = False) -> None:
         task = asyncio.current_task()
         self._handlers.add(task)
         client = Peer(reader, writer, h11.SERVER)
@@ -429,7 +469,7 @@ class Front:
                 if not isinstance(event, h11.Request):
                     break
                 head = event.method == b"HEAD"
-                route = self.route(event)
+                route = self.route(event, machines)
                 used = False
                 if route.kind in ("reply", "redirect"):
                     if route.status == 400 or route.stream == "upload":
@@ -467,7 +507,7 @@ class Front:
                     if route.kind == "portal" and route.stream == "upload":
                         outcome = await self.exchange_upload(client, upstream, event, ip)
                     elif route.kind == "portal":
-                        outcome = await self.exchange_portal(client, upstream, event, body, ip)
+                        outcome = await self.exchange_portal(client, upstream, event, body, ip, route.target)
                     else:
                         outcome = await self.exchange_machine(client, upstream, event, route)
                     if outcome == "switched":
@@ -604,13 +644,14 @@ class Front:
             else:
                 return None
 
-    async def exchange_portal(self, client: Peer, upstream: Peer, request: h11.Request, body: bytes, ip: str) -> str:
+    async def exchange_portal(self, client: Peer, upstream: Peer, request: h11.Request, body: bytes, ip: str,
+                              target: Optional[bytes] = None) -> str:
         headers = [(k, v) for k, v in request.headers if k not in DROP_TO_PORTAL and k not in (b"content-length", b"transfer-encoding", b"expect")]
         headers.append((CLIENT_IP_HEADER, ip.encode("latin-1")))
         if body or request.method in UNSAFE:
             headers.append((b"content-length", str(len(body)).encode()))
         try:
-            await upstream.send(h11.Request(method=request.method, target=request.target, headers=headers))
+            await upstream.send(h11.Request(method=request.method, target=target or request.target, headers=headers))
             if body:
                 await upstream.send(h11.Data(data=body))
             await upstream.send(h11.EndOfMessage())

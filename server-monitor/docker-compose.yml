@@ -1,6 +1,6 @@
 # Сервер парка машин: приложение и coturn в сети хоста; данные, сертификаты и релизы — /var/lib/monitor
-# Наружу: 443/TCP (туннели агентов), 8443/TCP (портал), 3478/UDP+TCP и 49160-49200/UDP (coturn; меняются
-# MONITOR_TURN_PORT и MONITOR_TURN_RELAY_PORTS, если на хосте уже есть другой coturn)
+# Наружу: 10443/TCP (туннели агентов), 8443/TCP (портал), 8445/TCP (приложения машин без домена), 3478/UDP+TCP и
+# 49160-49200/UDP (coturn; меняются MONITOR_TURN_PORT и MONITOR_TURN_RELAY_PORTS, если на хосте уже есть другой coturn)
 services:
   monitor:
     image: varan/server-monitor:${TAG:-latest}

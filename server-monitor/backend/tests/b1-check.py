@@ -3,6 +3,7 @@
 
 import asyncio
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -47,7 +48,8 @@ def free_port() -> int:
 def env_for(data: Path, static: Path, ports: dict) -> dict:
     return {**os.environ, "MONITOR_DATA": str(data), "MONITOR_STATIC": str(static), "MONITOR_BIND": "127.0.0.1",
             "MONITOR_AGENTS_PORT": str(ports["agents"]), "MONITOR_PORTAL_PORT": str(ports["portal"]),
-            "MONITOR_INTERNAL_PORT": str(ports["internal"]), "PYTHONPATH": str(BACKEND), "MONITOR_LOG": "WARNING"}
+            "MONITOR_INTERNAL_PORT": str(ports["internal"]), "MONITOR_MACHINES_PORT": str(ports.get("machines", 4)),
+            "PYTHONPATH": str(BACKEND), "MONITOR_LOG": "WARNING"}
 
 
 def cli(env: dict, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
@@ -87,7 +89,7 @@ def instance(root: Path, name: str, *init_args: str) -> tuple[dict, dict]:
     (static / "assets").mkdir(parents=True)
     (static / "index.html").write_text(INDEX, encoding="utf-8")
     (static / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
-    ports = {"agents": free_port(), "portal": free_port(), "internal": free_port()}
+    ports = {"agents": free_port(), "portal": free_port(), "internal": free_port(), "machines": free_port()}
     env = env_for(data, static, ports)
     done = cli(env, "init", *init_args, "--admin", "admin", "--name", "Первый", "--password-stdin", stdin=PASSWORD + "\n")
     assert done.returncode == 0, done.stdout + done.stderr
@@ -235,28 +237,48 @@ def check_server(root: Path) -> None:
     try:
         with httpx.Client(base_url=base, verify=cafile, follow_redirects=False, headers={"origin": base}) as c:
             # Без входа: форма входа и её статика, всё остальное — 401, 404 или перенаправление на вход
-            page = c.get("/_monitor/")
+            page = c.get("/")
             assert page.status_code == 200 and "portal" in page.text and page.headers["x-frame-options"] == "DENY"
-            assert c.get("/_monitor/machines").text == INDEX
+            for path in ("/machines", "/machines/5?open=failed", "/login?next=x"):
+                assert c.get(path, headers={"accept": "text/html"}).text == INDEX, path
+            # Порт портала машины не отдаёт: и с выбранной машиной корень и любой путь — портал
+            for path in ("/", "/translation", "/auth/policy", "/api/remote/ice"):
+                assert c.get(path, headers={"cookie": "monitor_machine=1", "accept": "text/html"}).text == INDEX, path
+            assert c.post("/machines", json={}).status_code == 405
+            # Прежние адреса страниц /_monitor/… — в корень с тем же запросом
+            for old, new in (("/_monitor", "/"), ("/_monitor/", "/"), ("/_monitor/machines/5?open=failed", "/machines/5?open=failed"),
+                             ("/_monitor?x=1", "/?x=1")):
+                moved = c.get(old, headers={"accept": "text/html"})
+                assert moved.status_code == 302 and moved.headers["location"] == new, (old, moved.headers)
             assert c.get("/_monitor/assets/app.js").headers["cache-control"].startswith("public")
             for path in ("/_monitor/api/me", "/_monitor/api/admins", "/_monitor/api/audit"):
                 assert c.get(path).status_code == 401, path
             for path in ("/_monitor/api/docs", "/_monitor/api/openapi.json", "/_monitor/api/health", "/_monitor/api/%68ealth"):
                 assert c.get(path).status_code == 404, path
-            assert c.get("/internal/health").status_code in (302, 401), "internal health is not reachable outside"
+            assert c.get("/internal/health").text == INDEX, "internal health is not reachable outside"
             assert httpx.get(f"http://127.0.0.1:{ports['internal']}/internal/health").status_code == 200
             assert c.post("/_monitor/api/logout").status_code == 401
-            page = c.get("/", headers={"accept": "text/html"})
-            assert page.status_code == 302 and page.headers["location"] == "/_monitor/", page.headers
-            # Запрос API без обеих cookie — 401 с адресом входа портала (B4R2-10), а не перенаправление
-            api_bare = c.get("/auth/policy")
-            assert api_bare.status_code == 401 and api_bare.headers["x-monitor-portal"] == "/_monitor/login", api_bare.headers
-            assert c.get("/translation", headers={"cookie": "monitor_machine=1", "accept": "application/json"}).status_code == 401
-            html = c.get("/translation?x=1", headers={"cookie": "monitor_machine=1", "accept": "text/html"})
-            assert html.status_code == 302 and html.headers["location"] == "/_monitor/login?next=%2Ftranslation%3Fx%3D1", html.headers
-            for path in ("/_monitor/%2e%2e/monitor.db", "/_monitor/..%2fplain/monitor.db", "/_monitor/%2e%2e/%2e%2e/plain/ca.key"):
+            mbase = f"https://127.0.0.1:{ports['machines']}"
+            with httpx.Client(base_url=mbase, verify=cafile, follow_redirects=False, headers={"origin": mbase}) as m:
+                # Порт машин без входа и без выбора машины — на портал
+                page = m.get("/", headers={"accept": "text/html"})
+                assert page.status_code == 302 and page.headers["location"] == base + "/", page.headers
+                api_bare = m.get("/auth/policy")
+                assert api_bare.status_code == 401 and api_bare.headers["x-monitor-portal"] == base + "/login", api_bare.headers
+                assert m.get("/translation", headers={"cookie": "monitor_machine=1", "accept": "application/json"}).status_code == 401
+                # Переход на страницу машины — вход на портале с возвратом на порт машин
+                html = m.get("/translation?x=1", headers={"cookie": "monitor_machine=1", "accept": "text/html"})
+                back = f"https%3A%2F%2F127.0.0.1%3A{ports['machines']}%2Ftranslation%3Fx%3D1"
+                assert html.status_code == 302 and html.headers["location"] == f"{base}/login?next={back}", html.headers
+                # Портал с порта машин не отдаётся: страница — переходом на порт портала, API, SSH и файлы — 404
+                moved = m.get("/_monitor/machines?x=1", headers={"accept": "text/html"})
+                assert moved.status_code == 302 and moved.headers["location"] == base + "/machines?x=1", moved.headers
+                for path in ("/_monitor/api/me", "/_monitor/ssh/m1/key/events", "/_monitor/assets/app.js"):
+                    assert m.get(path).status_code == 404, path
+            for path in ("/_monitor/%2e%2e/monitor.db", "/_monitor/..%2fplain/monitor.db", "/_monitor/%2e%2e/%2e%2e/plain/ca.key",
+                         "/%2e%2e/monitor.db", "/..%2f_monitor/api/admins"):
                 escaped = c.get(path)
-                assert escaped.status_code in (200, 404) and (escaped.status_code == 404 or escaped.text == INDEX), (path, escaped.text[:80])
+                assert escaped.status_code in (200, 302, 404) and (escaped.status_code != 200 or escaped.text == INDEX), (path, escaped.text[:80])
             # Адрес клиента берётся у соединения, присланный заголовок не действует
             assert c.post("/_monitor/api/login", json={"login": "nobody", "password": "x"}, headers={"x-monitor-client-ip": "9.9.9.9"}).status_code == 401
             with sqlite3.connect(data / "monitor.db") as db:
@@ -274,7 +296,7 @@ def check_server(root: Path) -> None:
             assert all(part in cookie for part in ("monitor_session=", "httponly", "secure", "samesite=strict", "path=/")), cookie
             assert "domain=" not in cookie
             me = c.get("/_monitor/api/me").json()
-            assert me["admin"]["login"] == "ops" and me["domain"] == ""
+            assert me["admin"]["login"] == "ops" and me["domain"] == "" and me["machines_port"] == ports["machines"], me
             # Тело запроса кусками (chunked) проходит прокси
             chunked = c.post("/_monitor/api/login", content=iter([b'{"login": "ops", ', b'"password": "bad-password-1"}']),
                              headers={"content-type": "application/json"})
@@ -355,20 +377,23 @@ def check_server(root: Path) -> None:
         assert answer.startswith(b"HTTP/1.1 400"), answer[:80]
         answer = raw(port, b"POST /_monitor/api/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", tls=cafile)
         assert answer.startswith(b"HTTP/1.1 400"), answer[:80]
-        # Конвейер: портал, местное перенаправление, снова портал — три ответа на одном соединении
-        answer = raw(port, b"GET /_monitor/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n"
+        # Конвейер: портал, местное перенаправление прежнего адреса, снова портал — три ответа на одном соединении
+        answer = raw(port, b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /_monitor/ HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\n\r\n"
                            b"GET /_monitor/assets/app.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tls=cafile)
         assert answer.count(b"HTTP/1.1 200") == 2 and answer.count(b"HTTP/1.1 302") == 1, answer[:300]
-        # Местный ответ на HEAD без тела, следующий запрос того же соединения обслужен
-        answer = raw(port, b"HEAD /x HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: monitor_machine=1\r\n\r\n"
-                           b"GET /_monitor/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tls=cafile)
-        first, _, rest = answer.partition(b"HTTP/1.1 200")
+        # Местный ответ на HEAD без тела, следующий запрос того же соединения обслужен (порт машин)
+        answer = raw(ports["machines"], b"HEAD /x HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: monitor_machine=1\r\n\r\n"
+                                        b"GET /_monitor/api/me HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tls=cafile)
+        first, _, rest = answer.partition(b"HTTP/1.1 404")
         assert first.startswith(b"HTTP/1.1 401") and rest and b"Login to the fleet" not in first, answer[:300]
         answer = raw(port, b"GET /_monitor/#x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", tls=cafile)
         assert answer.startswith(b"HTTP/1.1 400"), answer[:80]
-        # Ожидание 100-continue на отклонённом маршруте: окончательный ответ сразу, без тела
-        answer = raw(port, b"POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: monitor_machine=1\r\nContent-Length: 1000000\r\nExpect: 100-continue\r\n\r\n", wait=2, tls=cafile)
+        # Ожидание 100-continue на отклонённом маршруте: окончательный ответ сразу, без тела — на обоих портах
+        answer = raw(ports["machines"], b"POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: monitor_machine=1\r\nContent-Length: 1000000\r\n"
+                                        b"Expect: 100-continue\r\n\r\n", wait=2, tls=cafile)
         assert answer.startswith(b"HTTP/1.1 401"), answer[:80]
+        answer = raw(port, b"POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000000\r\nExpect: 100-continue\r\n\r\n", wait=2, tls=cafile)
+        assert answer.startswith(b"HTTP/1.1 405"), answer[:80]
         # Порт агентов: только /agent; без протокола туннеля соединение закрывается
         context = ssl.create_default_context(cafile=cafile)
         assert httpx.get(f"https://127.0.0.1:{ports['agents']}/other", verify=cafile).status_code == 404
@@ -398,22 +423,32 @@ def check_domain(root: Path) -> None:
     port = ports["portal"]
     try:
         with httpx.Client(base_url=base, verify=str(data / "ca.pem"), follow_redirects=False, headers={"origin": f"https://monitor.test:{port}"}) as c:
-            assert c.get("/_monitor/", headers={"host": f"monitor.test:{port}"}).text == INDEX
+            assert c.get("/", headers={"host": f"monitor.test:{port}"}).text == INDEX
+            old = c.get("/_monitor/admins", headers={"host": f"monitor.test:{port}", "accept": "text/html"})
+            assert old.status_code == 302 and old.headers["location"] == "/admins", old.headers
             # Неверный Host — 400
             for bad in (f"monitor.test:x{port}", "bad_label.monitor.test", f"monitor.test:{port}:1", "[::1"):
-                assert c.get("/_monitor/", headers={"host": bad}).status_code == 400, bad
+                assert c.get("/", headers={"host": bad}).status_code == 400, bad
             # Портал на поддомене машины не отдаётся: это другой сайт
             moved = c.get("/_monitor/admins", headers={"host": f"m1.monitor.test:{port}"})
-            assert moved.status_code == 302 and moved.headers["location"] == f"https://monitor.test:{port}/_monitor/admins"
+            assert moved.status_code == 302 and moved.headers["location"] == f"https://monitor.test:{port}/admins"
             # Чужое имя или IP — на домен: cookie домена на другом адресе браузер не примет
             by_ip = c.get("/_monitor/", headers={"host": f"127.0.0.1:{port}"})
-            assert by_ip.status_code == 302 and by_ip.headers["location"] == f"https://monitor.test:{port}/_monitor/", by_ip.headers
-            # На самом домене cookie выбора машины не действует
+            assert by_ip.status_code == 302 and by_ip.headers["location"] == f"https://monitor.test:{port}/", by_ip.headers
+            by_ip = c.get("/machines", headers={"host": f"127.0.0.1:{port}"})
+            assert by_ip.status_code == 302 and by_ip.headers["location"] == f"https://monitor.test:{port}/machines", by_ip.headers
+            # На самом домене cookie выбора машины не действует: любой путь — портал
             pick = c.get("/translation", headers={"host": f"monitor.test:{port}", "cookie": "monitor_machine=1"})
-            assert pick.status_code == 302 and pick.headers["location"] == "/_monitor/"
+            assert pick.status_code == 200 and pick.text == INDEX, pick.status_code
+            # С доменом отдельного порта машин нет
+            try:
+                socket.create_connection(("127.0.0.1", ports["machines"]), 1).close()
+                raise AssertionError("machines port must not listen with a domain")
+            except ConnectionRefusedError:
+                pass
             page = c.get("/kzt", headers={"host": f"m1.monitor.test:{port}", "accept": "text/html"})
             assert page.status_code == 302, page.text
-            assert page.headers["location"] == f"https://monitor.test:{port}/_monitor/login?next=https%3A%2F%2Fm1.monitor.test%3A{port}%2Fkzt"
+            assert page.headers["location"] == f"https://monitor.test:{port}/login?next=https%3A%2F%2Fm1.monitor.test%3A{port}%2Fkzt"
             assert c.get("/x", headers={"host": f"a.b.monitor.test:{port}"}).status_code == 404
             ok = c.post("/_monitor/api/login", json={"login": "admin", "password": PASSWORD}, headers={"host": f"monitor.test:{port}"})
             assert ok.status_code == 200 and "domain=.monitor.test" in ok.headers["set-cookie"].lower(), ok.headers
@@ -424,10 +459,10 @@ def check_domain(root: Path) -> None:
             assert csrf.status_code == 403, csrf.text
             # Со входом, но без машины с таким адресом: запрос API — 409 с адресом списка машин, переход — на список
             missing = c.get("/kzt", headers={"host": f"m1.monitor.test:{port}", "cookie": f"monitor_session={token}"})
-            assert missing.status_code == 409 and missing.headers["x-monitor-portal"] == f"https://monitor.test:{port}/_monitor/machines", \
+            assert missing.status_code == 409 and missing.headers["x-monitor-portal"] == f"https://monitor.test:{port}/machines", \
                 (missing.status_code, missing.headers)
             missing = c.get("/kzt", headers={"host": f"m1.monitor.test:{port}", "cookie": f"monitor_session={token}", "accept": "text/html"})
-            assert missing.status_code == 302 and missing.headers["location"] == f"https://monitor.test:{port}/_monitor/machines", missing.headers
+            assert missing.status_code == 302 and missing.headers["location"] == f"https://monitor.test:{port}/machines", missing.headers
     finally:
         stop(proc)
 
@@ -607,8 +642,10 @@ def check_machine_path(root: Path) -> None:
             settings = config.Settings(data_dir=data, static_dir=data, bind="127.0.0.1", agents_port=0, portal_port=free_port(),
                                        internal_port=portal.sockets[0].getsockname()[1], domain=domain)
             front = Front(settings, db, lookup, opener, on_open=on_open)
-            # Без TLS на входе: проверяется разбор и правка запросов, TLS проверен на настоящем процессе
-            front.server = await asyncio.start_server(front.serve, "127.0.0.1", settings.portal_port)
+            # Без TLS на входе: проверяется разбор и правка запросов, TLS проверен на настоящем процессе.
+            # С доменом машины — поддомены порта портала, без домена — свой вход (порт машин)
+            serve = front.serve if domain else functools.partial(front.serve, machines=True)
+            front.servers.append(await asyncio.start_server(serve, "127.0.0.1", settings.portal_port))
             results[mode] = (front, settings.portal_port)
         front, port = results["domain"]
         base = f"http://127.0.0.1:{port}"
@@ -640,7 +677,7 @@ def check_machine_path(root: Path) -> None:
         # Внутреннее соединение к порталу закрылось между запросами: следующий запрос идёт по новому
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         for _ in range(2):
-            writer.write(f"GET /_monitor/ HTTP/1.1\r\nHost: monitor.test:{port}\r\n\r\n".encode())
+            writer.write(f"GET / HTTP/1.1\r\nHost: monitor.test:{port}\r\n\r\n".encode())
             await writer.drain()
             head = await asyncio.wait_for(reader.readuntil(b"ok"), 5)
             assert head.startswith(b"HTTP/1.1 200"), head
@@ -704,7 +741,8 @@ def check_machine_path(root: Path) -> None:
             echo = (await c.get("/echo", headers={"cookie": f"monitor_session={fresh}; monitor_machine=3; m7.rjd_session=seven"})).json()
             assert echo["cookie"] is None, echo
         for front, _ in results.values():
-            front.server.close()
+            for listener in front.servers:
+                listener.close()
         early.close()
         portal.close()
     asyncio.run(run())

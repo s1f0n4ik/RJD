@@ -155,6 +155,13 @@
 
 .top-right{margin-left:auto;display:flex;align-items:center;gap:7px;flex:0 0 auto}
 
+/* Удалённый вход через сервер парка: акцентом, чтобы не спутать с машиной в ЛВС; длинное имя машины обрезается */
+.remote-pill{background:var(--acc-bg);border-color:var(--acc-edge);color:var(--acc);text-decoration:none}
+
+a.remote-pill:hover{border-color:var(--acc-dim)}
+
+.remote-pill-text{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+
 /* Кнопка эфира: в ряду скруглённых пилюль квадрат сам читается как действие */
 .top-live{width:28px;height:28px;flex:0 0 28px;background:var(--panel);border-color:var(--line-hi);color:var(--fg)}
 

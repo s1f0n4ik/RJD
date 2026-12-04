@@ -20,6 +20,8 @@ const MapScreen = lazy(() => import('./screens/MapScreen').then(module => ({ def
 interface Me {
     admin: Admin;
     domain: string;
+    // Без домена машины открываются на этом порту того же адреса
+    machines_port: number | null;
 }
 
 // Плашки верхней панели и значок заявок — из данных парка
@@ -55,13 +57,13 @@ export function App() {
 
     const onLogin = async () => {
         const fresh = await api<Me>('/me').catch(() => null);
-        const next = safeNext(new URLSearchParams(window.location.search).get('next'), fresh?.domain ?? '', window.location);
-        const inPortal = next && next.origin === window.location.origin && next.pathname.startsWith('/_monitor/');
-        if (next && !inPortal) {
+        const next = safeNext(new URLSearchParams(window.location.search).get('next'), fresh?.domain ?? '', window.location, fresh?.machines_port ?? null);
+        // Свой адрес — всегда портал: страница открывается на месте, машина (поддомен или порт машин) — переходом
+        if (next && next.origin !== window.location.origin) {
             window.location.assign(next.href);
             return;
         }
-        if (window.location.pathname.startsWith('/_monitor/login')) window.history.replaceState(null, '', next ? next.href : '/_monitor/machines');
+        if (window.location.pathname.startsWith('/login')) window.history.replaceState(null, '', next ? next.href : '/machines');
         setMe(fresh);
     };
 
@@ -79,7 +81,7 @@ export function App() {
     if (me === undefined) return <div className="boot"><div className="boot-mark">Видеоаналитика</div><div className="boot-bar" /></div>;
     if (me === null) return <Login onLogin={() => void onLogin()} />;
     return (
-        <BrowserRouter basename="/_monitor">
+        <BrowserRouter>
             <FleetProvider>
             <FleetPortal>
                 <Routes>

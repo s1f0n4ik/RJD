@@ -248,7 +248,8 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
 
     @router.get("/me")
     def me(admin: dict = Depends(current_admin)) -> dict:
-        return {"admin": admin, "domain": settings.domain}
+        # Порт машин — без домена: после входа портал возвращает на страницу машины только на этом адресе и порту
+        return {"admin": admin, "domain": settings.domain, "machines_port": None if settings.domain else settings.public_machines_port}
 
     @router.get("/admins")
     def admins(admin: dict = Depends(current_admin)) -> dict:
@@ -387,7 +388,8 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
 
     @router.post("/machines/{machine_id}/open")
     async def open_machine(machine_id: int, request: Request, response: Response, admin: dict = Depends(current_admin)) -> dict:
-        # С доменом — адрес поддомена; без домена — выбор машины в cookie этого браузера
+        # С доменом — адрес поддомена; без домена — выбор машины в cookie этого браузера и тот же адрес на порту машин
+        # (cookie не зависят от порта, порт портала всегда отдаёт портал)
         found = fleet_call(fleet.machine, machine_id)
         if found["state"] == "disabled":
             raise HTTPException(409, "Machine is disabled")
@@ -396,7 +398,9 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
         if settings.domain:
             return {"url": f"https://{found['host_name']}.{settings.domain}{':' + port if port else ''}/"}
         response.set_cookie(MACHINE_COOKIE, str(machine_id), path="/", secure=True, httponly=True, samesite="strict")
-        return {"url": "/"}
+        name = host[: -len(port) - 1] if port else host
+        public = settings.public_machines_port
+        return {"url": f"https://{name}{'' if public == 443 else f':{public}'}/"}
 
     @router.post("/machines/{machine_id}/ssh-pass")
     def ssh_pass(machine_id: int, body: SshPassBody, request: Request, admin: dict = Depends(current_admin)):
@@ -584,7 +588,7 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     app.include_router(router)
     app.include_router(maps.router(settings.map_dir, current_admin, API))
 
-    # Только для healthcheck на 127.0.0.1:8444: входной прокси пересылает порталу лишь /_monitor/*
+    # Только для healthcheck на 127.0.0.1:8444: входной прокси пересылает порталу лишь /_monitor/*, страницы в корне — как /_monitor/
     @app.get(HEALTH_PATH, include_in_schema=False)
     def health() -> dict:
         return {"ok": True}
