@@ -89,7 +89,16 @@ interface Swap {
     started: number;
     reveal: boolean;
 }
-const failureText = (failure: unknown) => (failure instanceof Error ? failure.message : 'Ошибка запроса');
+// Причина отказа для оператора по коду ответа мастера; английский текст сервера не показывается
+const failureText = (failure: unknown) => {
+    if (!(failure instanceof LibraryRequestError)) return 'нет связи с мастером';
+    if (failure.status === 401 || failure.status === 403) return 'недостаточно прав';
+    if (failure.status === 404) return 'профиль не найден';
+    if (failure.status === 409) return 'профиль изменился или занят другой операцией, обновите данные';
+    if (failure.status === 400 || failure.status === 422) return 'мастер не принял данные';
+    if (failure.status >= 500) return 'сбой на мастере, повторите позже';
+    return 'ошибка запроса';
+};
 
 function ConfigurationFailure({
     error,
@@ -183,6 +192,8 @@ export default function ConfigurationsScreen() {
         [workspace, draft, resets],
     );
     const dirty = changes.length > 0;
+    const unsavedLayout = changes.some((change) => change.kind === 'camera_layout');
+    const unsavedRules = changes.some((change) => change.kind !== 'camera_layout');
     const dirtyRef = useRef(dirty);
     dirtyRef.current = dirty;
     const selectedVersion = profiles.find((profile) => profile.id === selected)?.version_id;
@@ -541,7 +552,7 @@ export default function ConfigurationsScreen() {
             setReload((value) => value + 1);
             return null;
         } catch (failure) {
-            return failureText(failure);
+            return `Профиль не создан: ${failureText(failure)}`;
         }
     };
     const saveCard = async (card: MachineCard) => {
@@ -1089,7 +1100,7 @@ export default function ConfigurationsScreen() {
             )}
             {pending && (
                 <Modal
-                    title={section === 'layout' ? 'Раскладка камер не сохранена' : 'Словари и соответствия не сохранены'}
+                    title={unsavedLayout && unsavedRules ? 'Правки профиля не сохранены' : unsavedLayout ? 'Раскладка камер не сохранена' : 'Словари и соответствия не сохранены'}
                     onClose={() => {
                         setPending(null);
                         cancelNavigation();
@@ -1134,7 +1145,10 @@ export default function ConfigurationsScreen() {
                 >
                     <div className="modal-b">
                         <p>Последнюю правку профиля «{workspace?.profile.name}» записать не удалось: {error || saveState.error || 'нет ответа мастера'}.</p>
-                        <p>«Не сохранять» вернёт словари и соответствия к сохранённому состоянию.</p>
+                        <p>
+                            «Не сохранять» вернёт {unsavedLayout && unsavedRules ? 'раскладку камер, словари и соответствия' : unsavedLayout ? 'раскладку камер' : 'словари и соответствия'} к
+                            сохранённому состоянию.
+                        </p>
                     </div>
                 </Modal>
             )}

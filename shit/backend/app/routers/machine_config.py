@@ -275,6 +275,13 @@ def _validate_change(change: Change, current: dict, snapshot: dict) -> None:
         if not {"off"} <= set(body) <= {"off", "name"} or not isinstance(body.get("name", ""), str) or not isinstance(off, list) \
                 or len(set(map(str, off))) != len(off) or any(module not in PLACE_MODULES for module in off):
             raise HTTPException(422, "Place body must be {off: [modules of neural and birdview], name?}")
+    elif change.kind == "camera_layout":
+        # Раскладка в профиле одна; склейки проверяет мастер обнаружений при применении
+        if change.key != "main":
+            raise HTTPException(422, "Camera layout key must be main")
+        object_field(body, "screens")
+        if not isinstance(body.get("links", []), list):
+            raise HTTPException(422, "links must be a list")
     elif change.kind != "rules":
         raise HTTPException(422, "Entity is edited in its module")
 

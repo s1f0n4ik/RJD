@@ -164,6 +164,12 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         assert protocol.RsmSettings.model_validate(stored).resolve("path-b", 0, "obstacle", 0)[0] == 0
         rules["dictionaries"]["type"].append({"number": 2, "name": "Дубликат"})
         assert save([{"kind": "rules", "key": "rsm-2000", "body": rules}]).status_code == 422
+        # Раскладка камер пишется с экрана раскладки; в профиле она одна
+        layout = {"ring": False, "ring_w": 0, "screens": {"camera_1": {"x": 0, "y": 0, "w": 260, "h": 195}}, "seams": {}, "links": []}
+        assert save([{"kind": "camera_layout", "key": "main", "body": layout}]).status_code == 200
+        assert store.effective()["entities"]["camera_layout"]["main"]["body"] == layout
+        assert save([{"kind": "camera_layout", "key": "second", "body": layout}]).status_code == 422
+        assert save([{"kind": "camera_layout", "key": "main", "body": {**layout, "links": {}}}]).status_code == 422
         async def unavailable(method, path, body=None):
             raise HTTPException(503, "Fixture service offline")
 
