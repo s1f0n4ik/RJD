@@ -490,6 +490,17 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
     async def releases_list(admin: dict = Depends(current_admin)) -> dict:
         return catalog.listing()
 
+    @router.get("/catalog/{what}/{sha}")
+    def catalog_file(what: Literal["release", "profile"], sha: str, admin: dict = Depends(current_admin)):
+        # Файл каталога для приложения установки: выпуск .tar или ревизия профиля .varan по sha256
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise HTTPException(400, "Invalid sha256")
+        sql = "SELECT 1 FROM releases WHERE sha256 = ?" if what == "release" else "SELECT 1 FROM profiles WHERE sha256 = ? AND machine_id IS NULL"
+        path = catalog.path(what, sha)
+        if not catalog.db.one(sql, (sha,)) or not path.is_file():
+            raise HTTPException(404, "File is not in the catalog")
+        return FileResponse(path, media_type="application/octet-stream", filename=path.name, headers={"Cache-Control": "no-store"})
+
     async def upload(what: str, request: Request, admin: dict) -> dict:
         # Тело — сам файл, потоком; имя файла — в X-File-Name (в кодировке адреса)
         length = request.headers.get("content-length", "")
