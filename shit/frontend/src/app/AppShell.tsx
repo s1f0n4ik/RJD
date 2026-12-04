@@ -84,6 +84,8 @@ export function AppShell({ username, role, onLogout }: AppShellProps) {
         const indexOf = (path: string) => nav.findIndex(item => (item.to === '/' ? path === '/' : path === item.to || path.startsWith(`${item.to}/`)));
         const from = indexOf(before);
         const to = indexOf(pathname);
+        // Раздел без подпунктов в рельсе (АС КРСПС) сам переключает панели внутри экрана: экран не переигрывается
+        if (from >= 0 && from === to && !nav[to].sub) return;
         const dir = from >= 0 && to >= 0 && to < from ? -1 : 1;
 
         screen.animate(
