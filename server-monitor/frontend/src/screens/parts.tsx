@@ -366,8 +366,8 @@ export function SearchBar({ kind, onSwitch }: { kind: 'cards' | 'map'; onSwitch:
     const { pills } = usePortal();
     const n = activeGroups(filters);
     const shown = visible(filters, machines).length;
-    // Экран машин без верхней планки: поиск и счётчики парят над плитками двумя островками
-    if (kind === 'cards') return (
+    // Шапка машин и карты: поиск и счётчики парят над плитками или картой двумя островками
+    return (
         <div className="sm-float" ref={barRef}>
             <div className="sm-isle">
                 <label className="fld sm-search" ref={searchRef}>
@@ -383,26 +383,10 @@ export function SearchBar({ kind, onSwitch }: { kind: 'cards' | 'map'; onSwitch:
             <span className="spacer" />
             <div className="sm-isle">
                 {pills}
-                <button className="btn btn--sm" onClick={onSwitch}><Icon name="map" size={14} />Карта</button>
+                {kind === 'map'
+                    ? <button className="btn btn--sm" onClick={onSwitch}><Icon name="grid" size={14} />Карточки</button>
+                    : <button className="btn btn--sm" onClick={onSwitch}><Icon name="map" size={14} />Карта</button>}
             </div>
-            {open && barRef.current && searchRef.current ? <FilterMenu anchor={searchRef.current} bar={barRef.current} onClose={() => setOpen(false)} /> : null}
-        </div>
-    );
-    return (
-        <div className="filters sm-bar" ref={barRef}>
-            <label className="fld sm-search" ref={searchRef}>
-                <Icon name="search" size={14} />
-                <input className="sm-fld-in" value={filters.q} placeholder="Название, номер, организация"
-                    onChange={e => { const q = e.target.value; setFilters(f => ({ ...f, q })); }} />
-            </label>
-            <button className={`btn sm-fbtn${n ? ' is-on' : ''}${open ? ' is-open' : ''}`} aria-expanded={open} onClick={() => setOpen(v => !v)}>
-                <Icon name="tune" size={15} />Фильтр<span className="n" hidden={!n}>{n}</span>
-            </button>
-            <span className="sm-count">{countText(shown, machines.length)}</span>
-            <span className="spacer" />
-            {kind === 'map'
-                ? <button className="btn btn--sm" onClick={onSwitch}><Icon name="grid" size={14} />Карточки</button>
-                : <button className="btn btn--sm" onClick={onSwitch}><Icon name="map" size={14} />Карта</button>}
             {open && barRef.current && searchRef.current ? <FilterMenu anchor={searchRef.current} bar={barRef.current} onClose={() => setOpen(false)} /> : null}
         </div>
     );

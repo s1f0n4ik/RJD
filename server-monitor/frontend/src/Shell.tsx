@@ -30,6 +30,9 @@ function ExitButton({ onLogout }: { onLogout: () => Promise<boolean> }) {
     );
 }
 
+// Экраны со своей парящей шапкой (поиск и фильтр парка)
+const OWN_HEADER = new Set(['/machines', '/map']);
+
 const initials = (admin: Admin) => {
     const words = (admin.name || admin.login).split(/[\s.]+/).filter(Boolean);
     return ((words[0]?.[0] ?? '') + (words[1]?.[0] ?? '')).toUpperCase() || 'АС';
@@ -54,6 +57,9 @@ export function Shell({ admin, onLogout }: ShellProps) {
     const stageRef = useRef<HTMLDivElement>(null);
     const firstPath = useRef(true);
     const crumbs = crumbsFor(pathname, portal.crumb);
+    // Прокрутка экрана ушла от верха — островки темнеют; на новом экране — снова у верха
+    const [scrolled, setScrolled] = useState(false);
+    useEffect(() => setScrolled(false), [pathname]);
 
     // Планка раздела переезжает к активному пункту; первая расстановка без анимации
     useLayoutEffect(() => {
@@ -127,23 +133,28 @@ export function Shell({ admin, onLogout }: ShellProps) {
                     </div>
                 </nav>
                 <div className="main">
-                    {/* На экране машин планки нет: её счётчики — в парящей панели над плитками */}
-                    <header className="topbar" hidden={pathname === '/machines'}>
-                        <div className="crumbs">
-                            {crumbs.map((part, i) => (
-                                <span key={part + i} style={{ display: 'contents' }}>
-                                    {i > 0 && <Icon name="chev" size={12} />}
-                                    <span className={i === crumbs.length - 1 ? 'cur' : 'up'}>{part}</span>
-                                </span>
-                            ))}
-                        </div>
-                        <div className="top-right">
-                            {portal.pills}
-                            <Clock />
-                        </div>
-                    </header>
-                    <div className="stage" ref={stageRef}>
+                    {/* Планки нет: шапка парит островками над экраном, содержимое при прокрутке уходит под неё.
+                        Экраны машин и карты ставят свои островки с поиском и фильтром (SearchBar) */}
+                    <div className={`stage${scrolled ? ' is-scrolled' : ''}`} ref={stageRef}
+                        onScrollCapture={e => setScrolled((e.target as HTMLElement).scrollTop > 4)}>
                         <Outlet />
+                        {OWN_HEADER.has(pathname) ? null : (
+                            <header className="sm-float">
+                                <div className="sm-isle sm-crumbs">
+                                    {crumbs.map((part, i) => (
+                                        <span key={part + i} style={{ display: 'contents' }}>
+                                            {i > 0 && <Icon name="chev" size={12} />}
+                                            <span className={i === crumbs.length - 1 ? 'cur' : 'up'}>{part}</span>
+                                        </span>
+                                    ))}
+                                </div>
+                                <span className="spacer" />
+                                <div className="sm-isle">
+                                    {portal.pills}
+                                    <Clock />
+                                </div>
+                            </header>
+                        )}
                     </div>
                 </div>
             </div>

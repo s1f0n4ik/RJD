@@ -38,8 +38,9 @@ export async function makeMap(el: HTMLElement, opts: { center?: [number, number]
         container: el, style, center: opts.center ?? [45, 57.5], zoom: opts.zoom ?? 4, attributionControl: false, interactive, maxZoom: MAX_ZOOM,
         transformRequest: url => (url.startsWith('/') ? { url: window.location.origin + url } : undefined),
     });
+    // Подпись OpenStreetMap (ODbL) у большой карты — в легенде экрана, без бейджа под парящими островками
     if (interactive) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
-    map.addControl(new maplibregl.AttributionControl({ customAttribution: '© OpenStreetMap', compact: true }), interactive ? 'top-left' : 'bottom-right');
+    else map.addControl(new maplibregl.AttributionControl({ customAttribution: '© OpenStreetMap', compact: true }), 'bottom-right');
     return map;
 }
 

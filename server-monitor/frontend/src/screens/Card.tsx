@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Icon } from '@rjd/app/Icons';
+import { Icon, type IconName } from '@rjd/app/Icons';
+import { reducedMotion } from '@rjd/app/motion';
 import { Modal, Switch } from '@rjd/app/Modal';
 import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
@@ -9,27 +10,33 @@ import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
 import { usePortal } from '../portal-state';
-import { CARD_LABELS, compareReleases, crd, date, dotTone, dur, fileText, profileText, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, versionText, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
-import { ClassTag, FrameModal, FrameThumb, ZoneTag } from './Detections';
-import { CloseButton, diskText, Drawer, ProbTags, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
+import { CARD_LABELS, compareReleases, crd, date, deliveryText, dur, FRAME_SIZE_TEXT, isProgress, percent, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, versionText, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
+import { FrameModal, FrameThumb } from './Detections';
+import { artFor, garland, LinkText, machineTitle, Title, unknownWhy, type SlotKey } from './garland';
+import { animate, CloseButton, diskText, Drawer, Pop, toggleMachine, useAlive, useOpenMachine, useSerialLoad } from './parts';
+
+// Большая карточка (макет .most/previews/machine-card): паспорт с главным, «Требует внимания» с действиями и вкладки по задачам
 
 // Мини-карта тянет MapLibre: отдельный кусок сборки, грузится с первой карточкой с координатами
 const MiniMap = lazy(() => import('./maps').then(module => ({ default: module.MiniMap })));
 
-function Panel({ title, end, children, extra }: { title: string; end?: ReactNode; children: ReactNode; extra?: ReactNode }) {
+// Панель карточки: заголовок, строка о том, зачем она, содержимое и действия внизу
+function CPanel({ id, title, desc, end, foot, className = '', children }:
+    { id?: string; title: string; desc?: string; end?: ReactNode; foot?: ReactNode; className?: string; children: ReactNode }) {
     return (
-        <section className="sm-panel">
-            <div className="sm-panel-h"><h3>{title}</h3>{end ? <span className="end">{end}</span> : null}</div>
-            {extra}
-            <div className="sm-panel-b">{children}</div>
+        <section className={`sm-cp ${className}`} id={id}>
+            <div className="sm-cp-h"><h3>{title}</h3>{end ? <span className="end">{end}</span> : null}</div>
+            {desc ? <p className="sm-cp-d">{desc}</p> : null}
+            <div className="sm-cp-b">{children}</div>
+            {foot ? <div className="sm-cp-f">{foot}</div> : null}
         </section>
     );
 }
 
-const Kv = ({ k, v, cls = '' }: { k: string; v: ReactNode; cls?: string }) => (
-    <div className="kv"><span className="k">{k}</span><span className={`v ${cls}`}>{v}</span></div>
+// Строки «название — значение»; третий элемент — класс значения
+const Rows = ({ rows }: { rows: [string, ReactNode, string?][] }) => (
+    <dl className="sm-rows">{rows.map(([k, v, cls], i) => <Fragment key={i}><dt>{k}</dt><dd className={cls}>{v}</dd></Fragment>)}</dl>
 );
-const Unknown = () => <span className="muted">нет данных</span>;
 
 // Фазы раскатки службы обновлений (updater/app/master.py)
 const PHASE: Record<string, string> = {
@@ -161,17 +168,13 @@ function CardRequest({ m }: { m: Machine }) {
         if (alive.current) setBusy(false);
     };
     return (
-        <div className="banner is-info" style={{ marginBottom: 14, alignItems: 'flex-start' }}><Icon name="pen" size={15} />
-            <div style={{ flex: 1 }}>
-                <b>Машина просит изменить карточку</b> <span className="muted">· {when(request.at)}</span>
-                {changed.length
-                    ? changed.map(([key, label]) => <div key={key}>{label}: {id[key] || 'пусто'} → <b>{request[key] || 'пусто'}</b></div>)
-                    : <div>Значения совпадают с карточкой на сервере.</div>}
-                <div className="muted">Пока вы не ответили, на машине действует прежнее значение.</div>
-            </div>
+        <Item tone="warn" icon="pen" title={<>Машина просит изменить карточку <span className="muted">· {when(request.at)}</span></>}
+            text={<>{changed.length
+                ? changed.map(([key, label], i) => <span key={key}>{i ? '; ' : ''}{label}: {id[key] || 'пусто'} → <b>{request[key] || 'пусто'}</b></span>)
+                : 'Значения совпадают с карточкой на сервере'}. Пока вы не ответили, на машине действует прежнее значение.</>}>
             <button className="btn btn--sm btn--ok" disabled={busy} onClick={() => void answer(true)}>Принять</button>
             <button className="btn btn--sm" disabled={busy} onClick={() => void answer(false)}>Отклонить</button>
-        </div>
+        </Item>
     );
 }
 
@@ -290,26 +293,6 @@ function SshModal({ m, onClose }: { m: Machine; onClose: () => void }) {
     );
 }
 
-// Версия машины в шапке: номер выпуска (у выпусков без номера — дата и коммит), предыдущая (куда откатит служба
-// обновлений), отзыв выпуска или новый релиз для неё
-function HeadVersion({ m }: { m: Machine }) {
-    if (!m.ver) return null;
-    const v = m.api.version;
-    const offer = m.api.release;
-    const newer = offer && !offer.missing && compareReleases(m.ver, offer.tag) < 0 ? offer : null;
-    return (
-        <div className="ver" title={m.ver}>
-            <small>Версия</small>
-            <span className="row">
-                <b className="num">{versionText(m.ver, v?.number)}</b>
-                {v?.recalled != null ? <span className="tag is-err" title={v.recalled || undefined}>отозвана</span>
-                    : newer ? <span className="tag is-acc">есть {versionText(newer.tag, newer.version)}</span> : null}
-            </span>
-            {v?.prev ? <small>предыдущая {versionText(v.prev, v.prev_number)}</small> : null}
-        </div>
-    );
-}
-
 // Откат на предыдущую версию с сервера: штатный общий откат службы обновлений машины, без скачивания
 function RevertModal({ m, version, prev, onClose }: { m: Machine; version: string; prev: string; onClose: () => void }) {
     const { reload } = useFleet();
@@ -352,7 +335,8 @@ type DirectKind = 'release' | 'profile' | 'weights';
 const DIRECT_LABEL: Record<DirectKind, string> = { release: 'Обновление', profile: 'Профиль', weights: 'Веса' };
 const DIRECT_ACCEPT: Record<DirectKind, string> = { release: '.tar', profile: '.varan,.zip', weights: '.rjdm' };
 
-function DirectPanel({ m }: { m: Machine }) {
+// Залить вручную — одной полосой: что залито сейчас и кнопки выбора файла
+function DirectStrip({ m }: { m: Machine }) {
     const { reload, updatedAt } = useFleet();
     const toast = useToast();
     const alive = useAlive();
@@ -400,56 +384,67 @@ function DirectPanel({ m }: { m: Machine }) {
         void reload();
     };
     const d = m.api.delivery;
-    const button = (what: DirectKind, disabled = false) => (
-        <button className="btn btn--sm" disabled={share !== null || disabled} onClick={() => pick(what)}>
+    const weightsOff = !view?.base ? 'Веса — только когда профиль машины с сервера: сначала залейте профиль'
+        : !described.length ? 'В профиле машины нет весов с описанием .rjdm' : '';
+    const button = (what: DirectKind, why = '') => (
+        <button className="btn btn--sm" disabled={share !== null || !!why} title={why || undefined} onClick={() => pick(what)}>
             <Icon name="up" size={14} />{share?.kind === what ? (share.value < 1 ? `${Math.floor(share.value * 100)} %` : 'Проверка…') : DIRECT_LABEL[what]}
         </button>
     );
     return (
-        <Panel title="Залить на машину">
-            {m.install === false ? <div className="banner is-err" style={{ marginBottom: 8 }}><Icon name="warn" size={15} />
-                На машине установка с сервера запрещена: файл доставится, но не установится.</div> : null}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingBottom: 8 }}>
-                {button('release')}
-                {button('profile')}
-                {button('weights', !view?.base || !described.length)}
-                <input ref={input} type="file" hidden accept={DIRECT_ACCEPT[kind]} onChange={e => void send(e.target.files?.[0])} />
+        <section className="sm-cp sm-strip wide" id="sec-direct">
+            <div className="sm-strip-t"><h3>Залить вручную</h3><small>файл с вашего компьютера — только на эту машину</small></div>
+            <div className="sm-strip-now">
+                {view?.release ? <span className="it"><Icon name="up" size={14} />{versionText(view.release.tag, view.release.version)}{' '}
+                    {d?.release && d.release.tag === view.release.tag ? <DeliveryCell what="release" d={d.release} /> : <span className="muted">ждёт машину</span>}
+                    <button className="btn btn--sm btn--ghost" onClick={() => void cancel('release')}>Снять</button></span> : null}
+                {view?.profile ? <span className="it"><Icon name="layers" size={14} />«{view.profile.name}» r{view.profile.revision}{' '}
+                    {d?.profile && d.profile.key === view.profile.key && d.profile.revision === view.profile.revision ? <DeliveryCell what="profile" d={d.profile} />
+                        : <span className="muted">ждёт машину</span>}
+                    <button className="btn btn--sm btn--ghost" onClick={() => void cancel('profile')}>Снять</button></span> : null}
+                {view && !view.release && !view.profile ? <span className="muted">Ничего не залито</span> : null}
+                {m.install === false ? <span className="sm-warn">установка с сервера на машине запрещена</span> : null}
             </div>
             {view?.base && described.length > 1 ? (
-                <div className="sm-f"><label>Конфигурация для весов</label>
-                    <Select value={chosen} options={described.map(c => ({ value: c.key, label: c.key, hint: c.file }))} onChange={setConfig} className="sm-prof-sel" /></div>
+                <Select value={chosen} options={described.map(c => ({ value: c.key, label: c.key, hint: c.file }))} onChange={setConfig} className="sm-prof-sel sm-strip-sel" />
             ) : null}
-            <span className="hint">{!view ? '' : !view.base
-                ? 'Веса — только когда профиль машины с сервера: сначала залейте профиль.'
-                : described.length ? `Веса уйдут в «${view.base.name}» r${view.base.revision}${described.length === 1 ? `, конфигурация ${described[0].key}` : ''}; доставится только .rjdm.`
-                    : 'В профиле машины нет весов с описанием .rjdm.'}</span>
-            {view?.release ? <Kv k="Обновление" v={<>{versionText(view.release.tag, view.release.version)}{' '}
-                {d?.release && d.release.tag === view.release.tag ? <DeliveryCell what="release" d={d.release} /> : <span className="muted">ждёт машину</span>}{' '}
-                <button className="btn btn--sm btn--ghost" onClick={() => void cancel('release')}>Снять</button></>} /> : null}
-            {view?.profile ? <Kv k={view.profile.note.startsWith('веса') ? 'Веса' : 'Профиль'} v={<>«{view.profile.name}» r{view.profile.revision}{' '}
-                {d?.profile && d.profile.key === view.profile.key && d.profile.revision === view.profile.revision ? <DeliveryCell what="profile" d={d.profile} />
-                    : <span className="muted">ждёт машину</span>}{' '}
-                <button className="btn btn--sm btn--ghost" onClick={() => void cancel('profile')}>Снять</button></>} /> : null}
-        </Panel>
+            <div className="sm-strip-btns">
+                {button('release')}
+                {button('profile')}
+                {button('weights', view ? weightsOff : 'Загрузка…')}
+                <input ref={input} type="file" hidden accept={DIRECT_ACCEPT[kind]} onChange={e => void send(e.target.files?.[0])} />
+            </div>
+        </section>
     );
 }
 
-// Обновления (B6): версия, доставка текущего релиза, установка с сервера, ход и последняя ошибка службы обновлений
-function UpdatesPanel({ m }: { m: Machine }) {
+// Строка хода: значок, текст и, при скачивании, полоса
+function Flow({ tone = '', icon, children, end, bar }: { tone?: string; icon: IconName; children: ReactNode; end?: ReactNode; bar?: number }) {
+    return (
+        <div className="sm-flow">
+            <div className={`row ${tone}`}><Icon name={icon} size={14} /><span className="t">{children}</span>{end != null ? <span className="num">{end}</span> : null}</div>
+            {bar != null ? <div className="bar sm"><i style={{ width: `${bar}%` }} /></div> : null}
+        </div>
+    );
+}
+
+// Программа (B6, C2): версия, доставка текущего выпуска одной строкой, автообновление, установка и откат
+function ReleasePanel({ m }: { m: Machine }) {
     const { reload } = useFleet();
     const toast = useToast();
     const alive = useAlive();
     // Предмет подтверждения — на момент нажатия: сменившийся тем временем релиз не подменяет подтверждённый
     const [asking, setAsking] = useState<{ sha256: string; tag: string } | null>(null);
     const [busy, setBusy] = useState(false);
+    const [reverting, setReverting] = useState(false);
     const s = m.api.snapshot;
     const d = m.api.delivery?.release;
     const offer = m.api.release;
-    const prev = m.api.version?.prev ?? null;
-    const [reverting, setReverting] = useState(false);
+    const v = m.api.version;
+    const prev = v?.prev ?? null;
     const auto = !!m.api.auto_update;
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
-    // Автообновление (C2): по умолчанию выключено; ставит доставленный релиз без кнопки, если машина разрешает установку
+    const newer = offer && compareReleases(m.ver, offer.tag) < 0 ? offer : null;
     const toggleAuto = async (on: boolean) => {
         setBusy(true);
         try {
@@ -460,40 +455,47 @@ function UpdatesPanel({ m }: { m: Machine }) {
         }
         if (alive.current) setBusy(false);
     };
+    // Текущее состояние одной строкой: идущее обновление, доставка, недоступный файл или «новых нет»
+    let flow: ReactNode;
+    if (s?.update.phase) flow = <Flow tone="sm-acc" icon="refresh">Обновление: {phaseText(s.update.phase)}{s.update.target ? `, ${s.update.target}` : ''}</Flow>;
+    else if (d) {
+        const { text, tone } = deliveryText('release', d);
+        flow = <Flow tone={tone} icon={isProgress(d) ? 'down' : 'up'} end={isProgress(d) && d.size ? `${percent(d)} %` : undefined}
+            bar={isProgress(d) && d.size ? percent(d) : undefined}>
+            {text[0].toUpperCase() + text.slice(1)} {versionText(d.tag, offer && !offer.missing && offer.tag === d.tag ? offer.version : null)}</Flow>;
+    } else if (newer?.missing) flow = <Flow tone="sm-err" icon="warn">Для этой версии нет файла {newer.tag} — загрузите полный или дельту от {m.ver || 'её версии'}</Flow>;
+    else if (newer) flow = <Flow tone="sm-acc" icon="clock">Есть {versionText(newer.tag, newer.version)}, ждёт доставки</Flow>;
+    else flow = <Flow icon="okc">Новых выпусков нет</Flow>;
+    const revertWhy = m.state !== 'on' ? 'Машина не на связи' : !m.install ? 'На машине установка с сервера запрещена' : s?.update.phase ? 'Идёт обновление' : '';
     return (
-        <Panel title="Обновления" end={<Switch on={auto} disabled={busy} onToggle={next => void toggleAuto(next)}>Автообновление</Switch>}>
-            {auto ? (
-                <div className={`banner${m.install === false ? ' is-err' : ' is-info'}`} style={{ marginBottom: 8 }}><Icon name={m.install === false ? 'warn' : 'clock'} size={15} />
-                    {m.install === false
-                        ? 'Автообновление включено, но на машине установка с сервера запрещена: релиз только доставляется.'
-                        : 'Доставленный релиз ставится сразу, без кнопки. Видео и обнаружения на машине прервутся на время установки.'}
-                </div>
-            ) : null}
-            <Kv k="Версия" v={m.ver ? <>{versionText(m.ver, m.api.version?.number)} <span className="muted">{m.ver}</span></> : '—'} />
-            {prev ? <Kv k="Предыдущая" v={<>{versionText(prev, m.api.version?.prev_number)}{' '}
-                <button className="btn btn--sm btn--ghost" disabled={m.state !== 'on' || !m.install || !!s?.update.phase}
-                    title={m.state !== 'on' ? 'Машина не на связи' : !m.install ? 'На машине установка с сервера запрещена' : s?.update.phase ? 'Идёт обновление' : undefined}
-                    onClick={() => setReverting(true)}>Откатить</button></>} /> : null}
-            {m.api.version?.recalled != null ? <Kv k="Выпуск" cls="sm-err" v={`отозван${m.api.version.recalled ? `: ${m.api.version.recalled}` : ''}${prev
-                ? m.install ? ' — машина откатится на предыдущую версию сама' : ' — откат не начнётся, пока на машине запрещена установка с сервера' : ''}`} /> : null}
+        <CPanel id="sec-release" title="Программа" desc="Версия системы на машине и обновление с сервера."
+            foot={<>
+                {ready ? <button className="btn btn--sm btn--acc" onClick={() => setAsking({ sha256: d.sha256, tag: d.tag })}>Установить {d.tag}</button> : null}
+                <span className="spacer" />
+                {prev ? <button className="btn btn--sm btn--ghost" disabled={!!revertWhy} title={revertWhy || undefined} onClick={() => setReverting(true)}>
+                    Откатить на {versionText(prev, v?.prev_number)}</button> : null}
+            </>}>
+            <div className="sm-ver" title={m.ver}>
+                <b className="num">{m.ver ? versionText(m.ver, v?.number) : '—'}</b>
+                {v?.recalled != null ? <span className="tag is-err" title={v.recalled || undefined}>отозвана</span> : null}
+                {prev ? <span className="muted">предыдущая {versionText(prev, v?.prev_number)}</span> : null}
+            </div>
+            {v?.recalled != null ? <Flow tone="sm-err" icon="warn">Выпуск отозван{v.recalled ? `: ${v.recalled}` : ''}{prev
+                ? m.install ? ' — машина откатится на предыдущую версию сама' : ' — откат не начнётся, пока на машине запрещена установка с сервера' : ''}</Flow> : null}
+            {flow}
+            {s?.update.last_error ? <Flow tone="sm-warn" icon="warn">{s.update.last_error.text || phaseText(s.update.last_error.phase)}</Flow> : null}
+            {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Flow tone="sm-warn" icon="warn">{d.error}</Flow> : null}
+            <Switch on={auto} disabled={busy} onToggle={next => void toggleAuto(next)}>Ставить доставленный выпуск сразу, без кнопки</Switch>
+            {auto && m.install === false ? <span className="sm-warn sm-note">На машине установка с сервера запрещена: выпуск только доставляется.</span> : null}
+            <Rows rows={[['Установка с сервера', m.install == null ? 'нет данных' : m.install ? 'разрешена на машине' : 'запрещена на машине', m.install ? '' : 'muted']]} />
             {reverting && prev ? <RevertModal m={m} version={m.ver} prev={prev} onClose={() => setReverting(false)} /> : null}
-            {offer && compareReleases(m.ver, offer.tag) < 0 ? (offer.missing
-                ? <Kv k="Релиз" cls="sm-err" v={`${offer.tag}: нет файла для версии этой машины — загрузите полный файл или дельту от ${m.ver || 'её версии'}`} />
-                : <Kv k="Релиз" v={<>{offer.tag} <span className="muted">{fileText(offer)}</span></>} />) : null}
-            <Kv k="Доставка" v={d ? <><DeliveryCell what="release" d={d} /> <span className="muted">{d.tag}</span></> : <span className="muted">нет новых</span>} />
-            {d?.error && d.state !== 'waiting' && d.state !== 'error' ? <Kv k="Установка" cls="sm-warn" v={d.error} /> : null}
-            <Kv k="Установка с сервера" cls={m.install ? '' : 'muted'} v={m.install == null ? 'нет данных' : m.install ? 'разрешена на машине' : 'запрещена на машине'} />
-            {s?.update.phase ? <Kv k="Обновление" v={`${phaseText(s.update.phase)}${s.update.target ? `, ${s.update.target}` : ''}`} /> : null}
-            {s?.update.last_error ? <Kv k="Последняя ошибка" cls="sm-warn" v={s.update.last_error.text || phaseText(s.update.last_error.phase)} /> : null}
-            {ready ? <div style={{ paddingTop: 10 }}><button className="btn btn--sm btn--acc" onClick={() => setAsking({ sha256: d.sha256, tag: d.tag })}>Установить {d.tag}</button></div> : null}
             {asking ? <InstallModal machines={[m]} what="release" expected={{ sha256: asking.sha256 }} title={`Установить ${asking.tag} на «${m.name}»?`}
                 onClose={() => setAsking(null)} /> : null}
-        </Panel>
+        </CPanel>
     );
 }
 
-// Профиль: действующий на машине, режим «Профили с сервера» (C4), назначение на карточке (профиль сервера или действующий)
-// и закреплённая ревизия, ревизия, на которой основан профиль машины, доставка, конфликт и применение
+// Профиль: действующий на машине, режим «Профили с сервера» (C4), назначение и закреплённая ревизия, доставка и применение
 function ProfilePanel({ m }: { m: Machine }) {
     const { updatedAt, reload } = useFleet();
     const toast = useToast();
@@ -534,166 +536,279 @@ function ProfilePanel({ m }: { m: Machine }) {
         void save('profile', { key: key || null, revision: key ? revision : null }, 'Профиль не назначен');
     };
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
+    const locked = saving || m.state === 'disabled';
     return (
-        <Panel title="Профиль">
-            {mode === 'apply' ? (
-                <div className={`banner${m.install === false ? ' is-err' : ' is-info'}`} style={{ marginBottom: 8 }}><Icon name={m.install === false ? 'warn' : 'clock'} size={15} />
-                    {m.install === false
-                        ? 'Профили применяются без кнопки, но на машине установка с сервера запрещена: ревизии только доставляются.'
-                        : 'Доставленная ревизия применяется сразу. Правки на машине сохраняются; если они расходятся с ревизией — ничего не меняется.'}
-                </div>
-            ) : null}
-            <Kv k="Действующий" v={profileText(profile)} />
-            <Kv k="Состояние" cls={profile.changed ? 'sm-warn' : ''}
-                v={profile.changed ? (profile.version ? `изменён после v${profile.version}` : 'изменён') : profile.version ? `совпадает с v${profile.version}` : '—'} />
-            {applied ? <Kv k="Основан на" cls={applied.modified ? 'sm-warn' : ''}
-                v={`«${known.find(p => p.key === applied.key)?.name ?? applied.key}» r${applied.revision}${applied.modified ? ', есть правки на машине' : ''}`} /> : null}
-            <div className="kv"><span className="k">Профили с сервера</span><span className="v">
+        <CPanel id="sec-profile" title="Профиль" desc="Настройки камер, зон и нейросети, которые действуют на машине."
+            foot={ready ? <button className="btn btn--sm btn--acc"
+                onClick={() => setAsking({ sha256: d.sha256, key: d.key, revision: d.revision, name: offered?.name ?? d.key })}>Применить r{d.revision}</button> : undefined}>
+            <div className="sm-ver">
+                <b>{profile.name || '—'}</b>{profile.version ? <span className="num muted">v{profile.version}</span> : null}
+                {profile.changed ? <span className="tag is-warn">изменён на машине</span> : profile.version ? <span className="tag is-ok">совпадает с v{profile.version}</span> : null}
+            </div>
+            {d?.state === 'conflict' ? <Flow tone="sm-err" icon="warn" end={(d.conflicts ?? []).join(', ') || undefined}>
+                Конфликт с правками на машине — профиль меняют в приложении машины</Flow>
+                : d ? <Flow tone={deliveryText('profile', d).tone} icon="layers" end={isProgress(d) && d.size ? `${percent(d)} %` : undefined}
+                    bar={isProgress(d) && d.size ? percent(d) : undefined}>
+                    {offered ? `«${offered.name}» ` : ''}r{d.revision}{d.version ? ` → v${d.version}` : ''}: {deliveryText('profile', d).text}</Flow> : null}
+            {d?.error && d.state !== 'waiting' && d.state !== 'error' && d.state !== 'conflict' ? <Flow tone="sm-warn" icon="warn">{d.error}</Flow> : null}
+            {applied ? <Flow tone={applied.modified ? 'sm-warn' : ''} icon="file">
+                Основан на «{known.find(p => p.key === applied.key)?.name ?? applied.key}» r{applied.revision}{applied.modified ? ', есть правки на машине' : ''}</Flow> : null}
+            <div className="sm-field"><span>Профили с сервера</span>
                 <Select value={mode} options={PROFILE_MODES.map(o => ({ value: o.value, label: o.label, hint: o.hint }))}
                     onChange={value => { if (value !== mode) void save('profile-mode', { mode: value }, 'Режим не изменён'); }}
-                    disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
-            </span></div>
+                    disabled={locked} className="sm-prof-sel" /></div>
             {mode !== 'off' ? <>
-                <div className="kv"><span className="k">Профиль</span><span className="v">
-                    <Select value={assigned} options={options} onChange={key => assign(key)} disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
-                </span></div>
-                {assigned ? <div className="kv"><span className="k">Ревизия</span><span className="v">
+                <div className="sm-field"><span>Назначен</span>
+                    <Select value={assigned} options={options} onChange={key => assign(key)} disabled={locked} className="sm-prof-sel" /></div>
+                {assigned ? <div className="sm-field"><span>Ревизия</span>
                     <Select value={pinned == null ? '' : String(pinned)} options={revisions} onChange={value => assign(assigned, value ? Number(value) : null)}
-                        disabled={saving || m.state === 'disabled'} className="sm-prof-sel" />
-                </span></div> : null}
-                {target && !allowed.length ? <Kv k="Доставка" cls="sm-warn"
-                    v={m.ver ? `нет ревизии, допустимой для версии системы ${m.ver}` : 'версия системы машины неизвестна: доставляются только ревизии без границ'} /> : null}
+                        disabled={locked} className="sm-prof-sel" /></div> : null}
+                {target && !allowed.length ? <span className="sm-warn sm-note">{m.ver ? `Нет ревизии, допустимой для версии системы ${m.ver}`
+                    : 'Версия системы машины неизвестна: доставляются только ревизии без границ'}</span> : null}
             </> : null}
-            {d ? <Kv k="Доставка" v={<><DeliveryCell what="profile" d={d} />{' '}
-                <span className="muted">{offered ? `«${offered.name}» ` : ''}r{d.revision}{d.version ? ` → v${d.version}` : ''}</span></>} /> : null}
-            {d?.state === 'conflict' ? <Kv k="Конфликт" cls="sm-err"
-                v={<>{(d.conflicts ?? []).join(', ') || 'правки на машине'}<span className="muted"> · профиль меняют в приложении машины</span></>} /> : null}
-            {d?.error && d.state !== 'waiting' && d.state !== 'error' && d.state !== 'conflict' ? <Kv k="Применение" cls="sm-warn" v={d.error} /> : null}
-            {ready ? <div style={{ paddingTop: 10 }}><button className="btn btn--sm btn--acc"
-                onClick={() => setAsking({ sha256: d.sha256, key: d.key, revision: d.revision, name: offered?.name ?? d.key })}>Применить r{d.revision}</button></div> : null}
+            {mode === 'apply' ? <span className={`sm-note ${m.install === false ? 'sm-warn' : 'muted'}`}>{m.install === false
+                ? 'Профили применяются без кнопки, но на машине установка с сервера запрещена: ревизии только доставляются.'
+                : 'Доставленная ревизия применяется сразу; если правки на машине расходятся с ней — ничего не меняется.'}</span> : null}
             {asking ? <InstallModal machines={[m]} what="profile" expected={{ sha256: asking.sha256, key: asking.key, revision: asking.revision }}
                 onClose={() => setAsking(null)} title={`Применить профиль «${asking.name}» r${asking.revision} на «${m.name}»?`} /> : null}
-        </Panel>
+        </CPanel>
     );
 }
 
-// Последние обнаружения машины — из журнала парка (C3): цвет класса и зона, полный список — на экране «Обнаружения»
-function DetectionsPanel({ m, day }: { m: Machine; day: number | null }) {
+// Последние обнаружения машины — из журнала парка (C3): кадр, время, класс; полный список — на экране «Обнаружения»
+function DetectionsPanel({ m }: { m: Machine }) {
     const navigate = useNavigate();
     const { updatedAt } = useFleet();
-    const loaded = useSerialLoad(`det:${m.id}`, () => api<{ items: FleetDetection[] }>(`/detections?machine=${m.id}&limit=8`).then(body => body.items), updatedAt);
+    const loaded = useSerialLoad(`det:${m.id}`, () => api<{ items: FleetDetection[] }>(`/detections?machine=${m.id}&limit=4`).then(body => body.items), updatedAt);
     const items = loaded.data;
     const [open, setOpen] = useState<FleetDetection | null>(null);
+    // Настройка машины в разделе «Удалённый доступ»: что и как она шлёт серверу
+    const frames = m.api.snapshot?.frames;
+    const framesText = !frames ? 'нет данных'
+        : !frames.enabled ? 'выключены на машине'
+            : `${FRAME_SIZE_TEXT[frames.size]}, ${frames.boxes ? 'рамка на машине' : 'рамку рисует портал'}`;
     return (
-        <Panel title="Обнаружения" end={`за сутки: ${day ?? 'нет данных'}`}>
-            <div className="sm-list">
-                {items === null ? <div className="sm-li muted">{loaded.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>
-                    : !items.length ? <div className="sm-li muted">Машина ещё не прислала обнаружений</div>
-                        : items.map(d => (
-                            <div key={`${d.id}:${d.started_at}`} className="sm-li sm-li-det">
-                                <FrameThumb d={d} onOpen={setOpen} />
-                                <span className="tm">{when(d.started_at)}</span>
-                                <span className="w"><span><ClassTag d={d} /> {d.zone ? <ZoneTag d={d} /> : null}</span>
-                                    <small>{d.camera}{d.lat != null && d.lon != null ? ` · ${crd(d.lat)}, ${crd(d.lon)}` : ''}</small></span>
-                            </div>
-                        ))}
-            </div>
-            <div style={{ paddingTop: 8 }}><button className="btn btn--sm btn--ghost" onClick={() => navigate('/detections')}>Все обнаружения парка</button></div>
+        <CPanel id="sec-det" title="Обнаружения" desc="Последние закрытые обнаружения этой машины." end={`за сутки: ${m.det.day ?? 'нет данных'}`}
+            foot={<button className="btn btn--sm" onClick={() => navigate('/detections')}><Icon name="eye" size={14} />Все обнаружения парка</button>}>
+            {items === null ? <span className="muted">{loaded.error ? 'Журнал не загрузился' : 'Загрузка…'}</span>
+                : !items.length ? <span className="muted">Машина ещё не прислала обнаружений</span>
+                    : <div className="sm-shots">{items.slice(0, 4).map(d => (
+                        <div key={`${d.id}:${d.started_at}`} className="sm-shot">
+                            <FrameThumb d={d} onOpen={setOpen} />
+                            <b>{when(d.started_at)} · {d.class}</b><span>{d.camera}</span>
+                        </div>
+                    ))}</div>}
+            <Rows rows={[['Картинки журнала', framesText, frames?.enabled ? '' : 'muted']]} />
             {open ? <FrameModal d={open} onClose={() => setOpen(null)} /> : null}
-        </Panel>
+        </CPanel>
+    );
+}
+
+// ── Вкладки карточки ──
+
+function StateTab({ m }: { m: Machine }) {
+    const navigate = useNavigate();
+    const s = m.api.snapshot;
+    const on = m.state === 'on';
+    const note = s?.position_note || m.api.identity.position_note;
+    const cams = s?.cameras ?? [];
+    const disks = s?.disks ?? [];
+    const badServices = (s?.services ?? []).filter(x => !x.ok);
+    return (
+        <div className="sm-cgrid">
+            <CPanel id="sec-hw" title="Оборудование" desc="Платы, камеры, диски и службы машины."
+                end={!on ? (m.api.snapshot_at ? `на ${when(m.api.snapshot_at)}` : undefined) : m.cams ? `видео ${m.cams.on} из ${m.cams.all}` : undefined}>
+                {m.boards.length ? <div className="sm-boards2">{m.boards.map(b => (
+                    <div key={b.name} className="sm-board"><Icon name="dev" size={15} /><b>{b.name}</b><span className="role">{b.role}</span>
+                        <span className={`st ${!on ? 'muted' : b.on ? 'sm-ok' : 'sm-err'}`}>{!on ? '—' : b.on ? 'на связи' : 'нет связи'}</span></div>
+                ))}</div> : <span className="muted">Плат в снимке нет</span>}
+                {cams.length ? <div className="sm-cams">{cams.map(c => (
+                    <div key={c.name} className={`sm-cam${!on || c.stream === null ? ' is-unk' : c.stream ? '' : ' is-lost'}`} title={c.stream === null ? 'неизвестно: плата не отвечает' : undefined}>
+                        <i className={`dot ${on && c.stream ? 'ok' : ''}`} /><span>{c.name}</span></div>
+                ))}</div> : null}
+                {disks.map((d, i) => (
+                    <div key={i} className="sm-cdisk" id={i ? undefined : 'sec-disk'}>
+                        <span>{d.volume}{disks.some(x => x.board !== d.board) ? ` · ${d.board}` : ''}{d.writing ? <span className="muted"> идёт запись</span> : null}</span>
+                        <span className={`num${d.used_pct >= 90 ? ' sm-warn' : ''}`}>{diskText(d.used_pct)}</span>
+                        <div className="bar sm"><i className={d.used_pct >= 90 ? 'is-warn' : ''} style={{ width: `${Math.min(100, d.used_pct)}%` }} /></div>
+                    </div>
+                ))}
+                <Rows rows={[['Службы', !s?.services.length ? 'нет данных' : badServices.length ? <span className="sm-err">{badServices.map(x => x.text || x.name).join('; ')}</span>
+                    : `все ${s.services.length} работают`, s?.services.length ? '' : 'muted']]} />
+            </CPanel>
+            <CPanel id="sec-pos" title="Положение" desc="Последняя точка GPS, которую прислала машина." className="is-fill"
+                foot={m.pos ? <button className="btn btn--sm" onClick={() => navigate('/map')}><Icon name="map" size={14} />На карте парка</button> : undefined}>
+                {m.pos ? <>
+                    <Suspense fallback={<div className="sm-cmap" />}><MiniMap lat={m.pos.lat} lon={m.pos.lon} stale={m.pos.stale} className="sm-cmap" /></Suspense>
+                    <Rows rows={[
+                        ['Координаты', <span className="num">{crd(m.pos.lat)}, {crd(m.pos.lon)}</span>],
+                        ['Получены', `${m.pos.age == null ? 'время неизвестно' : `${dur(m.pos.age)} назад`}${m.pos.stale ? ', устарели' : ''}`, m.pos.stale ? 'sm-warn' : ''],
+                        ['Источник', 'шлюз машины'],
+                    ]} />
+                </> : <Rows rows={[['Координаты', `не приходили${note ? `: ${note}` : ''}`, 'sm-warn']]} />}
+            </CPanel>
+            <DetectionsPanel m={m} />
+        </div>
+    );
+}
+
+function PassportTab({ m, onEdit }: { m: Machine; onEdit: () => void }) {
+    const { domain } = useFleet();
+    const on = m.state === 'on';
+    const id = m.api.identity.machine;
+    const edit = <button className="btn btn--sm" onClick={onEdit}><Icon name="pen" size={14} />Изменить</button>;
+    return (
+        <div className="sm-cgrid is-2">
+            <CPanel id="sec-card" title="Карточка машины" desc="Вид и номера ведутся на сервере и уходят в паспорт машины."
+                end={m.api.card?.pending ? <span className="sm-warn">ждёт машину</span> : undefined} foot={edit}>
+                <Rows rows={[...CARD_LABELS.map(([key, label]): [string, ReactNode] => {
+                    const passport = m.api.card?.pending ? m.api.card.passport[key] : id[key];
+                    return [label, <>{id[key] ? <span className={key === 'series' ? '' : 'num'}>{id[key]}</span> : <span className="muted">{key === 'imei' ? 'нет' : 'не заполнен'}</span>}
+                        {passport !== id[key] ? <span className="muted"> · в паспорте машины: {passport || 'пусто'}</span> : null}</>];
+                }), ['Имя хоста', <span className="num">{m.api.identity.host || '—'}</span>]]} />
+            </CPanel>
+            <CPanel id="sec-server" title="На сервере" desc="Как машина видна в портале." foot={edit}>
+                <Rows rows={[
+                    ['Организация', m.org || <span className="muted">не указана</span>],
+                    ['Адрес машины', machineAddress(m, domain)],
+                    ['Примечание', m.api.note || <span className="muted">нет</span>],
+                ]} />
+            </CPanel>
+            <CPanel id="sec-conn" title="Подключение" desc="Канал между машиной и сервером." end={on && m.ping != null ? `задержка ${m.ping} мс` : undefined}>
+                <Rows rows={[
+                    ['Состояние', on ? `на связи ${dur(m.link)}` : m.state === 'off' ? `нет связи ${m.api.last_seen_at ? dur(m.link) : ''}`.trim() : 'отключена на сервере', on ? 'sm-ok' : ''],
+                    ['Последний адрес', <span className="num">{m.ip || '—'}</span>],
+                    ['Туннель', on ? 'TLS, ключ подтверждён' : '—'],
+                    ...(m.api.connected_at ? [['Подключилась', when(m.api.connected_at)] as [string, ReactNode]] : []),
+                ]} />
+            </CPanel>
+            <CPanel id="sec-key" title="Ключ машины" desc="По нему сервер узнаёт машину.">
+                <Rows rows={[
+                    ['Отпечаток', <span className="sm-fp num" title={m.api.key_fp ?? ''}>{shortFp(m.api.key_fp)}</span>],
+                    ['Подтвердил', m.api.key_by && m.api.key_at ? `${date(m.api.key_at)}, ${m.api.key_by}` : <span className="muted">неизвестно</span>],
+                ]} />
+            </CPanel>
+        </div>
     );
 }
 
 // Журнал машины: результат привязан к машине; при частых событиях идёт одно чтение и одно повторное
 type Log = { id: number; items: AuditItem[] | null; error: boolean };
 
-function Columns({ m, log }: { m: Machine; log: Log }) {
-    const { domain } = useFleet();
-    const s = m.api.snapshot;
-    const on = m.state === 'on';
-    const id = m.api.identity.machine;
-    const note = s?.position_note || m.api.identity.position_note;
-    const disks = s?.disks ?? [];
-    const c1 = (
-        <>
-            <Panel title="Связь" end={on && m.ping != null ? `задержка ${m.ping} мс` : undefined}>
-                <Kv k="Состояние" cls={on ? 'sm-ok' : ''} v={on ? `на связи ${dur(m.link)}` : m.state === 'off' ? `нет связи ${m.api.last_seen_at ? dur(m.link) : ''}`.trim() : 'отключена на сервере'} />
-                <Kv k="Последний адрес" v={m.ip || '—'} />
-                <Kv k="Туннель" v={on ? 'TLS, ключ подтверждён' : '—'} />
-                {m.api.connected_at ? <Kv k="Подключилась" v={when(m.api.connected_at)} /> : null}
-            </Panel>
-            <Panel title="Карточка машины" end={m.api.card?.pending ? <span className="sm-warn">ждёт машину</span> : 'на сервере'}>
-                {CARD_LABELS.map(([key, label]) => {
-                    const passport = m.api.card?.pending ? m.api.card.passport[key] : id[key];
+function LogTab({ m, log }: { m: Machine; log: Log }) {
+    return (
+        <CPanel id="sec-log" title="Журнал действий" desc="Кто и что делал с машиной через сервер.">
+            <div className="sm-log">
+                {log.id !== m.id || log.items === null ? <span className="muted">{log.error ? 'Журнал не загрузился' : 'Загрузка…'}</span>
+                    : log.items.length
+                        ? log.items.map(a => <div key={a.id}><span className="tm">{when(a.at)}</span><span className="who">{a.server ? 'сервер' : a.actor}</span><span>{auditText(a)}</span></div>)
+                        : <span className="muted">Записей нет</span>}
+                {log.id === m.id && log.items !== null && log.error ? <span className="sm-warn">Журнал не обновился, показана прежняя выдача</span> : null}
+            </div>
+        </CPanel>
+    );
+}
+
+type TabKey = 'state' | 'soft' | 'passport' | 'log';
+const TABS: [TabKey, string][] = [['state', 'Состояние'], ['soft', 'Программа и профиль'], ['passport', 'Паспорт и доступ'], ['log', 'Журнал']];
+// Место гирлянды — вкладка и панель, к которой ведёт чип паспорта и «Подробнее» в «Требует внимания»
+const SLOT_TAB: Record<SlotKey, TabKey> = { boards: 'state', video: 'state', services: 'state', disk: 'state', pos: 'state', profile: 'soft', release: 'soft', card: 'passport' };
+const SLOT_PANEL: Record<SlotKey, string> = { boards: 'sec-hw', video: 'sec-hw', services: 'sec-hw', disk: 'sec-disk', pos: 'sec-pos', profile: 'sec-profile', release: 'sec-release', card: 'sec-card' };
+
+// ── Паспорт: главное о машине одним взглядом ──
+
+function Hero({ m, onMenu, onSsh, onGo }: { m: Machine; onMenu: (el: HTMLElement) => void; onSsh: () => void; onGo: (key: SlotKey) => void }) {
+    const { domain, reload } = useFleet();
+    const toast = useToast();
+    const open = useOpenMachine();
+    const why = unknownWhy(m);
+    const v = m.api.version;
+    const offer = m.api.release;
+    const newer = offer && !offer.missing && compareReleases(m.ver, offer.tag) < 0 ? offer : null;
+    const rd = m.api.delivery?.release;
+    const pd = m.api.delivery?.profile;
+    const pos = m.pos;
+    const note = m.api.snapshot?.position_note || m.api.identity.position_note;
+    const verNote: [string, string] = v?.recalled != null ? ['выпуск отозван', 'is-err']
+        : newer ? [`есть ${versionText(newer.tag, newer.version)}${rd && isProgress(rd) && rd.size ? ` · ${percent(rd)} %` : ''}`, 'is-acc']
+            : v?.prev ? [`предыдущая ${versionText(v.prev, v.prev_number)}`, ''] : ['', ''];
+    const profNote: [string, string] = pd?.state === 'conflict' ? ['конфликт с правками на машине', 'is-err']
+        : m.profile.changed ? ['изменён на машине', 'is-warn'] : m.profile.version ? ['совпадает с сервером', ''] : ['', ''];
+    const cls = m.state === 'off' ? ' is-off' : m.state === 'disabled' ? ' is-dis' : '';
+    return (
+        <section className={`sm-hero${cls}`}>
+            <i className="sm-hero-art" style={{ backgroundImage: `url(${artFor(m)})` }} />
+            <div className="sm-hero-top">
+                <div className="sm-hero-link"><i className={`sm-link ${m.state}`} /><LinkText m={m} />
+                    {m.state === 'on' && m.ping != null ? <><span className="sep">·</span>задержка <span className="num muted">{m.ping} мс</span></> : null}</div>
+                <div className="sm-hero-name">
+                    <Title m={m} as="h1" />
+                    <div className="sm-hero-acts">
+                        {m.state === 'disabled'
+                            ? <button className="btn btn--sm btn--ok" onClick={() => void toggleMachine(m, reload, toast)}>Включить</button>
+                            : <button className="btn btn--sm btn--acc" disabled={m.state !== 'on'} onClick={() => void open(m)}><Icon name="full" size={14} />Открыть машину</button>}
+                        <button className="btn btn--sm" disabled={m.state === 'disabled'} onClick={onSsh}><Icon name="link" size={14} />SSH</button>
+                        <button className="icon-btn" aria-label="Ещё действия" aria-haspopup="menu" onClick={e => onMenu(e.currentTarget)}><Icon name="dots" size={16} /></button>
+                    </div>
+                </div>
+                <p className="sm-hero-sub">{[m.org, machineAddress(m, domain)].filter(Boolean).join(' · ')}</p>
+            </div>
+            <dl className="sm-stats">
+                <div><dt>Положение</dt><dd className="num">{pos ? `${crd(pos.lat)}, ${crd(pos.lon)}` : 'нет'}</dd>
+                    <small className={!pos || pos.stale ? 'is-warn' : ''}>{!pos ? note || 'координаты не приходили' : pos.age == null ? 'время точки неизвестно' : `точка ${dur(pos.age)} назад`}</small></div>
+                <div><dt>Профиль</dt><dd>{m.profile.name || 'нет'}{m.profile.version ? <span className="num muted"> v{m.profile.version}</span> : null}</dd>
+                    <small className={profNote[1]}>{profNote[0]}</small></div>
+                <div><dt>Версия</dt><dd className="num" title={m.ver}>{m.ver ? versionText(m.ver, v?.number) : '—'}</dd><small className={verNote[1]}>{verNote[0]}</small></div>
+                <div><dt>Обнаружения за сутки</dt><dd className="num">{m.det.day ?? '—'}</dd><small>{m.det.last[0] ? `последнее ${m.det.last[0].t}` : ''}</small></div>
+            </dl>
+            <div className="sm-chips">
+                {garland(m).map(x => {
+                    const tip = `${x.title}\n${(why ?? x.lines).join('\n')}`;
                     return (
-                        <Kv key={key} k={label} v={<>
-                            {id[key] || <span className="muted">{key === 'imei' ? 'нет' : 'не заполнен'}</span>}
-                            {passport !== id[key] ? <span className="muted"> · в паспорте машины: {passport || 'пусто'}</span> : null}
-                        </>} />
+                        <button key={x.key} className={`sm-chip${!why && x.tone ? ` is-${x.tone}` : ''}`} data-tip={tip} aria-label={tip.replace(/\n/g, '. ')} onClick={() => onGo(x.key)}>
+                            <span className="orb"><Icon name={x.icon} size={12} /></span>{x.title}<span className="v">{why ? '—' : x.short}</span>
+                        </button>
                     );
                 })}
-                <Kv k="Имя хоста" v={m.api.identity.host || '—'} />
-            </Panel>
-            <Panel title="На сервере">
-                <Kv k="Организация" v={m.org || <span className="muted">не указана</span>} />
-                <Kv k="Адрес машины" v={machineAddress(m, domain)} />
-                <Kv k="Примечание" v={m.api.note || <span className="muted">нет</span>} />
-            </Panel>
-            <Panel title="Ключ машины">
-                <Kv k="Отпечаток" v={<span className="sm-fp" title={m.api.key_fp ?? ''}>{shortFp(m.api.key_fp)}</span>} />
-                <Kv k="Подтвердил" v={m.api.key_by && m.api.key_at ? `${date(m.api.key_at)}, ${m.api.key_by}` : <span className="muted">неизвестно</span>} />
-            </Panel>
-        </>
+            </div>
+        </section>
     );
-    const c2 = (
-        <>
-            <Panel title="Положение" extra={m.pos ? <Suspense fallback={<div className="sm-mini" />}><MiniMap lat={m.pos.lat} lon={m.pos.lon} stale={m.pos.stale} /></Suspense> : null}>
-                {m.pos ? <>
-                    <Kv k="Координаты" v={`${crd(m.pos.lat)}, ${crd(m.pos.lon)}`} />
-                    <Kv k="Получены" cls={m.pos.stale ? 'sm-warn' : ''}
-                        v={`${m.pos.age == null ? 'время неизвестно' : `${dur(m.pos.age)} назад`}${m.pos.stale ? ', устарели' : ''}`} />
-                    <Kv k="Источник" v="шлюз" />
-                </> : <Kv k="Координаты" cls="sm-warn" v={`не приходили${note ? `: ${note}` : ''}`} />}
-            </Panel>
-            <Panel title="Система" end={m.ver ? versionText(m.ver, m.api.version?.number) : undefined}>
-                {m.boards.length ? (
-                    <table className="sm-boards"><tbody>
-                        {m.boards.map(b => (
-                            <tr key={b.name}><td><b>{b.name}</b></td><td>{b.role}</td><td className={`r ${!on ? 'muted' : b.on ? 'sm-ok' : 'sm-err'}`}>{!on ? '—' : b.on ? 'на связи' : 'нет связи'}</td></tr>
-                        ))}
-                    </tbody></table>
-                ) : null}
-                <Kv k="Видеопотоки" cls={m.cams?.lost.length ? 'sm-err' : ''} v={m.cams
-                    ? `${m.cams.on}/${m.cams.all}${m.cams.all - m.cams.on - m.cams.lost.length > 0 ? `, неизвестно: ${m.cams.all - m.cams.on - m.cams.lost.length}` : ''}`
-                    : <Unknown />} />
-                {m.cams?.lost.length ? <div className="sm-li"><span className="w sm-err">нет потока: {m.cams.lost.join(', ')}</span></div> : null}
-                {disks.length ? disks.map((d, i) => (
-                    <Kv key={i} k={i ? '' : 'Диск'} cls={d.used_pct >= 90 ? 'sm-warn' : ''}
-                        v={`${diskText(d.used_pct)}, ${d.volume}${disks.some(x => x.board !== d.board) ? ` (${d.board})` : ''}${d.writing ? ', запись' : ''}`} />
-                )) : <Kv k="Диск" v={<Unknown />} />}
-                {s?.services.filter(x => !x.ok).map((x, i) => <div key={i} className="sm-li"><span className="w sm-err">{x.text}</span></div>)}
-            </Panel>
-            <ProfilePanel m={m} />
-        </>
+}
+
+// ── Требует внимания: проблема и действие рядом ──
+
+function Item({ tone, icon, title, text, children }: { tone: string; icon: IconName; title: ReactNode; text?: ReactNode; children?: ReactNode }) {
+    return (
+        <div className={`sm-item is-${tone}`}>
+            <span className="orb"><Icon name={icon} size={15} /></span>
+            <div className="t"><b>{title}</b>{text ? <small>{text}</small> : null}</div>
+            {children}
+        </div>
     );
-    const day = m.det.day;
-    const c3 = (
-        <>
-            <DetectionsPanel m={m} day={day} />
-            <UpdatesPanel m={m} />
-            <DirectPanel m={m} />
-            <Panel title="Журнал действий">
-                <div className="sm-list">
-                    {log.id !== m.id || log.items === null ? <div className="sm-li muted">{log.error ? 'Журнал не загрузился' : 'Загрузка…'}</div>
-                        : log.items.length
-                            ? log.items.slice(0, 12).map(a => <div key={a.id} className="sm-li"><span className="tm">{when(a.at)}</span><span className="w">{a.server ? '' : `${a.actor}: `}{auditText(a)}</span></div>)
-                            : <div className="sm-li muted">Записей нет</div>}
-                    {log.id === m.id && log.items !== null && log.error ? <div className="sm-li sm-warn">Журнал не обновился, показана прежняя выдача</div> : null}
-                </div>
-            </Panel>
-        </>
-    );
-    return <div className="sm-cols"><div className="sm-col">{c1}</div><div className="sm-col">{c2}</div><div className="sm-col">{c3}</div></div>;
+}
+
+function Attention({ m, failedOpen, onGo }: { m: Machine; failedOpen: boolean; onGo: (key: SlotKey) => void }) {
+    const { reload } = useFleet();
+    const toast = useToast();
+    const open = useOpenMachine();
+    const why = unknownWhy(m);
+    const items: ReactNode[] = [];
+    if (m.state === 'off') items.push(<Item key="off" tone="info" icon="clock" title={`${failedOpen ? 'Машина не открылась. ' : ''}Нет связи${m.api.last_seen_at ? ` ${dur(m.link)}` : ''}`}
+        text={m.api.snapshot_at ? `Ниже — последний снимок состояния от ${when(m.api.snapshot_at)}. Машина подключится сама, когда появится сеть.` : 'Снимков состояния ещё не было.'} />);
+    if (m.state === 'disabled') items.push(<Item key="dis" tone="info" icon="lock" title="Карточка отключена на сервере"
+        text="Машина получает отказ при подключении. Данные — на момент отключения.">
+        <button className="btn btn--sm btn--ok" onClick={() => void toggleMachine(m, reload, toast)}>Включить</button></Item>);
+    if (m.state === 'on' && failedOpen) items.push(<Item key="open" tone="err" icon="warn" title="Машина не открылась" text="Она на связи, но её приложение не ответило.">
+        <button className="btn btn--sm" onClick={() => void open(m)}>Открыть ещё раз</button></Item>);
+    if (m.api.card?.request) items.push(<CardRequest key="req" m={m} />);
+    // Горящие места гирлянды (кроме карточки — у неё свой запрос с ответом)
+    if (!why) for (const x of garland(m)) {
+        if (x.key === 'card' || (x.tone !== 'err' && x.tone !== 'warn')) continue;
+        items.push(<Item key={x.key} tone={x.tone} icon={x.icon} title={x.lines[0]} text={x.lines.length > 1 ? x.lines.slice(1).join('; ') : x.title}>
+            <button className="btn btn--sm" onClick={() => onGo(x.key)}>Подробнее</button></Item>);
+    }
+    if (!items.length) return null;
+    return <section className="sm-attn"><h2>Требует внимания <span className="n">{items.length}</span></h2>{items}</section>;
 }
 
 export function Card() {
@@ -702,7 +817,6 @@ export function Card() {
     const [search, setSearch] = useSearchParams();
     const navigate = useNavigate();
     const toast = useToast();
-    const open = useOpenMachine();
     const id = Number(params.id);
     const m = machines.find(x => x.id === id);
     const loaded_log = useSerialLoad(String(id), () => api<{ items: AuditItem[] }>(`/audit?machine=${id}&limit=50`).then(body => body.items), updatedAt);
@@ -711,10 +825,22 @@ export function Card() {
     // Сюда приводит переход на машину, которая не ответила (входной прокси сервера)
     const failedOpen = search.get('open') === 'failed';
     const close = () => setSearch({}, { replace: true });
+    const [tab, setTab] = useState<TabKey>('state');
+    const [menu, setMenu] = useState<HTMLElement | null>(null);
     const { setCrumb } = usePortal();
-    // Хлебные крошки: «Машины › название карточки»
-    useEffect(() => { setCrumb(m?.name); }, [m?.name, setCrumb]);
+    const title = m ? machineTitle(m) : undefined;
+    // Хлебные крошки: «Машины › имя машины»
+    useEffect(() => { setCrumb(title); }, [title, setCrumb]);
     useEffect(() => () => setCrumb(undefined), [setCrumb]);
+    // Чип паспорта и «Подробнее» ведут к вкладке и панели; панель коротко подсвечивается
+    const go = (key: SlotKey) => {
+        setTab(SLOT_TAB[key]);
+        requestAnimationFrame(() => {
+            const el = document.getElementById(SLOT_PANEL[key]);
+            el?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+            animate(el, [{ boxShadow: '0 0 0 2px var(--acc)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1200, delay: 250 });
+        });
+    };
     if (!m) {
         return (
             <section className="screen"><div className="sm-scroll">
@@ -728,53 +854,45 @@ export function Card() {
             </div></section>
         );
     }
-    const snapshotAt = m.api.snapshot_at;
+    // Точка на вкладке — самый тревожный горящий огонёк её мест
+    const lit = unknownWhy(m) ? [] : garland(m).filter(x => x.tone === 'err' || x.tone === 'warn');
+    const mark = (t: TabKey) => lit.filter(x => SLOT_TAB[x.key] === t).reduce<string>((top, x) => (top === 'err' ? top : x.tone ?? top), '');
     return (
         <section className="screen">
-            <div className="sm-head">
-                <button className="back" onClick={() => navigate('/machines')}><Icon name="chev" size={12} />Машины</button>
-                <i className={`dot ${dotTone(m)}`} />
-                <div className="nm"><b>{m.name}</b><small className="seps">{m.series ? <span>{m.series}</span> : null}{m.serial ? <span>№ {m.serial}</span> : null}{m.org ? <span>{m.org}</span> : null}</small></div>
-                <HeadVersion m={m} />
-                <div className="acts">
-                    <button className="btn btn--acc" disabled={m.state !== 'on'} onClick={() => void open(m)}>Открыть машину</button>
-                    <button className="btn" disabled={m.state === 'disabled'} onClick={() => setSearch({ ssh: '1' }, { replace: true })}>SSH</button>
-                    <button className="btn" onClick={() => setSearch({ edit: '1' }, { replace: true })}>Изменить</button>
-                    {m.state === 'disabled'
-                        ? <button className="btn btn--ok" onClick={() => void toggleMachine(m, reload, toast)}>Включить</button>
-                        : <button className="btn" onClick={() => void toggleMachine(m, reload, toast)}>Отключить</button>}
-                    <button className="btn btn--ghost sm-err" onClick={() => setSearch({ delete: '1' }, { replace: true })}><Icon name="trash" size={15} />Удалить</button>
-                </div>
-            </div>
             <div className={`sm-with-drawer${mode === 'edit' ? ' has-dr' : ''}`}>
                 <div className={`sm-scroll${error || stale ? ' sm-stale' : ''}`}>
-                    {error || stale ? (
-                        <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />
-                            Данные не обновляются{updatedAt ? `, показаны на ${when(updatedAt)}` : ''}.
-                            <button className="btn btn--sm" onClick={() => void reload()}>Повторить</button>
-                        </div>
-                    ) : null}
-                    {m.state === 'disabled' ? (
-                        <div className="banner" style={{ marginBottom: 14 }}><Icon name="lock" size={15} />
-                            Карточка отключена. Машина получает отказ при подключении. Данные — на момент отключения.
-                        </div>
-                    ) : m.state === 'off' ? (
-                        <div className="banner is-info" style={{ marginBottom: 14 }}><Icon name="clock" size={15} />
-                            {failedOpen ? 'Машина не открылась. ' : ''}
-                            Нет связи{m.api.last_seen_at ? ` ${dur(m.link)}` : ''}.{snapshotAt ? ` Ниже последний снимок состояния от ${when(snapshotAt)}.` : ' Снимков состояния ещё не было.'}
-                        </div>
-                    ) : failedOpen ? (
-                        <div className="banner is-err" style={{ marginBottom: 14 }}><Icon name="warn" size={15} />
-                            Машина не открылась: она на связи, но её приложение не ответило.
-                            <button className="btn btn--sm" onClick={() => void open(m)}>Открыть ещё раз</button>
-                        </div>
-                    ) : null}
-                    <CardRequest m={m} />
-                    <ProbTags m={m} style={{ padding: '0 0 14px' }} />
-                    <Columns m={m} log={log} />
+                    <div className="sm-cpage">
+                        {error || stale ? (
+                            <div className="banner is-err"><Icon name="warn" size={15} />
+                                Данные не обновляются{updatedAt ? `, показаны на ${when(updatedAt)}` : ''}.
+                                <button className="btn btn--sm" onClick={() => void reload()}>Повторить</button>
+                            </div>
+                        ) : null}
+                        <Hero m={m} onMenu={setMenu} onSsh={() => setSearch({ ssh: '1' }, { replace: true })} onGo={go} />
+                        <Attention m={m} failedOpen={failedOpen} onGo={go} />
+                        <nav className="subnav sm-tabs" role="tablist">
+                            {TABS.map(([key, label]) => (
+                                <button key={key} role="tab" aria-selected={tab === key} className={`sub${tab === key ? ' is-on' : ''}`} onClick={() => setTab(key)}>
+                                    {label}{mark(key) ? <i className={`sm-tab-dot is-${mark(key)}`} /> : null}
+                                </button>
+                            ))}
+                        </nav>
+                        {tab === 'state' ? <StateTab m={m} />
+                            : tab === 'soft' ? <div className="sm-cgrid is-2"><ReleasePanel m={m} /><ProfilePanel m={m} /><DirectStrip m={m} /></div>
+                                : tab === 'passport' ? <PassportTab m={m} onEdit={() => setSearch({ edit: '1' }, { replace: true })} />
+                                    : <LogTab m={m} log={log} />}
+                    </div>
                 </div>
                 {mode === 'edit' ? <EditDrawer key={m.id} m={m} onClose={close} /> : null}
             </div>
+            {menu ? (
+                <Pop anchor={menu} onClose={() => setMenu(null)}>
+                    <button onClick={() => setSearch({ edit: '1' }, { replace: true })}><Icon name="pen" size={14} />Изменить карточку</button>
+                    <button onClick={() => void toggleMachine(m, reload, toast)}><Icon name="lock" size={14} />{m.state === 'disabled' ? 'Включить' : 'Отключить'}</button>
+                    <div className="sep" />
+                    <button className="is-err" onClick={() => setSearch({ delete: '1' }, { replace: true })}><Icon name="trash" size={14} />Удалить</button>
+                </Pop>
+            ) : null}
             {mode === 'delete' ? <DeleteModal key={m.id} m={m} onClose={close} /> : null}
             {mode === 'ssh' ? <SshModal key={m.id} m={m} onClose={close} /> : null}
         </section>

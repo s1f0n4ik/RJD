@@ -29,18 +29,26 @@
 .sm-pop .sep{height:1px;background:var(--line);margin:5px 0}
 .sm-pop button.is-err{color:var(--err)}
 
-/* ── Экран машин без верхней планки (макет .most/previews/fleet-cards) ── */
-.sm-park>.sm-scroll{padding:78px 24px 32px}
-/* Парящие островки: плитки уходят под них при прокрутке. Портал открывают в браузере администратора, не на плате:
-   backdrop-filter здесь допустим */
-.sm-float{position:absolute;z-index:5;top:16px;left:24px;right:30px;display:flex;align-items:center;gap:10px;pointer-events:none}
+/* ── Парящая шапка всех разделов вместо планки (макет .most/previews/fleet-cards) ── */
+/* Содержимое начинается под островками и при прокрутке уходит под них; шторка справа — тоже под ними */
+.stage>.screen>.sm-scroll,.stage>.screen>.sm-with-drawer>.sm-scroll{padding-top:80px}
+.sm-with-drawer>.sm-drawer{margin-top:76px;border-top:1px solid var(--line);border-top-left-radius:var(--r-lg)}
+/* Островки — стекло. Портал открывают в браузере администратора, не на плате: backdrop-filter здесь допустим */
+.sm-float{position:absolute;z-index:20;top:16px;left:24px;right:30px;display:flex;align-items:center;gap:10px;pointer-events:none}
 .sm-float>*{pointer-events:auto}
 .sm-float>.spacer{flex:1;pointer-events:none}
-.sm-isle{display:flex;align-items:center;gap:6px;padding:5px;border-radius:12px;
+.sm-isle{display:flex;align-items:center;gap:6px;min-height:48px;padding:5px;border-radius:12px;
   background:rgba(36,40,48,.72);border:1px solid rgba(81,86,96,.7);
   box-shadow:0 12px 32px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.05);
   -webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)}
-.sm-park.is-scrolled .sm-isle{background:rgba(26,30,38,.82)}
+.stage.is-scrolled .sm-isle{background:rgba(26,30,38,.82)}
+.sm-crumbs{gap:8px;padding:5px 16px;font-size:13.5px;white-space:nowrap}
+.sm-crumbs .up{color:var(--fg-3)}
+.sm-crumbs .cur{font-weight:600}
+.sm-crumbs .ico{color:var(--fg-3)}
+/* Карта под островками: масштаб — ниже шапки, подпись OpenStreetMap — тихо в легенде */
+.sm-map .maplibregl-ctrl-top-right{top:68px}
+.sm-legend .sm-osm{padding-left:12px;border-left:1px solid var(--line);color:var(--fg-3);font-size:10.5px}
 .sm-isle .sm-search{height:36px;min-width:300px;flex:0 1 380px;background:rgba(17,20,26,.55);border-color:transparent}
 .sm-isle .sm-search:focus-within{border-color:var(--acc-dim)}
 .sm-isle .sm-fbtn{background:transparent;border-color:transparent}
@@ -208,20 +216,7 @@
 .sm-pp-f{display:flex;gap:8px;padding:10px 13px;border-top:1px solid var(--line)}
 
 /* ── Карточка машины: страница ── */
-.sm-head{display:flex;align-items:center;gap:14px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--surface)}
-.sm-head .back{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--fg-3)}
-.sm-head .back:hover{color:var(--fg)}
-.sm-head .back .ico{transform:rotate(180deg)}
-.sm-head .nm{display:flex;flex-direction:column;gap:3px;min-width:0}
-.sm-head .nm b{font-size:17px;font-weight:650;letter-spacing:-.01em}
-.sm-head .nm small{font-size:12px;color:var(--fg-3)}
-.sm-head .acts{margin-left:auto;display:flex;gap:8px}
 /* Версия машины в шапке: номер выпуска, отзыв или новый релиз, предыдущая */
-.sm-head .ver{display:flex;flex-direction:column;gap:3px;padding-left:14px;border-left:1px solid var(--line);min-width:0}
-.sm-head .ver small{font-size:11.5px;color:var(--fg-3)}
-.sm-head .ver .row{display:flex;align-items:center;gap:8px}
-.sm-head .ver b{font-size:15px;font-weight:650}
-.sm-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
 .sm-col{display:flex;flex-direction:column;gap:14px;min-width:0}
 .sm-panel{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);min-width:0;overflow:hidden}
 .sm-with-drawer.has-dr .c-hide{display:none}
@@ -239,11 +234,6 @@
 .sm-li .w{flex:1;min-width:0}
 .sm-li .w b{color:var(--fg);font-weight:500}
 .sm-li .w small{display:block;font-size:11px;color:var(--fg-3)}
-.sm-boards{width:100%;border-collapse:collapse;font-size:12px}
-.sm-boards td{padding:7px 0;border-bottom:1px solid var(--line);color:var(--fg-2)}
-.sm-boards tr:last-child td{border-bottom:none}
-.sm-boards td.r{text-align:right;font-family:var(--mono);font-size:11.5px}
-.sm-boards td b{color:var(--fg);font-weight:500}
 
 /* ── Заявки ── */
 .sm-code{font-family:var(--mono);font-size:15px;font-weight:600;letter-spacing:.12em;color:var(--fg)}
@@ -281,7 +271,6 @@
 
 
 /* ── Строка поиска и меню фильтра ── */
-.sm-bar{gap:10px}
 .sm-search{flex:0 1 440px;min-width:280px}
 .sm-search .sm-fld-in{flex:1;width:auto;min-width:0}
 .sm-search:focus-within{border-color:var(--acc-dim)}
@@ -347,8 +336,9 @@
 
 /* Подпись карты и кнопка «i» — в тёмной теме портала (стили MapLibre грузятся позже: селекторы с запасом специфичности) */
 .sm-map .maplibregl-ctrl.maplibregl-ctrl-attrib,.sm-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact,
-.sm-mini .maplibregl-ctrl.maplibregl-ctrl-attrib,.sm-mini .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact{background-color:rgba(26,30,38,.88);color:var(--fg-3);border:1px solid var(--line)}
-.sm-map .maplibregl-ctrl.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button,.sm-mini .maplibregl-ctrl.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button{filter:invert(.85);background-color:transparent}
+.sm-mini .maplibregl-ctrl.maplibregl-ctrl-attrib,.sm-mini .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact,
+.sm-cmap .maplibregl-ctrl.maplibregl-ctrl-attrib,.sm-cmap .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact{background-color:rgba(26,30,38,.88);color:var(--fg-3);border:1px solid var(--line)}
+.sm-map .maplibregl-ctrl.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button,.sm-mini .maplibregl-ctrl.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button,.sm-cmap .maplibregl-ctrl.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button{filter:invert(.85);background-color:transparent}
 /* Журнал действий: заголовок в одну строку, выбор машины фиксированной ширины */
 .sm-panel-h h3{white-space:nowrap}
 .sm-panel-h .sm-audit-sel{width:240px;flex:none}
@@ -371,8 +361,156 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 .sm-pp-list .row-item{width:100%}
 /* Колонки карточки перестраиваются по ширине области (узкое окно, открытая шторка): значения не ломаются по буквам */
 .sm-with-drawer>.sm-scroll{container-type:inline-size}
-@container (max-width: 1000px){.sm-cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@container (max-width: 640px){.sm-cols{grid-template-columns:minmax(0,1fr)}}
+
+/* ── Большая карточка (макет .most/previews/machine-card) ── */
+.sm-cpage{display:flex;flex-direction:column;gap:16px}
+/* Паспорт: главное о машине одним взглядом */
+.sm-hero{position:relative;overflow:hidden;border:1px solid var(--line);border-radius:16px;
+  background:radial-gradient(70% 120% at 88% 40%,#2f3540 0,rgba(47,53,64,0) 70%),linear-gradient(180deg,#262a33,var(--panel))}
+.sm-hero.is-dis{background:repeating-linear-gradient(45deg,rgba(135,140,151,.05) 0 7px,var(--panel) 7px 14px)}
+/* Машина справа, передом влево к тексту; низ тает над гирляндой */
+.sm-hero-art{position:absolute;right:16px;top:20px;width:min(380px,32%);aspect-ratio:1200/680;pointer-events:none;background:center/contain no-repeat;
+  -webkit-mask-image:linear-gradient(180deg,#000 75%,transparent 100%);mask-image:linear-gradient(180deg,#000 75%,transparent 100%)}
+.sm-hero.is-off .sm-hero-art{filter:grayscale(1) brightness(.75);opacity:.5}
+.sm-hero.is-dis .sm-hero-art{filter:grayscale(1) brightness(.6);opacity:.3}
+.sm-hero-top{position:relative;padding:22px 24px 0}
+.sm-hero-link{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg-2)}
+.sm-hero-link .sm-link{margin:0}
+.sm-hero-link .sep{color:var(--line-hi)}
+/* Имя и действия — одной строкой: что за машина и что с ней сделать */
+.sm-hero-name{display:flex;align-items:center;gap:20px;flex-wrap:wrap;margin-top:8px;max-width:68%}
+.sm-hero-name h1{font-size:30px;font-weight:700;letter-spacing:-.02em;line-height:1.1;text-shadow:0 2px 6px rgba(17,20,26,.8)}
+.sm-hero-name h1 .no{margin-left:12px;font-family:var(--mono);font-size:24px;font-weight:500;color:var(--fg-2);letter-spacing:0}
+.sm-hero-acts{display:flex;gap:8px}
+.sm-hero-acts .icon-btn{background:var(--panel-2);border-color:var(--line-hi)}
+.sm-hero-sub{margin-top:6px;font-size:13px;color:var(--fg-3)}
+.sm-stats{position:relative;display:grid;grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,1fr));gap:18px;max-width:68%;padding:26px 24px 30px}
+.sm-stats>div{min-width:0;padding-left:14px;border-left:1px solid var(--line)}
+.sm-stats dt{font-size:11.5px;color:var(--fg-3)}
+.sm-stats dd{margin-top:4px;font-size:16px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-stats dd.num{font-size:14px;font-weight:500}
+.sm-stats small{display:block;margin-top:3px;font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-stats small.is-warn{color:var(--warn)}
+.sm-stats small.is-acc{color:var(--acc)}
+.sm-stats small.is-err{color:var(--err)}
+/* Гирлянда паспорта: те же места, что на плитке, с подписью и значением; нажатие ведёт к панели */
+.sm-chips{position:relative;display:flex;flex-wrap:wrap;gap:6px;padding:12px 24px 14px;border-top:1px solid var(--line);background:rgba(26,30,38,.7);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.sm-chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 5px;border-radius:16px;border:1px solid var(--line);color:var(--fg-2);font-size:12px;white-space:nowrap;transition:var(--tr-ui)}
+.sm-chip .orb{width:21px;height:21px;display:grid;place-items:center;border-radius:50%;border:1px solid var(--line);color:var(--fg-3)}
+.sm-chip .v{color:var(--fg-3);font-family:var(--mono);font-size:11.5px}
+.sm-chip:hover,.sm-chip:focus-visible{border-color:var(--line-hi);color:var(--fg)}
+.sm-chip.is-err{border-color:var(--err-edge);color:var(--fg)}
+.sm-chip.is-err .orb{background:var(--err-bg);border-color:var(--err-edge);color:var(--err);box-shadow:0 0 10px rgba(246,103,115,.4)}
+.sm-chip.is-err .v{color:var(--err)}
+.sm-chip.is-warn{border-color:var(--warn-edge);color:var(--fg)}
+.sm-chip.is-warn .orb{background:rgba(237,188,81,.14);border-color:var(--warn-edge);color:var(--warn);box-shadow:0 0 10px rgba(237,188,81,.3)}
+.sm-chip.is-warn .v{color:var(--warn)}
+.sm-chip.is-acc{border-color:var(--acc-edge);color:var(--fg)}
+.sm-chip.is-acc .orb{background:var(--acc-bg);border-color:var(--acc-edge);color:var(--acc);box-shadow:0 0 10px rgba(var(--acc-rgb),.3)}
+.sm-chip.is-acc .v{color:var(--acc)}
+.sm-hero.is-off .sm-chip,.sm-hero.is-dis .sm-chip{opacity:.45}
+
+/* Требует внимания: проблема и действие рядом */
+.sm-attn{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);overflow:hidden}
+.sm-attn>h2{display:flex;align-items:center;gap:8px;padding:12px 16px;font-size:13px;font-weight:600;border-bottom:1px solid var(--line)}
+.sm-attn>h2 .n{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.sm-item{display:flex;align-items:center;gap:14px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.sm-item:last-child{border-bottom:none}
+.sm-item>.orb{flex:0 0 30px;width:30px;height:30px;display:grid;place-items:center;border-radius:50%}
+.sm-item.is-err>.orb{background:var(--err-bg);color:var(--err)}
+.sm-item.is-warn>.orb{background:rgba(237,188,81,.14);color:var(--warn)}
+.sm-item.is-info>.orb{background:var(--panel-2);color:var(--fg-2)}
+.sm-item .t{flex:1;min-width:0}
+.sm-item .t b{display:block;font-size:13.5px;font-weight:600}
+.sm-item .t small{display:block;margin-top:2px;font-size:12.5px;color:var(--fg-3)}
+.sm-item .t small b{display:inline;font-size:inherit;font-weight:600;color:var(--fg)}
+.sm-item .btn{flex:none}
+
+/* Вкладки и сетка панелей: панели ряда — одной высоты, ряды — на всю ширину */
+.sm-tabs{align-self:flex-start}
+.sm-tab-dot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-left:7px}
+.sm-tab-dot.is-err{background:var(--err);box-shadow:0 0 6px var(--err)}
+.sm-tab-dot.is-warn{background:var(--warn);box-shadow:0 0 6px var(--warn)}
+.sm-cgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:stretch}
+.sm-cgrid.is-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sm-cgrid>.wide{grid-column:1/-1}
+@container (max-width: 1100px){
+  .sm-cgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sm-cgrid>:nth-child(3):last-child{grid-column:1/-1}
+  .sm-hero-art{opacity:.35}
+  .sm-stats,.sm-hero-name{max-width:none}
+  .sm-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width: 700px){.sm-cgrid,.sm-cgrid.is-2{grid-template-columns:minmax(0,1fr)}}
+
+/* Панель: заголовок, строка о том, зачем она, содержимое и действия внизу */
+.sm-cp{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel)}
+.sm-cp-h{display:flex;align-items:center;gap:10px;padding:14px 16px 0}
+.sm-cp-h h3{font-size:14px;font-weight:600}
+.sm-cp-h .end{margin-left:auto;font-size:12px;color:var(--fg-3)}
+.sm-cp-d{padding:3px 16px 0;font-size:12.5px;color:var(--fg-3)}
+.sm-cp-b{display:flex;flex-direction:column;gap:10px;padding:12px 16px 14px;font-size:13px}
+.sm-cp-f{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:auto;padding:12px 16px;border-top:1px solid var(--line)}
+.sm-cp-f .spacer{flex:1}
+.sm-cp.is-fill .sm-cp-b{flex:1}
+.sm-note{font-size:12.5px;line-height:1.45}
+.sm-rows{display:grid;grid-template-columns:150px minmax(0,1fr);gap:9px 14px;font-size:13px}
+.sm-rows dt{color:var(--fg-3)}
+.sm-rows dd{min-width:0;color:var(--fg);overflow-wrap:anywhere}
+.sm-rows dd.muted{color:var(--fg-3)}
+.sm-rows dd.sm-warn{color:var(--warn)}
+.sm-rows dd.sm-ok{color:var(--ok)}
+/* Оборудование: платы строками, камеры плитками, диски полосами */
+.sm-boards2{display:flex;flex-direction:column}
+.sm-board{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.sm-board:last-child{border-bottom:none}
+.sm-board>.ico{color:var(--fg-3)}
+.sm-board b{font-weight:600}
+.sm-board .role{color:var(--fg-3);font-size:12px}
+.sm-board .st{margin-left:auto;font-size:12px}
+.sm-cams{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sm-cam{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--input);font-size:12.5px;min-width:0}
+.sm-cam span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-cam.is-lost{border-color:var(--err-edge);background:var(--err-bg);color:var(--err)}
+.sm-cam.is-unk{color:var(--fg-3)}
+.sm-cdisk{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;font-size:12.5px}
+.sm-cdisk .bar{grid-column:1/-1}
+/* Положение: мини-карта тянется на высоту ряда */
+.sm-cmap{position:relative;flex:1;min-height:190px;border-radius:10px;overflow:hidden;border:1px solid var(--line);background:#0a0c11}
+/* Обнаружения: кадры 2×2 */
+.sm-shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.sm-shot{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:11.5px;color:var(--fg-3)}
+.sm-shot .sm-thumb{width:100%;flex:none;border-radius:6px}
+.sm-shot b{margin-top:3px;color:var(--fg-2);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-shot span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Программа и профиль: версия крупно, текущее состояние одной строкой */
+.sm-ver{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px}
+.sm-ver b{font-size:22px;font-weight:650}
+.sm-ver b.num{font-size:24px;font-weight:600}
+.sm-ver .tag{align-self:center}
+.sm-flow{display:flex;flex-direction:column;gap:6px;padding:9px 12px;border-radius:10px;background:var(--input);border:1px solid var(--line)}
+.sm-flow .row{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.sm-flow .row .t{min-width:0}
+.sm-flow .row .num{margin-left:auto;color:var(--fg-2)}
+.sm-field{display:grid;grid-template-columns:128px minmax(0,1fr);align-items:center;gap:14px;font-size:13px}
+.sm-field>span{color:var(--fg-3)}
+/* Залить вручную — одной полосой: что залито сейчас и кнопки */
+.sm-strip{flex-direction:row;align-items:center;flex-wrap:wrap;gap:12px 18px;padding:12px 16px}
+.sm-strip-t{display:flex;flex-direction:column;gap:2px;flex:none}
+.sm-strip-t h3{font-size:14px;font-weight:600}
+.sm-strip-t small{font-size:12px;color:var(--fg-3)}
+.sm-strip-now{flex:1;display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;min-width:240px;padding:8px 12px;border-radius:10px;background:var(--input);border:1px solid var(--line);font-size:13px}
+.sm-strip-now .it{display:inline-flex;align-items:center;gap:8px}
+.sm-strip-now .it>.ico{color:var(--fg-3)}
+.sm-strip-sel{width:200px;flex:none}
+.sm-strip-btns{display:flex;gap:8px;flex:none}
+/* Журнал */
+.sm-log{display:flex;flex-direction:column}
+.sm-log>div{display:grid;grid-template-columns:96px 120px minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+.sm-log>div:last-child{border-bottom:none}
+.sm-log .tm{font-family:var(--mono);font-size:12px;color:var(--fg-3)}
+.sm-log .who{color:var(--fg-3)}
 /* Окно «SSH через сервер»: место для команды */
 .modal.sm-ssh-modal{--modal-w:620px}
 .sm-ssh-modal .seg{align-self:flex-start}

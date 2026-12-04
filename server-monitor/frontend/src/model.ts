@@ -27,6 +27,8 @@ export interface Snapshot {
     install_allowed: boolean;
     // SSH-туннель машины: включён, выключен; null или нет поля — неизвестно (агент прежней версии)
     ssh?: boolean | null;
+    // Картинки журнала на сервер; null или нет поля — агент прежней версии
+    frames?: FramesSetting | null;
 }
 
 // Пропуск SSH через сервер, как его выдаёт портал
@@ -112,6 +114,11 @@ export interface FleetDetection {
     frame?: boolean;
 }
 export const frameUrl = (d: FleetDetection) => `/_monitor/api/detections/${d.machine_id}/${d.id}/${d.started_at}.jpg`;
+// Картинки журнала на сервер (настройка машины): разрешение — исходное или вписать в формат
+export interface FramesSetting { enabled: boolean; size: 'original' | '1080' | '720' | '480' | '360'; boxes: boolean }
+export const FRAME_SIZE_TEXT: Record<FramesSetting['size'], string> = {
+    original: 'исходное разрешение', 1080: 'до 1080p', 720: 'до 720p', 480: 'до 480p', 360: 'до 360p',
+};
 // Хранилище картинок журнала на сервере (C6)
 export interface FramesStorage {
     dir: string; default: string; limit_gb: number; used: number; total: number | null; free: number | null;

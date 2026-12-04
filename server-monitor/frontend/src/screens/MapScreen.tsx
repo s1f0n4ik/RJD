@@ -126,7 +126,7 @@ export function MapScreen() {
                 <div className={`sm-map${(error && loaded) || stale ? ' sm-stale' : ''}`}>
                     {broken ? null : <FleetMap key={attempt} list={placed} popup={m => <Popup m={m} />} groupList={(group, pick) => <GroupList machines={group} pick={pick} />} onError={onError} onNotice={onNotice} />}
                     {notice && !broken ? (
-                        <div className="banner is-err" style={{ position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 6 }}>
+                        <div className="banner is-err" style={{ position: 'absolute', top: 80, left: '50%', transform: 'translateX(-50%)', zIndex: 6 }}>
                             <Icon name="warn" size={15} />{notice}.<button className="btn btn--sm" onClick={retry}>Повторить</button>
                         </div>
                     ) : null}
@@ -134,6 +134,7 @@ export function MapScreen() {
                     <div className="sm-legend">
                         <span className="sm-ok"><i />на связи</span><span className="sm-warn"><i />неполадки</span><span className="sm-err"><i />критичные</span>
                         <span className="muted"><i />нет связи</span><span className="muted"><i className="hollow" />положение устарело</span>
+                        <span className="sm-osm">© OpenStreetMap</span>
                     </div>
                     {broken ? null : <NoPosition list={unplaced} />}
                 </div>
