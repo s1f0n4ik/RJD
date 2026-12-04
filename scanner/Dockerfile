@@ -12,7 +12,10 @@ FROM python:3.12 AS compile
 RUN pip install --no-cache-dir "cython>=3.0" setuptools
 WORKDIR /compile
 COPY app/ ./app/
-RUN find app -name '*.py' -print0 | xargs -0 cythonize -i -3 -X annotation_typing=False \
+# COMPILE=0 — сборка для проверки правок на плате разработки: код едет исходниками, без Cython. Выпуск собирается с 1
+ARG COMPILE=1
+RUN if [ "$COMPILE" = 0 ]; then exit 0; fi \
+    && find app -name '*.py' -print0 | xargs -0 cythonize -i -3 -X annotation_typing=False \
     && find app -name '*.py' -delete \
     && find app -name '*.c' -delete \
     && find app -name '*.pyc' -delete \
