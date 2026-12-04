@@ -1,7 +1,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -40,9 +40,8 @@ class CanModule(ClassFilter):
 
 
 class ModbusModule(BaseModel):
+    # Запись уходит при закрытии обнаружения
     enabled: bool = True
-    # Запись уходит при закрытии обнаружения, но не позже этого времени после открытия
-    ceiling_s: float = Field(30.0, ge=1, le=3600)
 
 
 class Entry(BaseModel):
@@ -149,8 +148,37 @@ ISKRA_CAMERAS = ("Передняя дальняя", "Передняя ближн
 ISKRA_DEVICES = 2
 
 
+PpeResult = Literal["in", "out", "unknown"]
+
+
+class IskraPpe(BaseModel):
+    # Класс человека и класс жилета конфигурации; не выбран любой — правило не действует
+    person: Optional[int] = None
+    vest: Optional[int] = None
+    # Сторона квадрата в пикселях входа сети: площадь рамки человека не меньше его — жилет на нём различим
+    cell: Literal[4, 8, 16, 32, 48] = 16
+    # Доля площади рамки жилета внутри рамки человека, %
+    overlap: int = Field(70, ge=1, le=100)
+    # Коды словаря по итогу: в СИЗ, без СИЗ, не удалось определить; 0 — пусто
+    code_in: Number = 2
+    code_out: Number = 3
+    code_unknown: Number = 1
+
+    @property
+    def active(self) -> bool:
+        return self.person is not None and self.vest is not None and self.person != self.vest
+
+    def code(self, result: PpeResult) -> int:
+        return {"in": self.code_in, "out": self.code_out, "unknown": self.code_unknown}[result]
+
+
+class IskraModelTable(ModelTable):
+    # Правило СИЗ этой конфигурации; нет — человек уходит по таблице классов
+    ppe: Optional[IskraPpe] = None
+
+
 class IskraTable(BaseModel):
-    models: dict[str, ModelTable] = {}
+    models: dict[str, IskraModelTable] = {}
     cameras: list[IskraCamera] = [IskraCamera(bit=i + 1, name=name) for i, name in enumerate(ISKRA_CAMERAS)]
     # Места профиля устройств 1 и 2; пусто — не закреплено
     devices: list[str] = [""] * ISKRA_DEVICES
@@ -201,6 +229,20 @@ class IskraSettings(BaseModel):
 
     def code(self, config_id: str, class_id: int) -> int:
         return known(self.dictionaries.code, self.table.models.get(config_id, ModelTable()).class_no(class_id))
+
+    # Действующее правило СИЗ конфигурации; None — не настроено
+    def ppe(self, config_id: str) -> Optional[IskraPpe]:
+        model = self.table.models.get(config_id)
+        return model.ppe if model is not None and model.ppe is not None and model.ppe.active else None
+
+    # Код записи: человек — по итогу СИЗ, жилет не уходит, остальные — по таблице классов
+    def record_code(self, config_id: str, class_id: int, ppe: Optional[PpeResult]) -> int:
+        rule = self.ppe(config_id)
+        if rule is not None and class_id == rule.vest:
+            return 0
+        if rule is not None and class_id == rule.person:
+            return known(self.dictionaries.code, rule.code(ppe or "unknown"))
+        return self.code(config_id, class_id)
 
     def zone(self, config_id: str, zone_id: int) -> int:
         return known(self.dictionaries.zone, self.table.models.get(config_id, ModelTable()).zone_no(zone_id))

@@ -18,7 +18,7 @@ import frame_ingress_pb2 as gw
 from app.config import settings
 from app.journal import WALL_MAX_MS, WALL_MIN_MS, Journal, now_ms
 from app.layout import MAP_REACH, SIMULTANEOUS_S, CameraLayout, Link, carry, inside
-from app.rules import IskraSettings, KztSettings, RsmSettings, RulesStore
+from app.rules import IskraSettings, KztSettings, PpeResult, RsmSettings, RulesStore
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,14 @@ def share(box: Box, frame: tuple[int, int]) -> Optional[tuple[float, float]]:
         return None
     cx, cy = center(box)
     return cx / frame[0], cy / frame[1]
+
+
+# Доля площади рамки a внутри рамки b
+def inside_share(a: Box, b: Box) -> float:
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    area = a[2] * a[3]
+    return w * h / area if w > 0 and h > 0 and area > 0 else 0.0
 
 
 @dataclass
@@ -81,8 +89,9 @@ class Detection:
     opened: float = 0.0
     opened_ts: int = 0
     gps: Optional[tuple[float, float]] = None
-    # Искра: запись уже собрана
-    recorded: bool = False
+    # Искра, правило СИЗ: рамка человека хоть раз была не меньше порога; обнаружение жилета, засчитанного человеку
+    ppe_big: bool = False
+    ppe_vest_id: Optional[int] = None
     # Самая высокая зона за жизнь; приоритет 1 — выше всех, 0 — вне зон
     zone_id: int = 0
     zone_name: str = ""
@@ -292,7 +301,6 @@ class Rules:
         state.zone_id = track.zone_id
         if raise_zone(detection, track):
             self.journal.set_detection_zone(detection.id, track)
-            self.on_zone_raised(detection, packet)
 
         # Такт без события живёт только в памяти
         if not events:
@@ -506,10 +514,6 @@ class Rules:
     def on_closed(self, detection: Detection, ended_at: int) -> None:
         pass
 
-    # Зона обнаружения поднялась в такте packet
-    def on_zone_raised(self, detection: Detection, packet) -> None:
-        pass
-
     def _shot(self, packet) -> None:
         pass
 
@@ -635,7 +639,8 @@ class RsmRules(Rules):
 class IskraRules(Rules):
     id = "iskra"
     title = "Искра"
-    description = "Каждая камера — свои обнаружения, обрывки трека на камере сшиваются. Modbus получает запись 28163 на обнаружение."
+    description = ("Каждая камера — свои обнаружения, обрывки трека на камере сшиваются. Modbus получает запись 28163 "
+                   "при закрытии обнаружения; человеку код — по правилу СИЗ.")
     model = IskraSettings
     modules = ("modbus",)
 
@@ -648,36 +653,68 @@ class IskraRules(Rules):
         super().pause()
         self.pending.clear()
 
-    def _record(self, detection: Detection) -> None:
-        detection.recorded = True
-        if not detection.late:
-            self._send_new_record(detection, detection.opened_ts, detection.gps)
+    def on_packet(self, packet, received_at: int, late: bool) -> None:
+        super().on_packet(packet, received_at, late)
+        self._match_ppe(packet)
 
-    # Запись 28163 с самой высокой зоной обнаружения на момент ts
-    def _send_new_record(self, detection: Detection, ts: int, gps: Optional[tuple[float, float]]) -> None:
+    # Правило СИЗ в такте камеры по подтверждённым трекам: человек запоминает, что бывал крупнее порога; жилет
+    # засчитывается одному человеку — в чью рамку входит большей долей, при равной доле — меньшему
+    def _match_ppe(self, packet) -> None:
+        people, vests = [], []
+        for track in packet.tracks:
+            state = self.tracks.get((packet.device_id, packet.session, track.track_id)) if track.track_id else None
+            if state is None or len(track.box) != 4:
+                continue
+            rule = state.detection.settings.ppe(packet.config_id)
+            if rule is None:
+                continue
+            box: Box = tuple(track.box)
+            if track.class_id == rule.person:
+                if len(track.net_size) == 2 and track.net_size[0] * track.net_size[1] >= rule.cell * rule.cell:
+                    state.detection.ppe_big = True
+                people.append((state.detection, rule, box))
+            elif track.class_id == rule.vest:
+                vests.append((state.detection, track.class_id, box))
+        for vest, class_id, box in vests:
+            best = None
+            for person, rule, person_box in people:
+                share = inside_share(box, person_box)
+                if rule.vest != class_id or share * 100 < rule.overlap:
+                    continue
+                rank = (share, -person_box[2] * person_box[3])
+                if best is None or rank > best[0]:
+                    best = (rank, person)
+            if best is not None and best[1].ppe_vest_id is None:
+                best[1].ppe_vest_id = vest.id
+                logger.info("detection %d: vest of detection %d", best[1].id, vest.id)
+
+    # Итог СИЗ человека; не человек или правило не настроено — None
+    def _ppe(self, detection: Detection) -> Optional[PpeResult]:
+        rule = detection.settings.ppe(detection.config_id)
+        if rule is None or detection.class_id != rule.person:
+            return None
+        return "in" if detection.ppe_vest_id is not None else "out" if detection.ppe_big else "unknown"
+
+    # Запись 28163 закрытого обнаружения: самая высокая зона за жизнь, время и координаты открытия
+    def _send_new_record(self, detection: Detection, ppe: Optional[PpeResult]) -> None:
         # Код пусто — только журнал
-        code = detection.settings.code(detection.config_id, detection.class_id)
+        code = detection.settings.record_code(detection.config_id, detection.class_id, ppe)
         if not detection.settings.modbus.enabled or not code:
             self.feed.filtered("modbus")
             return
         mask = 0
         for camera_id in detection.cameras or {detection.camera_id}:
             mask |= detection.settings.camera_mask(camera_id)
+        ts = detection.opened_ts
         record = gw.Record(code=code, frame_id=detection.id & 0xFFFFFFFF, camera_mask=mask,
                            zone=detection.settings.zone(detection.config_id, detection.zone_id), count=1, ts=ts)
-        if gps is not None:
-            record.gps.CopyFrom(gw.GpsData(lat=gps[0], lon=gps[1], valid=True))
+        if detection.gps is not None:
+            record.gps.CopyFrom(gw.GpsData(lat=detection.gps[0], lon=detection.gps[1], valid=True))
         request = self._request(gw.TRACK_EVENT_CONFIRMED, ts, detection.camera_id, detection.config_id,
                                 [gw_detection(detection)], "modbus")
         request.record.CopyFrom(record)
         self.pending[detection.id] = request
         self._send_record(detection.id, request)
-
-    # Обострение после записи по потолку — ещё одна запись с тем же стоп-кадром
-    def on_zone_raised(self, detection: Detection, packet) -> None:
-        if detection.recorded and not detection.late:
-            gps = (packet.gps.lat, packet.gps.lon) if packet.gps.valid else detection.gps
-            self._send_new_record(detection, packet.ts, gps)
 
     def _send_record(self, detection_id: int, request) -> None:
         record = request.record
@@ -686,8 +723,12 @@ class IskraRules(Rules):
         self.outbox.send(Outgoing(request, entry=entry))
 
     def on_closed(self, detection: Detection, ended_at: int) -> None:
-        if not detection.recorded:
-            self._record(detection)
+        ppe = self._ppe(detection)
+        if ppe is not None:
+            self.journal.set_detection_ppe(detection.id, ppe, detection.ppe_vest_id)
+            logger.info("detection %d: ppe %s", detection.id, ppe)
+        if not detection.late:
+            self._send_new_record(detection, ppe)
 
     def on_reply(self, entry: dict) -> None:
         if entry["module"] == "modbus" and entry["status"] == "accepted":
@@ -697,13 +738,6 @@ class IskraRules(Rules):
         for detection_id, request in list(self.pending.items()):
             self._send_record(detection_id, request)
         return len(self.pending)
-
-    def tick(self, connected: set) -> None:
-        super().tick(connected)
-        now = time.monotonic()
-        for detection in self.detections.values():
-            if not detection.recorded and now - detection.opened >= detection.settings.modbus.ceiling_s:
-                self._record(detection)
 
 
 class KztRules(Rules):

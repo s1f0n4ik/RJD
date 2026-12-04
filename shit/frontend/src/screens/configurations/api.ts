@@ -41,11 +41,32 @@ export interface RuleClassFilter {
 
 export interface RuleModbus {
     enabled: boolean;
-    // Искра: запись не позже
-    ceiling_s?: number;
-    // КЖТ: повтор последнего состава
+    // КЖТ: повтор последнего состава; у Искры запись уходит при закрытии обнаружения
     period_s?: number;
 }
+
+// Сторона квадрата в пикселях входа сети: рамка человека не меньше его площади — жилет на нём различим
+export const PPE_CELLS = [4, 8, 16, 32, 48] as const;
+
+// Правило СИЗ Искры в конфигурации нейросети: человек с жилетом внутри — в СИЗ, крупный без жилета — без СИЗ, мелкий — не определить
+export interface IskraPpe {
+    // id классов этой конфигурации; не выбран любой — правило не действует
+    person: number | null;
+    vest: number | null;
+    cell: (typeof PPE_CELLS)[number];
+    // Доля площади рамки жилета внутри рамки человека, %
+    overlap: number;
+    // Коды словаря по итогу; 0 — пусто
+    code_in: number;
+    code_out: number;
+    code_unknown: number;
+}
+
+export const PPE_DEFAULT: IskraPpe = { person: null, vest: null, cell: 16, overlap: 70, code_in: 2, code_out: 3, code_unknown: 1 };
+
+// Правило СИЗ действует: выбраны оба класса и они разные
+export const ppeActive = (ppe?: IskraPpe | null): ppe is IskraPpe & { person: number; vest: number } =>
+    !!ppe && ppe.person !== null && ppe.vest !== null && ppe.person !== ppe.vest;
 
 // Числа одной конфигурации нейросети; строки нет — id + 1 (суперкласс — место + 1, зона — id), 0 — пусто
 export interface ModelTable {
@@ -55,6 +76,8 @@ export interface ModelTable {
     superclasses: Record<string, number>;
     // id зоны каталога → число; 0 — вне зон, без строки пусто; нет у мастера старше зон
     zones?: Record<string, number>;
+    // Искра: правило СИЗ; нет — человек уходит по таблице классов
+    ppe?: IskraPpe | null;
 }
 
 export interface RsmTable {

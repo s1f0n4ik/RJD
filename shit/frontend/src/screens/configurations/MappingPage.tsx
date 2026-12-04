@@ -4,9 +4,23 @@ import { Modal } from '../../app/Modal';
 import { EASE_OUT, reducedMotion } from '../../app/motion';
 import { Select } from '../../app/Select';
 import { dictName, type DictEntry, type Dictionaries } from '../../features/krsps/utils/dictionaries';
-import { dictionariesOf, isIskraTable, isKztTable, type IskraTable, type KztTable, type ModelTable, type RsmTable, type RulesSettings, type RulesTable } from './api';
+import {
+    dictionariesOf,
+    isIskraTable,
+    isKztTable,
+    PPE_CELLS,
+    PPE_DEFAULT,
+    ppeActive,
+    type IskraPpe,
+    type IskraTable,
+    type KztTable,
+    type ModelTable,
+    type RsmTable,
+    type RulesSettings,
+    type RulesTable,
+} from './api';
 import { MenuPop } from './MenuPop';
-import type { CameraRef } from './RulesPanels';
+import { NumField, type CameraRef } from './RulesPanels';
 import {
     ISKRA,
     KZT,
@@ -64,6 +78,8 @@ interface ClassRow {
     changed: boolean;
     // Класс задаёт зону: его обнаружения до мастера не доходят, сопоставлять нечего
     zone?: NeuralModel['zones'][number];
+    // Искра: класс в правиле СИЗ — человек уходит кодом итога, жилет не уходит
+    ppe?: 'person' | 'vest';
 }
 
 function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefined, model: NeuralModel, dicts: Dictionaries): ClassRow[] {
@@ -78,6 +94,10 @@ function classRows(kind: RulesKind, table: RulesTable, base: RulesTable | undefi
         const changed = t.classes[id] !== b.classes[id];
         const zone = model.zones.find((z) => z.class === id);
         if (zone) return { cls, group, place, own: t.classes[id], cargo: false, fromGroup: false, changed, sent: false, zone };
+        if (kind === 'iskra' && ppeActive(t.ppe) && (cls.id === t.ppe.person || cls.id === t.ppe.vest)) {
+            const person = cls.id === t.ppe.person;
+            return { cls, group, place, own: t.classes[id], cargo: false, fromGroup: false, changed, sent: person, ppe: person ? 'person' : 'vest' };
+        }
         if (kzt && group) {
             const cargo = group.key === kzt.cargo_superclass;
             const code = autoNo(t.superclasses, place);
@@ -183,6 +203,159 @@ function CardHead({ icon, title, tags, meta, children }: { icon: IconName; title
             {meta && <span className="meta">{meta}</span>}
             {children}
         </div>
+    );
+}
+
+// Итоги правила СИЗ по человеку: поле кода, точка и пояснение
+const PPE_RESULTS = [
+    { key: 'code_in', dot: 'ok', title: 'В СИЗ', note: 'жилет хоть раз совпал с человеком' },
+    { key: 'code_out', dot: 'err', title: 'Без СИЗ', note: 'был не меньше порога размера, жилета нет' },
+    { key: 'code_unknown', dot: 'warn', title: 'Не удалось определить', note: 'всё время меньше порога, жилета нет' },
+] as const;
+
+// Искра: правило СИЗ конфигурации — человек, жилет, пороги и коды итога; всё по умолчанию — правила в таблице нет
+function PpeCard({ model, value, base, dicts, onChange }: {
+    model: NeuralModel;
+    value?: IskraPpe | null;
+    base?: IskraPpe | null;
+    dicts: Dictionaries;
+    onChange: (ppe: IskraPpe | undefined) => void;
+}) {
+    const ppe = value ?? PPE_DEFAULT;
+    const b = base ?? PPE_DEFAULT;
+    const keys = Object.keys(PPE_DEFAULT) as (keyof IskraPpe)[];
+    const set = (patch: Partial<IskraPpe>) => {
+        const next = { ...ppe, ...patch };
+        onChange(keys.every((key) => next[key] === PPE_DEFAULT[key]) ? undefined : next);
+    };
+    const active = ppeActive(ppe);
+    // Классы зон до мастера не доходят — в правило не годятся
+    const classes = model.classes.filter((cls) => !model.zones.some((zone) => zone.class === String(cls.id)));
+    const classSelect = (role: 'person' | 'vest') => {
+        const own = ppe[role];
+        const other = ppe[role === 'person' ? 'vest' : 'person'];
+        const cls = model.classes.find((item) => item.id === own);
+        return (
+            <Select
+                value={own === null ? '' : String(own)}
+                options={[
+                    { value: '', label: '— не выбран', muted: true },
+                    ...classes.filter((item) => item.id !== other).map((item) => ({ value: String(item.id), label: item.name, hint: `id ${item.id}` })),
+                    ...(own !== null && !cls ? [{ value: String(own), label: `id ${own}`, hint: 'нет в конфигурации', muted: true }] : []),
+                ]}
+                display={own === null ? <span className="muted">— не выбран</span> : <>{cls?.name ?? `id ${own}`}<small>id {own}</small></>}
+                onChange={(picked) => set({ [role]: picked === '' ? null : Number(picked) })}
+            />
+        );
+    };
+
+    return (
+        <section className={`card mp-ppe${active ? '' : ' is-idle'}`}>
+            <CardHead
+                icon="okc"
+                title="Правило СИЗ"
+                tags={<span className={`tag${active ? ' is-ok' : ''}`}>{active ? 'действует' : 'не действует'}</span>}
+                meta={active ? 'код человека — по жилету и размеру' : 'выберите человека и жилет'}
+            />
+            <div className="mt-tab">
+                <div className="mt-r is-head">
+                    <span />
+                    <span>Настройка</span>
+                    <span>Значение</span>
+                </div>
+                <div className={`mt-r${ppe.person === null ? ' is-off' : ''}`}>
+                    <span />
+                    <span className="mp-cls">
+                        <b>
+                            Человек
+                            <Mod on={ppe.person !== b.person} />
+                        </b>
+                        <small>класс, для которого определяется СИЗ</small>
+                    </span>
+                    {classSelect('person')}
+                </div>
+                <div className={`mt-r${ppe.vest === null ? ' is-off' : ''}`}>
+                    <span />
+                    <span className="mp-cls">
+                        <b>
+                            Жилет
+                            <Mod on={ppe.vest !== b.vest} />
+                        </b>
+                        <small>сам в АС КРСПС не уходит</small>
+                    </span>
+                    {classSelect('vest')}
+                </div>
+                <div className="mt-r">
+                    <span />
+                    <span className="mp-cls">
+                        <b>
+                            Размер человека
+                            <Mod on={ppe.cell !== b.cell} />
+                        </b>
+                        <small>площадь рамки во входе сети не меньше — жилет различим</small>
+                    </span>
+                    <div className="mp-size" role="radiogroup" aria-label="Порог размера человека">
+                        {PPE_CELLS.map((cell) => (
+                            <button
+                                key={cell}
+                                type="button"
+                                role="radio"
+                                aria-checked={ppe.cell === cell}
+                                className={`${cell < ppe.cell ? 'is-low' : 'is-high'}${ppe.cell === cell ? ' is-on' : ''}`}
+                                data-tip={cell < ppe.cell ? 'Меньше порога: не удалось определить' : 'Жилет различим'}
+                                onClick={() => set({ cell })}
+                            >
+                                {cell}×{cell}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                <div className="mt-r">
+                    <span />
+                    <span className="mp-cls">
+                        <b>
+                            Жилет внутри человека
+                            <Mod on={ppe.overlap !== b.overlap} />
+                        </b>
+                        <small>доля площади рамки жилета в рамке человека</small>
+                    </span>
+                    <span className="mp-pct">
+                        <NumField value={ppe.overlap} unit="%" onChange={(n) => set({ overlap: Math.min(100, Math.max(1, Math.round(n))) })} />
+                    </span>
+                </div>
+            </div>
+            <div className="mt-tab mp-ppe-codes">
+                <div className="mt-r is-head">
+                    <span />
+                    <span>Итог по человеку</span>
+                    <span>Код для АС КРСПС</span>
+                </div>
+                {PPE_RESULTS.map((result) => (
+                    <div key={result.key} className="mt-r">
+                        <span className={`dot ${result.dot}`} />
+                        <span className="mp-cls">
+                            <b>
+                                {result.title}
+                                <Mod on={ppe[result.key] !== b[result.key]} />
+                            </b>
+                            <small>{result.note}</small>
+                        </span>
+                        <NumberSelect
+                            entries={dicts.code ?? []}
+                            value={ppe[result.key] === PPE_DEFAULT[result.key] ? undefined : ppe[result.key]}
+                            auto={PPE_DEFAULT[result.key]}
+                            autoLabel={`По умолчанию · ${PPE_DEFAULT[result.key]}`}
+                            autoMark={null}
+                            empty="пусто · только журнал"
+                            onChange={(code) => set({ [result.key]: code ?? PPE_DEFAULT[result.key] })}
+                        />
+                    </div>
+                ))}
+            </div>
+            <div className="mp-more mp-ppe-note">
+                Жилет засчитывается одному человеку — в чью рамку входит большей долей; хватает одного такта. Итог и запись в АС КРСПС — при закрытии обнаружения.
+            </div>
+        </section>
     );
 }
 
@@ -328,6 +501,13 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
                     зона — не отправляется
                 </span>
             );
+        if (row.ppe)
+            return (
+                <span className="mp-cargo">
+                    <span className={`tag${row.ppe === 'person' ? ' is-ok' : ''}`}>СИЗ</span>
+                    {row.ppe === 'person' ? 'код по правилу СИЗ' : 'жилет — не отправляется'}
+                </span>
+            );
         if (row.cargo) {
             const slot = kzt!.cargo.indexOf(row.cls.name);
             return (
@@ -360,6 +540,7 @@ function ConfigDetail({ kind, model, table, base, settings, onTable }: {
     return (
         <div className="mp-stack">
             {groupTable}
+            {kind === 'iskra' && <PpeCard model={model} value={t.ppe} base={b.ppe} dicts={dicts} onChange={(ppe) => setModel({ ...t, ppe })} />}
             <section className="card">
                 <CardHead
                     icon="layers"

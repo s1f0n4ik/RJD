@@ -102,7 +102,7 @@ EVENT_GPS = ("lat", "lon", "alt", "speed", "course")
 # Столбцы, появившиеся после первой схемы: старая база получает их при открытии
 ADDED_COLUMNS = {
     "detections": [("zone_id", "INTEGER"), ("zone_name", "TEXT"), ("zone_priority", "INTEGER"), ("image_zone_priority", "INTEGER"),
-                   ("sync_seq", "INTEGER")],
+                   ("sync_seq", "INTEGER"), ("ppe", "TEXT"), ("ppe_vest_id", "INTEGER")],
     "events": [("zone_id", "INTEGER"), ("zone_name", "TEXT"), ("zone_priority", "INTEGER")],
 }
 # Номер изменения закрытого обнаружения для журнала парка (C3): растёт при закрытии и оценке оператора, агент удалённого
@@ -303,6 +303,10 @@ class Journal:
             f"UPDATE detections SET ended_at = ?, closed_reason = ?, sync_seq = {NEXT_SEQ} WHERE id = ? AND ended_at IS NULL",
             [ended_at, reason, detection_id],
         )
+
+    # Итог правила СИЗ Искры для закрытого человека: in, out, unknown; жилет — его обнаружение в журнале
+    def set_detection_ppe(self, detection_id: int, ppe: str, vest_id: Optional[int]) -> None:
+        self.conn.execute("UPDATE detections SET ppe = ?, ppe_vest_id = ? WHERE id = ?", [ppe, vest_id, detection_id])
 
     # Открытые прошлого запуска: конец — последнее время их треков
     def close_all_open(self, reason: str) -> int:

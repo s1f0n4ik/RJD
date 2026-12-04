@@ -163,7 +163,8 @@ namespace neural {
         };
 
         detection::FPacket make_packet(const std::string& camera, const cv::Size& resolution, const std::vector<FTrack>& tracks,
-            const std::vector<FTrackEventRecord>& events, const gateway::FGatewayTimeGps& time_gps) const;
+            const std::vector<FTrackEventRecord>& events, const gateway::FGatewayTimeGps& time_gps,
+            const std::vector<FTilePlacement>& tiles) const;
         // Постановка в очередь; при переполнении теряется картинка самой старой задачи
         void enqueue_frame(FFrameTask task);
         void frame_worker();

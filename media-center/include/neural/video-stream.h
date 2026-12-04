@@ -236,6 +236,23 @@ namespace neural {
 		return out;
 	}
 
+	// Размер рамки кадра камеры в пикселях полотна (входа сети): по тайлу камеры, в окне которого центр рамки,
+	// иначе по первому её тайлу; камеры нет в тайлах — {0, 0}
+	inline cv::Size net_size(const std::vector<FTilePlacement>& tiles, const std::string& camera, const FDetection& d) {
+		const cv::Point2f c((d.x1_coord + d.x2_coord) / 2.f, (d.y1_coord + d.y2_coord) / 2.f);
+		const FTilePlacement* tile = nullptr;
+		for (const auto& p : tiles) {
+			if (p.state != ETileState::OK || p.camera != camera) continue;
+			const cv::Rect2f window(p.crop.x * p.cam_w, p.crop.y * p.cam_h, p.crop.width * p.cam_w, p.crop.height * p.cam_h);
+			if (window.contains(c)) { tile = &p; break; }
+			if (!tile) tile = &p;
+		}
+		if (!tile) return {};
+		const float sx = tile->dst.width / std::max(1.f, tile->crop.width * tile->cam_w);
+		const float sy = tile->dst.height / std::max(1.f, tile->crop.height * tile->cam_h);
+		return { static_cast<int>(std::lround((d.x2_coord - d.x1_coord) * sx)), static_cast<int>(std::lround((d.y2_coord - d.y1_coord) * sy)) };
+	}
+
 	// Индекс тайла, которому принадлежит рамка: по центру внутри ячейки; -1 — пустая область
 	inline int tile_of(const std::vector<FTilePlacement>& tiles, const FDetection& d) {
 		const cv::Point c((d.x1_coord + d.x2_coord) / 2, (d.y1_coord + d.y2_coord) / 2);

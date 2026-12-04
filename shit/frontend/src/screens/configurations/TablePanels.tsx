@@ -6,6 +6,7 @@ import {
     configurationsApi,
     isIskraTable,
     isKztTable,
+    ppeActive,
     type CfLink,
     type IskraCamera,
     type KztTable,
@@ -480,7 +481,10 @@ export function tableUsage(table: RulesTable, catalog: NeuralModel[]): Record<st
     [...new Set([...catalog.map(model => model.id), ...Object.keys(table.models)])].forEach(id => {
         const t = table.models[id] ?? { classes: {}, superclasses: {}, zones: {} };
         const model = catalog.find(m => m.id === id);
-        model?.classes.forEach(c => add(kind.cls, autoNo(t.classes, c.id)));
+        // Правило СИЗ Искры: человек уходит кодом итога, жилет не уходит
+        const ppe = kind === ISKRA && ppeActive(t.ppe) ? t.ppe : null;
+        if (ppe) [ppe.code_in, ppe.code_out, ppe.code_unknown].forEach(n => add(kind.cls, n));
+        model?.classes.forEach(c => (c.id === ppe?.person || c.id === ppe?.vest ? null : add(kind.cls, autoNo(t.classes, c.id))));
         if (kind.sup) model?.superclasses.forEach((_, i) => add(kind.sup!, autoNo(t.superclasses, i)));
         if (kind.zones && model) zoneIds(model).forEach(z => add('zone', zoneNo(t.zones ?? {}, z)));
     });

@@ -72,6 +72,10 @@ namespace detection {
                 r->set_zone_id(t.zone_id);
                 r->set_zone_priority(t.zone_priority);
                 r->set_zone_name(t.zone_name);
+                if (t.net_w > 0 && t.net_h > 0) {
+                    r->add_net_size(t.net_w);
+                    r->add_net_size(t.net_h);
+                }
             }
             out.set_image_id(p.image_id);
         }

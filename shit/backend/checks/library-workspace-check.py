@@ -170,6 +170,11 @@ with tempfile.TemporaryDirectory(prefix="library-workspace-check-") as folder, E
         assert store.effective()["entities"]["camera_layout"]["main"]["body"] == layout
         assert save([{"kind": "camera_layout", "key": "second", "body": layout}]).status_code == 422
         assert save([{"kind": "camera_layout", "key": "main", "body": {**layout, "links": {}}}]).status_code == 422
+        # Правило СИЗ Искры доходит до профиля как отправлено
+        iskra = protocol.IskraSettings().model_dump()
+        iskra["table"]["models"] = {"path-a": {"classes": {}, "superclasses": {}, "ppe": {"person": 0, "vest": 1, "cell": 48}}}
+        assert save([{"kind": "rules", "key": "iskra", "body": iskra}], "profile-b").status_code == 200
+        assert store.effective("profile-b")["entities"]["rules"]["iskra"]["body"]["table"]["models"]["path-a"]["ppe"]["cell"] == 48
         async def unavailable(method, path, body=None):
             raise HTTPException(503, "Fixture service offline")
 

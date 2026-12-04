@@ -578,7 +578,8 @@ namespace neural {
 
     // Пакет мастеру: все треки камеры за такт с их событием и удалённые в такте, рамки в пикселях кадра камеры
     detection::FPacket USlot::make_packet(const std::string& camera, const cv::Size& resolution, const std::vector<FTrack>& tracks,
-        const std::vector<FTrackEventRecord>& events, const gateway::FGatewayTimeGps& time_gps) const
+        const std::vector<FTrackEventRecord>& events, const gateway::FGatewayTimeGps& time_gps,
+        const std::vector<FTilePlacement>& tiles) const
     {
         detection::FPacket packet;
         packet.video_id = m_video.id;
@@ -588,9 +589,13 @@ namespace neural {
         packet.width = resolution.width;
         packet.height = resolution.height;
 
-        const auto record = [this](const FTrack& t, std::optional<ETrackEvent> event) {
+        const auto record = [this, &tiles, &camera](const FTrack& t, std::optional<ETrackEvent> event) {
             detection::FTrackRecord r{ std::max<std::int64_t>(t.id, 0), event, t.state,
                 make_gateway_detection(t.class_id, t.confidence, t.detection) };
+            // Размер во входе сети: по нему мастер судит, мог ли объект быть различим (правило СИЗ Искры)
+            const cv::Size net = net_size(tiles, camera, t.detection);
+            r.net_w = net.width;
+            r.net_h = net.height;
             const int zone = track_zone(t);
             const int rank = zone_rank(m_config.zones, zone);
             if (rank != INT_MAX) {
@@ -841,7 +846,7 @@ namespace neural {
 
                     std::uint64_t image_id = 0;
                     if (m_master) {
-                        auto packet = make_packet(camera, size, tracker->tracks(), update_result.events, inferred.time_gps);
+                        auto packet = make_packet(camera, size, tracker->tracks(), update_result.events, inferred.time_gps, tiles);
                         if (want_image) image_id = packet.image_id = m_master->reserve_image_id();
                         m_master->send_packet(std::move(packet));
                     }

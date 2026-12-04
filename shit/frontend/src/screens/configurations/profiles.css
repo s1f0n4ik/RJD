@@ -295,6 +295,23 @@
   .mp-cls-tab .mp-cls small{display:none}
 }
 
+/* Правило СИЗ Искры: порог размера — полоска, меньше порога цветом «не удалось определить», от порога — «различим» */
+.mp-ppe .card-h .tag:not(.is-ok){color:var(--fg-3)}
+.mp-a .card>.mp-ppe-codes{border-top:1px solid var(--line)}
+.mp-ppe .mt-r>.dot{justify-self:start;margin-left:2px}
+.mp-size{display:flex;gap:2px;width:100%;max-width:440px;height:34px;padding:2px;border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
+.mp-size button{--c:var(--ok);flex:1 1 0;min-width:0;padding:0 4px;border:0;border-radius:3px;background:color-mix(in srgb,var(--c) 16%,transparent);color:color-mix(in srgb,var(--c) 80%,var(--fg-3));font-family:var(--mono);font-size:11.5px;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;transition:var(--tr-ui)}
+.mp-size button.is-low{--c:var(--warn)}
+.mp-size button:first-child{border-radius:6px 3px 3px 6px}
+.mp-size button:last-child{border-radius:3px 6px 6px 3px}
+.mp-size button:hover{background:color-mix(in srgb,var(--c) 28%,transparent);color:var(--c)}
+.mp-size button.is-on{background:color-mix(in srgb,var(--c) 42%,transparent);box-shadow:inset 0 0 0 1.5px var(--c);color:var(--fg);font-weight:600}
+.mp-size button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.mp-pct{display:flex;justify-self:start;width:120px}
+.mp-pct .tf-in{height:34px;font-size:13px}
+.mp-pct .tf-unit .u{bottom:10px}
+.mp-ppe-note{line-height:1.45;padding-block:12px}
+
 /* Фильтр классов */
 .mp-fbtn{gap:7px;flex:0 0 auto}
 .mp-fbtn.is-on{border-color:var(--acc-edge);color:var(--acc)}

@@ -670,7 +670,7 @@ function Master(shared: Shared) {
     if (rules?.websocket) values.push(['WebSocket: срок', `${num(rules.websocket.late_s)} с`]);
     if (rules?.modbus) {
         const m = rules.modbus;
-        values.push(['Modbus: запись', `${flag(m.enabled)}, ${m.period_s !== undefined ? `повтор ${num(m.period_s)} с` : `срок ${num(m.ceiling_s ?? 0)} с`}`]);
+        values.push(['Modbus: запись', `${flag(m.enabled)}, ${m.period_s !== undefined ? `повтор ${num(m.period_s)} с` : 'при закрытии'}`]);
     }
     const rows = tableCameraCount(rules?.table);
     const channels = (['websocket', 'can'] as const).filter((channel) => rules?.[channel]?.enabled).map((channel) => (channel === 'can' ? 'CAN' : 'WebSocket'));
