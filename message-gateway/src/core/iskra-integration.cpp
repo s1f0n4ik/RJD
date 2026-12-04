@@ -177,6 +177,14 @@ namespace varan {
                     regs.push_back(reg(state, "камера " + std::to_string(i + 1) + (name.empty() ? "" : " · " + name), state == 1,
                         neural_health::str(o, "code"), { or_dash(neural_health::str(o, "camera_id")), or_dash(neural_health::str(o, "text")) }));
                 }
+                // Версия модели: дней с 01.01.2000 по дате из .rjdm, у нескольких моделей — самая старая; нет даты — 0
+                for (std::size_t i = 0; i < DEVICES; ++i) {
+                    const auto& v = devices->as_array()[i];
+                    const json::object& o = v.is_object() ? v.as_object() : empty;
+                    const std::int64_t days = std::clamp<std::int64_t>(num(o, "model_days"), 0, 65535);
+                    regs.push_back(reg(days, "устройство " + std::to_string(i + 1) + " · версия модели", days > 0, "",
+                        { or_dash(neural_health::str(o, "name")), or_dash(neural_health::str(o, "model_text")) }));
+                }
                 out = std::move(regs);
                 return true;
             }
@@ -193,6 +201,9 @@ namespace varan {
                 }
                 for (std::size_t i = 0; i < CAMERAS; ++i) {
                     regs.push_back(reg(0, "камера " + std::to_string(i + 1), false, "unknown", reason));
+                }
+                for (std::size_t i = 0; i < DEVICES; ++i) {
+                    regs.push_back(reg(0, "устройство " + std::to_string(i + 1) + " · версия модели", false, "", reason));
                 }
                 for (auto& r : regs) {
                     r.error = error;

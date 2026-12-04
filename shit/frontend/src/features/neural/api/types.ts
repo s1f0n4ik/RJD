@@ -14,6 +14,8 @@ export interface ModelDesc {
     source?: 'package' | 'board';
     /** Имя платы, прочитавшей .rknn */
     board?: string;
+    /** Версия модели — дата ГГГГ-ММ-ДД из манифеста .rjdm */
+    version_date?: string;
 }
 
 /** Краткая запись из GET /neural/configurations */
@@ -233,6 +235,8 @@ export interface ModelPackage {
     id: string;
     name: string;
     version: string;
+    /** Версия модели — дата ГГГГ-ММ-ДД; нет у моделей, загруженных до поля version_date */
+    version_date?: string;
     description: string;
     author: string;
     created_at: string;

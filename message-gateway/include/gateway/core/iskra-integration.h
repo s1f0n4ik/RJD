@@ -32,11 +32,12 @@ namespace varan {
             std::vector<std::uint16_t> build(const FRecord& rec) const;
         };
 
-        // Регистры состояния Искры 0x1007–0x1011: общий флаг, устройства 1–2 (состояние, температура, диск), камеры битов 1–4
+        // Регистры состояния Искры 0x1007–0x1013: общий флаг, устройства 1–2 (состояние, температура, диск), камеры битов 1–4,
+        // версии моделей устройств 1–2 (дней с 01.01.2000 по дате из .rjdm)
         namespace iskra_state {
             constexpr std::size_t DEVICES = 2;
             constexpr std::size_t CAMERAS = 4;
-            constexpr std::size_t COUNT = 1 + DEVICES * 3 + CAMERAS;
+            constexpr std::size_t COUNT = 1 + DEVICES * 3 + CAMERAS + DEVICES;
 
             // Из ответа GET /api/iskra/state мастера; false — ответ не разобран
             bool parse(const boost::json::value& body, std::vector<FStateRegister>& out);

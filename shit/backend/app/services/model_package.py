@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 import zipfile
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -60,6 +61,29 @@ def _color(source: dict, where: str) -> str:
     if value and not COLOR.fullmatch(value):
         raise ValueError(f"{where}color must be #RRGGBB")
     return value
+
+
+def _date(source: dict, field: str) -> str:
+    # Дата ГГГГ-ММ-ДД; нет поля — пусто (модели, собранные до него)
+    value = _text(source, field, 10)
+    if value:
+        try:
+            if len(value) != 10:
+                raise ValueError
+            date.fromisoformat(value)
+        except ValueError:
+            raise ValueError(f"{field} must be a date YYYY-MM-DD")
+    return value
+
+
+def date_of(created_at: Any) -> str:
+    """Дата версии из времени сборки ISO 8601 («2026-12-04T10:01:06Z» → «2026-12-04»), день как записан; не разобрать — пусто"""
+    if not isinstance(created_at, str) or not created_at.strip():
+        return ""
+    try:
+        return datetime.fromisoformat(created_at.strip()).date().isoformat()
+    except ValueError:
+        return ""
 
 
 def _object(source: dict, field: str) -> dict:
@@ -169,13 +193,16 @@ def parse_manifest(manifest: Any, weights_size: int, weights_sha256: str) -> dic
             "color": _color(item, where) or (superclasses[superclass]["color"] if superclass else CLASS_COLOR),
         }
 
+    created_at = _text(manifest, "created_at", 40)
     return {
         "id": _slug(manifest, "id", SLUG, 64, required=True),
         "name": _text(manifest, "name", 120, required=True),
         "version": _text(manifest, "version", 32),
+        # Модели, собранные до поля version_date: версия — день сборки из created_at
+        "version_date": _date(manifest, "version_date") or date_of(created_at),
         "description": _text(manifest, "description", 2000, multiline=True),
         "author": _text(manifest, "author", 120),
-        "created_at": _text(manifest, "created_at", 40),
+        "created_at": created_at,
         "notes": _text(manifest, "notes", 4000, multiline=True),
         "task": task,
         "family": _text(model, "family", 40, where="model."),
@@ -224,4 +251,9 @@ def asset_info(package: dict) -> dict:
 
 def package_of(info: Optional[dict]) -> Optional[dict]:
     package = (info or {}).get("package")
-    return package if isinstance(package, dict) else None
+    if not isinstance(package, dict):
+        return None
+    # Описание сохранено до поля version_date: версия — день сборки из created_at
+    if not package.get("version_date") and date_of(package.get("created_at")):
+        return {**package, "version_date": date_of(package["created_at"])}
+    return package

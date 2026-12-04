@@ -127,6 +127,28 @@ def check_evaluate():
     boards["b"]["neural"][0]["tiles"].append(boards["a"]["neural"][0]["tiles"].pop(0))
     assert states(module.evaluate(bodies, infos, boards))[2][0] == 1
 
+    # Версия модели: дней с 01.01.2000 по дате из .rjdm; у нескольких моделей места — самая старая; без даты — 0
+    def model(stamp: str = "") -> dict:
+        return {"info": {"package": {"version_date": stamp}} if stamp else {"input_width": 640}}
+
+    def models(result: dict) -> list:
+        return [(d["model_days"], d["model_text"]) for d in result["devices"]]
+
+    bodies, infos, boards = fresh()
+    bodies["neural_config"] = {"cfg": {"model_file": "new.rjdm", "_assets": {"new.rjdm": "s-new"}},
+                               "old": {"model_file": "old.rjdm", "_assets": {"old.rjdm": "s-old"}},
+                               "bare": {"model_file": "bare.rknn", "_assets": {"bare.rknn": "s-bare"}}}
+    assets = {"s-new": model("2026-12-04"), "s-old": model("2026-11-18"), "s-bare": model()}
+    assert models(module.evaluate(bodies, infos, boards, assets)) == [(9834, "модель от 04.12.2026")] * 2
+    bodies["neural_slot"]["sa2"] = {**slot("st_a2", "a"), "config_id": "old"}
+    assert models(module.evaluate(bodies, infos, boards, assets))[0] == (9818, "модель от 18.11.2026")
+    bodies["neural_slot"]["sb2"] = {**slot("st_b2", "b"), "config_id": "bare"}
+    assert models(module.evaluate(bodies, infos, boards, assets))[1] == (0, "нет даты у модели bare.rknn")
+    del bodies["neural_slot"]["sa"], bodies["neural_slot"]["sa2"]
+    bodies["rules"]["iskra"]["table"]["devices"][1] = ""
+    assert models(module.evaluate(bodies, infos, boards, assets)) == [(0, "нет слотов"), (0, "не закреплено в профиле")]
+    assert models(module.evaluate(*fresh())) == [(0, "у слота нет модели")] * 2
+
 
 async def check_collect():
     # Сквозной путь: профиль в хранилище, реестр, платы по HTTP

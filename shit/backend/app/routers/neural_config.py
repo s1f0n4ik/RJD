@@ -83,6 +83,8 @@ def _model_desc(cfg: dict, infos: dict[str, dict]) -> Optional[dict]:
         "layout": info.get("layout") or str((package or {}).get("output_layout") or "").upper(),
         "source": "package" if package else "board",
     }
+    if (package or {}).get("version_date"):
+        desc["version_date"] = package["version_date"]
     if info.get("board"):
         desc["board"] = info["board"]
     return desc

@@ -1,9 +1,11 @@
 import asyncio
 import math
+from datetime import date
 
 from app.services.config_store import get_store
 from app.services.config_sync import slot_enabled
 from app.services.devices import registry
+from app.services.model_package import package_of
 from app.services.runtime_state import STREAM_FAULTS, STREAM_RUNNING, _read
 
 # Состояние Искры для регистров АС КРСПС: устройства по местам, камеры по битам — из таблицы правил iskra
@@ -26,6 +28,8 @@ CAMERA_TEXT = {
 STREAM_STATE = {"rtsp_auth": 4, "rtsp_unreachable": 2, "rtsp_not_found": 2}
 # Из нескольких сбоев потоков камеры — по старшинству
 STREAM_RANK = (4, 2, 3)
+# Версия модели в регистре — дней с этой даты
+MODEL_EPOCH = date(2000, 1, 1)
 
 
 def _bodies(effective: dict) -> dict[str, dict]:
@@ -115,7 +119,29 @@ def camera_state(camera_id: str, bodies: dict, infos: dict, boards: dict) -> tup
     return (6, str(bad)) if bad else (1, "ok")
 
 
-def evaluate(bodies: dict, infos: dict, boards: dict) -> dict:
+def model_version(place: str, bodies: dict, assets: dict) -> tuple[int, str]:
+    # Версия моделей включённых слотов места по профилю: дней с 01.01.2000 по дате из .rjdm и текст. Из нескольких — самая
+    # старая; .rjdm без version_date — день сборки из created_at; модель без даты (голый .rknn, нет ни того, ни другого) — 0
+    if not place or place not in bodies.get("place", {}):
+        return 0, "не закреплено в профиле"
+    dates = []
+    for slot in bodies.get("neural_slot", {}).values():
+        if slot.get("place") != place or not slot_enabled(slot):
+            continue
+        cfg = bodies.get("neural_config", {}).get(slot.get("config_id")) or {}
+        sha = (cfg.get("_assets") or {}).get(cfg.get("model_file"))
+        stamp = (package_of((assets.get(sha) or {}).get("info")) or {}).get("version_date")
+        try:
+            dates.append(date.fromisoformat(stamp))
+        except (TypeError, ValueError):
+            return 0, f"нет даты у модели {cfg['model_file']}" if cfg.get("model_file") else "у слота нет модели"
+    if not dates:
+        return 0, "нет слотов"
+    oldest = min(dates)
+    return max(0, min(65535, (oldest - MODEL_EPOCH).days)), f"модель от {oldest:%d.%m.%Y}"
+
+
+def evaluate(bodies: dict, infos: dict, boards: dict, assets: dict | None = None) -> dict:
     places, rows = _table(bodies)
     devices = []
     for i, place in enumerate(places):
@@ -123,8 +149,10 @@ def evaluate(bodies: dict, infos: dict, boards: dict) -> dict:
         info = infos.get(place) if state != 6 else None
         online = _online(info)
         name = str((bodies.get("place", {}).get(place) or {}).get("name") or (info or {}).get("name") or place)
+        model_days, model_text = model_version(place, bodies, assets or {})
         devices.append({"index": i + 1, "place": place, "name": name, "state": state, "code": code, "text": DEVICE_TEXT[state],
-                        "temperature": _temperature(info) if online else 0, "disk": _disk(info) if online else 0})
+                        "temperature": _temperature(info) if online else 0, "disk": _disk(info) if online else 0,
+                        "model_days": model_days, "model_text": model_text})
     cameras = []
     for i, row in enumerate(rows):
         camera_id = str(row.get("camera_id") or "")
@@ -152,4 +180,4 @@ async def collect() -> dict:
     wanted = sorted(wanted)
     boards = dict(zip(wanted, await asyncio.gather(*(_board(p) for p in wanted))))
     infos = {p: registry.snapshot_one(p) for p in wanted}
-    return evaluate(bodies, infos, boards)
+    return evaluate(bodies, infos, boards, get_store().assets())

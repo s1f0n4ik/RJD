@@ -26,7 +26,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.routers import neural_config  # noqa: E402
-from app.services.model_package import asset_info, read_package  # noqa: E402
+from app.services.model_package import asset_info, package_of, read_package  # noqa: E402
 
 WEIGHTS = b"RKNN" + bytes(range(256)) * 8
 
@@ -36,6 +36,7 @@ MANIFEST = {
     "id": "rail-objects",
     "name": "Объекты пути",
     "version": "2026.11.1",
+    "version_date": "2026-11-18",
     "description": "Детектор предметов и людей на путях.\nОбучен на съёмке станции.",
     "author": "Отдел аналитики",
     "created_at": "2026-11-18T10:00:00Z",
@@ -94,6 +95,36 @@ def main() -> None:
     assert (package["input_width"], package["input_height"], package["input_channels"], package["class_count"]) == (640, 640, 3, 3)
     assert package["weight_bytes"] == len(WEIGHTS) and package["weights_sha256"] == hashlib.sha256(WEIGHTS).hexdigest()
     assert "\n" in package["description"]
+    # Дата версии модели: ГГГГ-ММ-ДД; нет поля — день сборки из created_at, как записан; нет и его или он не разбирается — пусто
+    assert package["version_date"] == "2026-11-18"
+    def version(change) -> str:
+        return read_package(build(Path(TMP) / "date.rjdm", mutated(change)))["version_date"]
+    assert version(lambda m: (m.pop("version_date"), m.update(created_at="2026-12-04T10:01:06Z"))) == "2026-12-04"
+    assert version(lambda m: (m.pop("version_date"), m.update(created_at="2026-12-04T23:30:00+03:00"))) == "2026-12-04"
+    assert version(lambda m: (m.pop("version_date"), m.pop("created_at"))) == ""
+    assert version(lambda m: (m.pop("version_date"), m.update(created_at="вчера вечером"))) == ""
+    assert version(lambda m: m.update(created_at="2026-12-04T10:01:06Z")) == "2026-11-18"
+    for bad in ("18.11.2026", "2026-02-30", "2026-1-5", "20261118"):
+        rejects(f"date-{bad}", "version_date must be a date YYYY-MM-DD", manifest=mutated(lambda m: m.update(version_date=bad)))
+    # Описания, сохранённые до поля: дата берётся из created_at при чтении
+    assert package_of({"package": {"created_at": "2026-11-30T08:00:00Z"}})["version_date"] == "2026-11-30"
+    assert package_of({"package": {"created_at": "2026-11-30T08:00:00Z", "version_date": "2026-11-01"}})["version_date"] == "2026-11-01"
+    assert "version_date" not in package_of({"package": {"created_at": ""}})
+
+    # Манифест экспортёра «Станция «Ёлки»» (2026-12-04): классы без суперкласса, без version — принимается
+    elki = {
+        "format": "rjdm", "schema_version": 1, "id": "run-3f1c2a9e-7b4d-4e21-9a0c-5d8e6f7a1b2c", "name": "Станция «Ёлки»",
+        "version_date": "2026-12-02",
+        "model": {"task": "detect", "input_width": 640, "input_height": 640, "input_channels": 3, "output_layout": "split_levels", "class_count": 2, "family": "yolo11"},
+        "classes": [{"id": 0, "name": "Ёлка", "color": "#2E8B57", "superclass": "sc_plants"}, {"id": 1, "name": "Человек в жилете", "color": "#FF8C00"}],
+        "superclasses": [{"key": "sc_plants", "name": "Растения", "color": "#00AB23"}],
+        "weights": {"file": "weights.rknn", "target_platform": "rk3588", "toolkit_version": "2.3.0", "quantized": False},
+        "created_at": "2026-12-04T10:01:06Z",
+    }
+    got = read_package(build(Path(TMP) / "elki.rjdm", elki))
+    assert (got["name"], got["version_date"], got["class_count"], got["classes"]["1"]["superclass"]) == ("Станция «Ёлки»", "2026-12-02", 2, "")
+    del elki["version_date"]
+    assert read_package(build(Path(TMP) / "elki-old.rjdm", elki))["version_date"] == "2026-12-04"
 
     # Буква «й» из «и» и комбинируемого символа приходит в NFC
     decomposed = mutated(lambda m: m["classes"][2].update(name="Коляска й"))
