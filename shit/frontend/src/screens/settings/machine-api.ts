@@ -3,7 +3,7 @@ import { sameJson } from '../../utils/same-json';
 
 // Машина мастера, как её отдаёт служба обновления мастера через /api/update/machine
 
-export type LedSignal = 'ok' | 'cameras_up' | 'camera_lost' | 'slots' | 'containers' | 'mc_down' | 'boot' | 'update';
+export type LedSignal = 'ok' | 'cameras_up' | 'camera_lost' | 'slots' | 'containers' | 'mc_down' | 'boot' | 'setup' | 'update';
 
 export interface LedLine {
     name: string;

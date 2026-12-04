@@ -46,16 +46,21 @@ GPIOHANDLE_REQUEST_OUTPUT = 1 << 1
 # Ядро само переворачивает значения: логическая 1 — низкий уровень на ножке
 GPIOHANDLE_REQUEST_ACTIVE_LOW = 1 << 2
 
-# Свечение светодиода: (период, время горения, сдвиг) в секундах; None — не горит
+# Свечение светодиода: (период, время горения, сдвиг) в секундах или несколько таких вспышек за период;
+# None — не горит
 ON = (1.0, 1.0, 0.0)
 SLOW = (2.0, 1.0, 0.0)
 EVERY_2S = (2.0, 0.2, 0.0)
 EVERY_1S = (1.0, 0.5, 0.0)
 TWICE_1S = (0.5, 0.25, 0.0)
+# Две вспышки по 0,15 с, затем пауза: всё за 2 с
+DOUBLE_2S = ((2.0, 0.15, 0.0), (2.0, 0.15, 0.35))
 
 # Состояние системы -> (LED_0, LED_1)
 PATTERNS = {
     "update": ((1.0, 0.5, 0.0), (1.0, 0.5, 0.5)),
+    # Роль не назначена (плата из образа): двойная вспышка обоих
+    "setup": (DOUBLE_2S, DOUBLE_2S),
     "boot": (SLOW, None),
     "mc_down": (None, ON),
     "containers": (ON, ON),
@@ -97,6 +102,8 @@ class Config:
 @dataclass
 class Facts:
     updating: bool = False
+    # На машине стоит хоть одна роль; без ролей (плата из образа) следить не за чем
+    roles: bool = True
     # На машине стоит роль исполнителя, а с ней media-center; без неё — только мастер
     media: bool = True
     mc: bool = False
@@ -172,6 +179,7 @@ def scripts_running(proc_dir: Path) -> bool:
 def collect(cfg: Config) -> Facts:
     op = as_dict(as_dict(get_json(f"{cfg.updater_url}/status", cfg.timeout)).get("op"))
     facts = Facts(updating=op.get("state") == "running" or scripts_running(cfg.proc_dir), containers=bad_containers(cfg),
+                  roles=any((cfg.opt_dir / f"varan-{role}" / ".env").is_file() for role in ROLES),
                   media=(cfg.opt_dir / "varan-minion" / ".env").is_file())
     if facts.updating or not facts.media:
         return facts
@@ -219,6 +227,9 @@ class Status:
             # После обновления media-center поднимается заново: снова ждём его как при запуске
             self.started, self.mc_seen, self.since = now, None, {}
             return "update"
+        if not facts.roles:
+            self.started, self.mc_seen, self.since = now, None, {}
+            return "setup"
 
         containers = self._longest("containers", facts.containers, now)
         if not facts.media:
@@ -251,6 +262,8 @@ class Status:
 def lit(blink: Optional[tuple], t: float) -> bool:
     if blink is None:
         return False
+    if isinstance(blink[0], tuple):
+        return any(lit(pulse, t) for pulse in blink)
     period, on, shift = blink
     return (t - shift) % period < on
 

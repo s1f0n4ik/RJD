@@ -35,7 +35,10 @@ def check_patterns() -> None:
     assert [at("cameras_up", t) for t in (0.1, 0.3, 0.6, 0.8)] == [(True, False), (False, False), (True, False), (False, False)]
     # Норма: LED_0 вспыхивает на 0,2 с раз в 2 с, LED_1 не горит
     assert [at("ok", t) for t in (0.1, 0.5, 1.5, 2.1)] == [(True, False), (False, False), (False, False), (True, False)]
-    assert set(leds.PATTERNS) == {"update", "boot", "mc_down", "containers", "camera_lost", "cameras_up", "slots", "ok"}
+    # Роль не назначена: оба вместе вспыхивают дважды (0–0,15 и 0,35–0,5 с), дальше темно до 2 с
+    assert [at("setup", t) for t in (0.05, 0.25, 0.4, 0.6, 1.5, 2.05, 2.4)] == \
+        [(True, True), (False, False), (True, True), (False, False), (False, False), (True, True), (True, True)]
+    assert set(leds.PATTERNS) == {"update", "setup", "boot", "mc_down", "containers", "camera_lost", "cameras_up", "slots", "ok"}
 
 
 def check_decide() -> None:
@@ -78,6 +81,13 @@ def check_decide() -> None:
     assert s.decide(leds.Facts(containers={"storage-service"}), 30) == "mc_down"
     assert s.decide(facts(containers={"storage-service"}), 31) == "containers"
 
+    # Ролей нет (плата из образа): «не назначена», важнее неё только обновление; после назначения — снова запуск
+    s = leds.Status(cfg, 0)
+    assert s.decide(leds.Facts(roles=False, media=False), 0) == "setup"
+    assert s.decide(leds.Facts(roles=False, media=False), 500) == "setup"
+    assert s.decide(leds.Facts(roles=False, media=False, updating=True), 501) == "update"
+    assert s.decide(leds.Facts(), 600) == "boot"
+
     # Обновление важнее всего; после него снова ожидание запуска
     s = leds.Status(cfg, 0)
     assert s.decide(facts(), 0) == "ok"
@@ -113,6 +123,10 @@ def check_collect(root: Path) -> None:
     proc = root / "proc"
     proc.mkdir()
     opt = root / "opt"
+    # Плата из образа: пакет ролей есть, ролей нет
+    (opt / "varan-install" / "minion").mkdir(parents=True)
+    bare = leds.collect(leds.Config(mc_url=url, updater_url=url, opt_dir=opt, proc_dir=proc, timeout=2))
+    assert not bare.roles and not bare.media, bare
     (opt / "varan-minion").mkdir(parents=True)
     (opt / "varan-minion" / "docker-compose.yml").write_text(COMPOSE, encoding="utf-8")
     (opt / "varan-minion" / ".env").write_text("TAG=2026-12-01-1200-abc1234\n", encoding="utf-8")
@@ -122,7 +136,7 @@ def check_collect(root: Path) -> None:
     try:
         # Нет ни службы обновления, ни media-center
         f = leds.collect(cfg)
-        assert not f.updating and not f.mc and not f.containers, f
+        assert not f.updating and not f.mc and not f.containers and f.roles, f
 
         Handler.routes = {
             "/status": {"op": {"op": "install", "state": "ok"}},

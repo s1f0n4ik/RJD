@@ -12,12 +12,15 @@ const TEST_S = 4;
 // Сколько ждать машину после перезагрузки, прежде чем перестать показывать ожидание
 const REBOOT_WAIT_MS = 5 * 60 * 1000;
 
-type Blink = [number, number, number] | null;
+type Pulse = [number, number, number];
+type Blink = Pulse | Pulse[] | null;
 
-// Рисунки мигания — как в status-leds/status-leds.py: (период, горит, сдвиг) в секундах
+// Рисунки мигания — как в status-leds/status-leds.py: (период, горит, сдвиг) в секундах или несколько вспышек за период
 const ON: Blink = [1, 1, 0], SLOW: Blink = [2, 1, 0], EVERY_2S: Blink = [2, 0.2, 0], EVERY_1S: Blink = [1, 0.5, 0];
 const TWICE_1S: Blink = [0.5, 0.25, 0];
+const DOUBLE_2S: Blink = [[2, 0.15, 0], [2, 0.15, 0.35]];
 const PATTERNS: Record<LedSignal, [Blink, Blink]> = {
+    setup: [DOUBLE_2S, DOUBLE_2S],
     ok: [EVERY_2S, null],
     cameras_up: [TWICE_1S, null],
     camera_lost: [EVERY_2S, EVERY_1S],
@@ -31,6 +34,7 @@ const PATTERNS: Record<LedSignal, [Blink, Blink]> = {
 // Сигналы от самого важного к норме
 const SIGNALS: Array<{ id: LedSignal; label: string; rhythm: string; tm: string }> = [
     { id: 'update', label: 'Обновление и установка', rhythm: 'Попеременно по 0,5 с', tm: '' },
+    { id: 'setup', label: 'Роль не назначена', rhythm: 'Плата из образа, мастер и исполнитель не включены. Оба вспыхивают дважды раз в 2 с', tm: '' },
     { id: 'boot', label: 'Запуск системы', rhythm: 'Статус ещё не получен. LED_0 горит 1 с, гаснет на 1 с', tm: 'до 180 с' },
     { id: 'mc_down', label: 'media-center не отвечает', rhythm: 'Горит LED_1', tm: '6 с' },
     { id: 'containers', label: 'Ошибка контейнеров', rhythm: 'Горят оба', tm: '10 с' },
@@ -41,9 +45,10 @@ const SIGNALS: Array<{ id: LedSignal; label: string; rhythm: string; tm: string 
 ];
 const signalOf = (id: LedSignal) => SIGNALS.find(s => s.id === id);
 
-const lit = (blink: Blink, t: number) => {
+const lit = (blink: Blink, t: number): boolean => {
     if (!blink) return false;
-    const [period, on, shift] = blink;
+    if (Array.isArray(blink[0])) return (blink as Pulse[]).some(pulse => lit(pulse, t));
+    const [period, on, shift] = blink as Pulse;
     return ((t - shift) % period + period) % period < on;
 };
 
