@@ -16,7 +16,7 @@ from monitor import audit, auth, ca, maps, ssh
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
-from monitor.frames import FramesError
+from monitor.frames import FramesError, thumb_path
 from monitor.releases import Catalog, CatalogError
 
 logger = logging.getLogger(__name__)
@@ -347,11 +347,15 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
         return fleet.journal(machine, start, end, cls or None, zone or None, before, limit)
 
     @router.get("/detections/{machine_id}/{det_id}/{started_at}.jpg")
-    async def detection_frame(machine_id: int, det_id: int, started_at: int, admin: dict = Depends(current_admin)):
-        # Картинка записи журнала (C6): содержимое по записи не меняется — браузер держит её у себя
+    async def detection_frame(machine_id: int, det_id: int, started_at: int, thumb: bool = False,
+                              admin: dict = Depends(current_admin)):
+        # Картинка записи журнала (C6): содержимое по записи не меняется — браузер держит её у себя.
+        # thumb — миниатюра для списков; у картинок без неё (агент C6, до 640 px) — сама картинка
         path = fleet.frame_path(machine_id, det_id, started_at)
         if not path or not Path(path).is_file():
             raise HTTPException(404, "Frame not found")
+        if thumb and thumb_path(Path(path)).is_file():
+            path = str(thumb_path(Path(path)))
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     @router.get("/frames")

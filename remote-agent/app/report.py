@@ -350,6 +350,8 @@ def build(found: dict, settings: dict, failed: Optional[set] = None, ages: Optio
                                   "text": _text(error.get("text"), 300)} if error else None},
         "detections": detections(found, {c["id"]: c["name"] for c in camera_list}),
         "install_allowed": settings.get("install_allowed") is True,
+        # Картинки журнала на сервер: включены, разрешение, рамка на картинке
+        "frames": frame_options(settings),
     }
     return identity, snapshot
 
@@ -360,3 +362,16 @@ def install_allowed(data: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return raw if isinstance(raw, dict) else {}
+
+
+# Картинки журнала на сервер парка (блок frames в remote.json, пишет раздел «Удалённый доступ»): разрешение — исходное
+# или вписать в формат; нет блока или поле не по контракту — включено, исходное, без рамки
+FRAME_SIZES = {"original": None, "1080": (1920, 1080), "720": (1280, 720), "480": (854, 480), "360": (640, 360)}
+
+
+def frame_options(raw: dict) -> dict:
+    value = raw.get("frames") if isinstance(raw, dict) else None
+    value = value if isinstance(value, dict) else {}
+    return {"enabled": value.get("enabled") is not False,
+            "size": value.get("size") if value.get("size") in FRAME_SIZES else "original",
+            "boxes": value.get("boxes") is True}

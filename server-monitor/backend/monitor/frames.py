@@ -1,4 +1,5 @@
-# Картинки журнала парка (C6): главный кадр обнаружения с рамкой, до 640 px, присылает агент. Папку и предел объёма выбирает
+# Картинки журнала парка (C6): главный кадр обнаружения присылает агент — потоком туннеля в разрешении из настроек машины,
+# агент C6 — управляющим сообщением с рамкой, до 640 px. Папку и предел объёма выбирает
 # администратор на портале (meta: frames_dir, frames_limit_gb). Папка — под каталогом данных сервера или под корнями дисков
 # хоста (MONITOR_FRAMES_ROOTS, в compose — /mnt). Путь картинки хранится в записи журнала: после смены папки прежние
 # картинки остаются там, где лежали
@@ -13,7 +14,11 @@ from monitor import audit
 from monitor.db import Database
 
 GB = 1 << 30
-FRAME_MAX = 512 * 1024
+# Картинка потоком и картинка управляющим сообщением агента C6
+FRAME_MAX = 8 * 1024 * 1024
+LEGACY_FRAME_MAX = 512 * 1024
+# Миниатюра для списков портала, которую агент шлёт вслед за картинкой
+THUMB_MAX = 256 * 1024
 # Свободного места на диске папки меньше — картинки не принимаются
 FREE_MIN = GB
 DEFAULT_LIMIT_GB = 20
@@ -134,20 +139,26 @@ class Frames:
 
     # ── Файлы ──
 
-    def store(self, machine_id: int, det_id: int, started_at: int, jpeg: bytes) -> tuple[str, int]:
-        # Файл картинки, путь и размер; запись журнала обновляет вызывающий
+    def store(self, machine_id: int, det_id: int, started_at: int, jpeg: bytes, thumb: bytes = b"") -> tuple[str, int]:
+        # Файлы картинки и миниатюры (пустая — без неё), путь картинки и размер обоих; запись журнала обновляет вызывающий
         if not jpeg.startswith(JPEG_MAGIC) or len(jpeg) > FRAME_MAX:
             raise FramesError("not a jpeg frame")
+        if thumb and (not thumb.startswith(JPEG_MAGIC) or len(thumb) > THUMB_MAX):
+            raise FramesError("not a jpeg thumbnail")
         trouble = self.problem()
         if trouble:
             raise FramesError(trouble)
         folder = self.folder() / str(machine_id) / time_folder(started_at)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{det_id}-{started_at}.jpg"
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(jpeg)
-        os.replace(tmp, path)
-        return str(path), len(jpeg)
+        for target, data in ((path, jpeg), (thumb_path(path), thumb)):
+            if not data:
+                thumb_path(path).unlink(missing_ok=True)
+                continue
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        return str(path), len(jpeg) + len(thumb)
 
     def added(self, size: int) -> None:
         # Запись уже в базе: несчитанный объём при первом обращении включит её сам
@@ -165,6 +176,10 @@ class Frames:
                     pass
                 except OSError:
                     continue
+                try:
+                    thumb_path(Path(row["frame_path"])).unlink(missing_ok=True)
+                except OSError:
+                    pass
             freed += row["frame_bytes"] or 0
         if self._used is not None:
             self._used = max(0, self._used - freed)
@@ -196,6 +211,11 @@ class Frames:
 
     def recount(self) -> None:
         self._used = None
+
+
+def thumb_path(path: Path) -> Path:
+    # Миниатюра лежит рядом с картинкой: 12-1765000000000.jpg → 12-1765000000000.thumb.jpg
+    return path.with_name(path.stem + ".thumb.jpg")
 
 
 def time_folder(started_at: int) -> str:

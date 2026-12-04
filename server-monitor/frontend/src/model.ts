@@ -110,10 +110,14 @@ export interface FleetDetection {
     class: string; superclass: string; color: string; camera: string;
     zone: { id: number; name: string; priority: number | null; color: string | null } | null;
     lat: number | null; lon: number | null; verdict: string; verdict_note: string; verdict_at: number | null;
-    // C6: на сервере лежит картинка записи — главный кадр с рамкой, до 640 px
+    // C6: на сервере лежит картинка записи — главный кадр в разрешении из настроек машины
     frame?: boolean;
+    // Рамка, которую рисует портал: картинка пришла без неё. box — [x, y, ширина, высота] в долях кадра
+    box?: FrameBox | null;
 }
-export const frameUrl = (d: FleetDetection) => `/_monitor/api/detections/${d.machine_id}/${d.id}/${d.started_at}.jpg`;
+export interface FrameBox { box: [number, number, number, number]; confidence: number | null }
+export const frameUrl = (d: FleetDetection, thumb = false) =>
+    `/_monitor/api/detections/${d.machine_id}/${d.id}/${d.started_at}.jpg${thumb ? '?thumb=1' : ''}`;
 // Картинки журнала на сервер (настройка машины): разрешение — исходное или вписать в формат
 export interface FramesSetting { enabled: boolean; size: 'original' | '1080' | '720' | '480' | '360'; boxes: boolean }
 export const FRAME_SIZE_TEXT: Record<FramesSetting['size'], string> = {

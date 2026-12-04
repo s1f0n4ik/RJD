@@ -68,7 +68,8 @@ def manual_ice(url: str) -> list[dict]:
 
 
 def values(**changes) -> dict:
-    base = {"enabled": False, "servers": [], "install_allowed": False, "relay_port": 3478, "ice": DEFAULTS}
+    base = {"enabled": False, "servers": [], "install_allowed": False, "relay_port": 3478, "ice": DEFAULTS,
+            "frames": {"enabled": True, "size": "original", "boxes": False}}
     return {**base, **changes}
 
 
@@ -395,6 +396,27 @@ def main() -> None:
     assert client.put("/api/remote/server-rows", json={"addresses": ["x.example"]}, headers=viewer).status_code == 403
     put = client.put("/api/remote/server-rows", json={"addresses": ["x.example"]}, headers=admin)
     assert put.status_code == 200 and [r["address"] for r in put.json()["servers"] if r["source"] == "server"] == ["x.example"], put.text
+
+    # Картинки журнала на сервер: сохраняются как заданы; раздел прежней версии без блока оставляет записанный;
+    # значения не по контракту — отказ, файл не меняется
+    current = remote_settings.load_settings()
+    frames = {"enabled": False, "size": "720", "boxes": True}
+    remote_settings.save_settings({**current, "frames": frames}, None)
+    assert remote_settings.load_settings()["frames"] == frames
+    remote_settings.save_settings({key: value for key, value in current.items() if key != "frames"}, None)
+    assert remote_settings.load_settings()["frames"] == frames
+    for bad in ({**frames, "size": "4k"}, {**frames, "enabled": "yes"}, {"enabled": True, "size": "720"}):
+        before = files()
+        try:
+            remote_settings.save_settings({**current, "frames": bad}, None)
+            raise AssertionError(f"accepted frames {bad}")
+        except ValueError:
+            assert files() == before
+    assert client.put("/api/remote/settings", json={**body(servers=current["servers"], ice=current["ice"]), "frames": {**frames, "size": "4k"}},
+                      headers=admin).status_code == 422
+    put = client.put("/api/remote/settings", json={**body(servers=current["servers"], ice=current["ice"]),
+                                                   "frames": {"enabled": True, "size": "480", "boxes": False}}, headers=admin)
+    assert put.status_code == 200 and put.json()["frames"] == {"enabled": True, "size": "480", "boxes": False}, put.text
 
     print("remote-settings-check: OK")
 

@@ -335,6 +335,11 @@ MIGRATIONS: list[str] = [
     UPDATE fleet_detections SET frame = 'wait';
     CREATE INDEX fleet_detections_frame ON fleet_detections(machine_id, frame, started_at);
     """,
+    # Картинки потоком в разрешении машины: рамка, которую портал рисует поверх картинки — JSON {box: [x, y, ширина,
+    # высота] в долях кадра, confidence}; '' — рамки нет или машина нарисовала её на картинке сама (так у прежних картинок)
+    """
+    ALTER TABLE fleet_detections ADD COLUMN frame_box TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

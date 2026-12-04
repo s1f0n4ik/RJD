@@ -646,12 +646,23 @@ button.sm-mk-wrap:focus-visible,button.sm-cl-wrap:focus-visible{outline:2px soli
 /* Картинки журнала (C6): миниатюра 16:9 открывает крупную; пустое место — у записи без картинки */
 .sm-thumb{display:inline-flex;align-items:center;justify-content:center;width:64px;aspect-ratio:16/9;flex:0 0 64px;padding:0;
   border:1px solid var(--line);border-radius:4px;background:var(--panel-2);overflow:hidden;color:var(--fg-3);cursor:zoom-in}
+.sm-thumb{position:relative}
 .sm-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+/* Рамка записи, которую рисует портал: картинка пришла с машины без неё */
+.sm-thumb-box{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.sm-thumb-box rect{fill:none;stroke-width:1.5;vector-effect:non-scaling-stroke}
 .sm-thumb.is-empty{cursor:default;opacity:.5}
 button.sm-thumb:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .tab .sm-thumb-col{width:80px}
 .tab td.sm-thumb-col{padding-top:4px;padding-bottom:4px}
-.sm-frame{display:block;max-width:min(640px,100%);max-height:70vh;margin:0 auto;border-radius:6px}
+/* Крупная картинка: до исходного размера в пределах окна; слой рамки совпадает с картинкой */
+.modal.sm-frame-modal{--modal-w:min(1000px,94vw)}
+.sm-frame-wrap{position:relative;display:block;width:fit-content;max-width:100%;margin:0 auto}
+.sm-frame{display:block;max-width:100%;max-height:70vh;border-radius:6px}
+.sm-frame-rect{position:absolute;border:2px solid;border-radius:2px;pointer-events:none}
+.sm-frame-label{position:absolute;left:-2px;bottom:100%;padding:1px 5px;border-radius:3px 3px 0 0;white-space:nowrap;
+  font-family:var(--mono);font-size:11px;font-weight:600;line-height:16px;color:#0a0c11}
+.sm-frame-label.is-in{bottom:auto;top:0;border-radius:0 0 3px 0}
 .sm-frame-meta{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding-top:10px;font-size:12.5px;color:var(--fg-2)}
 .modal.sm-storage-modal{--modal-w:520px}
 .sm-disks{display:flex;flex-direction:column;gap:4px}

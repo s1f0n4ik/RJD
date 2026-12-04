@@ -106,7 +106,9 @@ class Agents:
                 logger.info("Agent %s: unknown message %r skipped", conn.fp, kind)
 
         def admit(stream: tunnel.Stream) -> str:
-            # Поток агента — только ретранслятор мастера принятой машины в текущем соединении, по порядку кадров
+            # Поток агента — ретранслятор мастера или картинка журнала принятой машины в текущем соединении, по порядку кадров
+            if stream.meta.get("kind") == "frame":
+                return self.fleet.admit_frame(conn, stream.meta) if conn is not None else "not available"
             if stream.meta.get("kind") != "tcp" or stream.meta.get("target") != "turn":
                 return "unknown target"
             if conn is None or not conn.machine_id or not self.fleet.current(conn):
@@ -117,6 +119,9 @@ class Agents:
             return ""
 
         async def on_open(stream: tunnel.Stream) -> None:
+            if stream.meta.get("kind") == "frame":
+                await self.fleet.receive_frame(conn, stream)
+                return
             try:
                 await self.relay(stream)
             finally:

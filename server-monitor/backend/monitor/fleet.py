@@ -13,7 +13,7 @@ from typing import Optional
 
 from monitor import audit
 from monitor.db import Database, now_ms
-from monitor.frames import FRAME_MAX, Frames
+from monitor.frames import FRAME_MAX, LEGACY_FRAME_MAX, THUMB_MAX, Frames
 from monitor.release_files import current_files, offer_view, release_key, versions
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,8 @@ class Conn:
     ice_machine: Optional[int] = None
     ice_renew_at: float = 0.0
     turn_streams: int = 0
+    # Картинки журнала: открытый поток картинки (по одному на соединение)
+    frame_streams: int = 0
     # Обновления (B6): последние отправленные предложения релиза и профиля, открытые потоки файлов по виду
     offered_release: object = UNSENT
     offered_profile: object = UNSENT
@@ -172,9 +174,12 @@ def clean_request(value) -> Optional[dict]:
 
 
 JOURNAL_BATCH_MAX = 500
-# Картинки журнала (C6): сколько записей выдаётся агенту за раз; base64 картинки не больше её предела
+# Картинки журнала (C6): сколько записей выдаётся агенту за раз; base64 картинки агента C6 не больше её предела.
+# Поток картинки: молчание дольше FRAME_IDLE_S — обрыв
 FRAMES_BATCH = 20
-FRAME_B64_MAX = (FRAME_MAX + 2) // 3 * 4
+FRAME_B64_MAX = (LEGACY_FRAME_MAX + 2) // 3 * 4
+FRAME_IDLE_S = 60
+FRAME_SIZES = ("original", "1080", "720", "480", "360")
 COLOR_RE = re.compile(r"#[0-9a-fA-F]{3,8}")
 
 
@@ -197,6 +202,23 @@ def clean_detection(item) -> Optional[tuple]:
             _text(item.get("verdict_note"), 500), _int(item.get("verdict_at"), 0, TIME_MAX),
             # C6: у машины есть кадр обнаружения — сервер попросит картинку
             "wait" if item.get("frame") is True else "")
+
+
+def frame_box(meta: dict) -> str:
+    # Рамка картинки для портала: [x, y, ширина, высота] в долях кадра и уверенность; '' — рамки нет, она не по контракту
+    # или машина нарисовала её на картинке сама
+    box = meta.get("box")
+    if meta.get("drawn") is True or not isinstance(box, list) or len(box) != 4:
+        return ""
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box):
+        return ""
+    x, y, w, h = box
+    if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1 and x + w <= 1.001 and y + h <= 1.001):
+        return ""
+    confidence = meta.get("confidence")
+    if not (isinstance(confidence, (int, float)) and not isinstance(confidence, bool) and 0 <= confidence <= 1):
+        confidence = None
+    return dumps({"box": [round(v, 5) for v in box], "confidence": confidence})
 
 
 def load_object(text) -> Optional[dict]:
@@ -285,7 +307,15 @@ def clean_snapshot(message) -> dict:
         "install_allowed": message.get("install_allowed") is True,
         # SSH-туннель машины: включён, выключен или неизвестно (агент прежней версии, снимок B3)
         "ssh": message.get("ssh") if isinstance(message.get("ssh"), bool) else None,
+        # Картинки журнала на сервер: включены, разрешение, рамка на картинке; None — агент прежней версии
+        "frames": clean_frames(message.get("frames")),
     }
+
+
+def clean_frames(value) -> Optional[dict]:
+    if not isinstance(value, dict) or not isinstance(value.get("enabled"), bool) or value.get("size") not in FRAME_SIZES:
+        return None
+    return {"enabled": value["enabled"], "size": value["size"], "boxes": value.get("boxes") is True}
 
 
 def dumps(value) -> str:
@@ -680,11 +710,13 @@ class Fleet:
         rows = [] if trouble else self.db.query(
             "SELECT det_id, started_at FROM fleet_detections WHERE machine_id=? AND frame='wait' ORDER BY started_at DESC LIMIT ?",
             (conn.machine_id, FRAMES_BATCH))
+        # stream — предел картинки потоком: агент, не увидевший его, картинок не шлёт
         conn.send({"t": "frames_want", "items": [{"id": r["det_id"], "started_at": r["started_at"]} for r in rows],
-                   **({"reason": trouble} if trouble else {})}, key="frames_want")
+                   "stream": FRAME_MAX, **({"reason": trouble} if trouble else {})}, key="frames_want")
 
     def frame(self, conn: Conn, message: dict) -> None:
-        # Картинка записи или «у машины её больше нет»; ответ агенту — принята ли, чтобы он не слал её снова
+        # Управляющим сообщением: «у машины кадра больше нет» или картинка агента C6 (с рамкой, до 640 px); ответ агенту —
+        # принята ли, чтобы он не слал её снова
         det_id, started = _int(message.get("id"), 0, 2 ** 62), _int(message.get("started_at"), 0, TIME_MAX)
         if not conn.machine_id or det_id is None or started is None or not self.current(conn):
             return
@@ -699,18 +731,67 @@ class Fleet:
             ok = True
         elif isinstance(message.get("jpeg"), str) and len(message["jpeg"]) <= FRAME_B64_MAX:
             try:
-                path, size = self.frames.store(*key, base64.b64decode(message["jpeg"], validate=True))
-            except (ValueError, binascii.Error, OSError) as error:
+                jpeg = base64.b64decode(message["jpeg"], validate=True)
+            except (ValueError, binascii.Error) as error:
                 logger.warning("Frame %s of machine %s is not stored: %s", det_id, conn.machine_id, error)
             else:
-                with self.db.tx() as tx:
-                    stored = tx.execute("UPDATE fleet_detections SET frame='have', frame_path=?, frame_bytes=? "
-                                        "WHERE machine_id=? AND det_id=? AND started_at=? AND frame='wait'", (path, size, *key)).rowcount
-                if stored:
-                    self.frames.added(size)
-                    self.frames.enforce()
-                    self.publish("detections")
-                ok = True
+                ok = self._store_frame(conn, key, jpeg, "")
+        conn.send({"t": "frame_ack", "id": det_id, "started_at": started, "ok": ok})
+
+    def _store_frame(self, conn: Conn, key: tuple[int, int, int], jpeg: bytes, box: str, thumb: bytes = b"") -> bool:
+        # Файлы картинки и миниатюры, пометка записи, ждущей кадр
+        try:
+            path, size = self.frames.store(*key, jpeg, thumb)
+        except (ValueError, OSError) as error:
+            logger.warning("Frame %s of machine %s is not stored: %s", key[1], conn.machine_id, error)
+            return False
+        with self.db.tx() as tx:
+            stored = tx.execute("UPDATE fleet_detections SET frame='have', frame_path=?, frame_bytes=?, frame_box=? "
+                                "WHERE machine_id=? AND det_id=? AND started_at=? AND frame='wait'", (path, size, box, *key)).rowcount
+        if stored:
+            self.frames.added(size)
+            self.frames.enforce()
+            self.publish("detections")
+        return True
+
+    def admit_frame(self, conn: Conn, meta: dict) -> str:
+        # Поток картинки: принятая машина в текущем соединении, по одному, размер в пределе; пустая строка — принят
+        if not conn.machine_id or not self.current(conn):
+            return "not available"
+        size, thumb = _int(meta.get("size"), 1, FRAME_MAX), _int(meta.get("thumb", 0), 0, THUMB_MAX)
+        if _int(meta.get("id"), 0, 2 ** 62) is None or _int(meta.get("started_at"), 0, TIME_MAX) is None or None in (size, thumb):
+            return "bad frame"
+        if conn.frame_streams:
+            return "frame already in progress"
+        conn.frame_streams += 1
+        return ""
+
+    async def receive_frame(self, conn: Conn, stream) -> None:
+        # Картинка и миниатюра целиком (поток закрыт без причины, байтов ровно size + thumb) — в папку; рамка — для
+        # портала, если машина не нарисовала её сама. Ответ агенту — frame_ack, как на управляющее сообщение
+        meta = stream.meta
+        det_id, started, size = meta["id"], meta["started_at"], meta["size"]
+        total = size + meta.get("thumb", 0)
+        data = bytearray()
+        try:
+            while len(data) <= total:
+                chunk = await asyncio.wait_for(stream.read(65536), FRAME_IDLE_S)
+                if not chunk:
+                    break
+                data += chunk
+        except asyncio.TimeoutError:
+            stream.close("timeout")
+            return
+        finally:
+            conn.frame_streams -= 1
+        if not self.current(conn):
+            return
+        ok = False
+        if not stream.reason and len(data) == total:
+            key = (conn.machine_id, det_id, started)
+            row = self.db.one("SELECT frame FROM fleet_detections WHERE machine_id=? AND det_id=? AND started_at=?", key)
+            ok = (row is None or row["frame"] != "wait"
+                  or self._store_frame(conn, key, bytes(data[:size]), frame_box(meta), bytes(data[size:])))
         conn.send({"t": "frame_ack", "id": det_id, "started_at": started, "ok": ok})
 
     def frame_path(self, machine_id: int, det_id: int, started_at: int) -> Optional[str]:
@@ -764,6 +845,8 @@ class Fleet:
                 if row["zone_id"] else None,
                 "lat": row["lat"], "lon": row["lon"], "verdict": row["verdict"], "verdict_note": row["verdict_note"],
                 "verdict_at": row["verdict_at"], "frame": row["frame"] == "have",
+                # Рамку рисует портал: картинка пришла без неё
+                "box": load_object(row["frame_box"]) if row["frame"] == "have" else None,
             })
         base = f"WHERE {' AND '.join(filters)}" if filters else ""
         filter_args = args[:len(filters)]

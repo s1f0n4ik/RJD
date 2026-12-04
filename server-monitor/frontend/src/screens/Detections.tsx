@@ -10,8 +10,8 @@ import { crd, date, frameUrl, plural, sizeText, type FleetDetection, type Frames
 import { machineTitle } from './garland';
 import { useAlive } from './parts';
 
-// Журнал парка (C3, ADR 0010): закрытые обнаружения всех машин, новые сверху. Картинка записи (C6) — главный кадр с рамкой,
-// его присылает машина; по миниатюре — крупно, по строке — карточка машины
+// Журнал парка (C3, ADR 0010): закрытые обнаружения всех машин, новые сверху. Картинка записи (C6) — главный кадр, его
+// присылает машина; рамку рисует машина или, если картинка пришла без неё, портал; по миниатюре — крупно, по строке — карточка машины
 const PAGE = 100;
 const REFRESH_MS = 30_000;
 const DAY = 86_400_000;
@@ -38,13 +38,41 @@ export function ZoneTag({ d }: { d: FleetDetection }) {
     return <span className="tag"><i className="sw-col" style={{ background: d.zone.color || 'var(--fg-3)' }} />{d.zone.name || `зона ${d.zone.id}`}</span>;
 }
 
+// Рамка записи поверх миниатюры: viewBox в пикселях картинки и обрезка как у object-fit: cover, рамка совпадает с кадром
+function ThumbBox({ d, size }: { d: FleetDetection; size: [number, number] | null }) {
+    if (!d.box || !size) return null;
+    const [w, h] = size;
+    const [x, y, bw, bh] = d.box.box;
+    return (
+        <svg className="sm-thumb-box" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <rect x={x * w} y={y * h} width={bw * w} height={bh * h} stroke={d.color || 'var(--acc)'} />
+        </svg>
+    );
+}
+
+// Рамка записи с подписью «класс NN%» поверх крупной картинки: слой совпадает с картинкой, рамка — в долях кадра
+function FrameBoxLayer({ d }: { d: FleetDetection }) {
+    if (!d.box) return null;
+    const [x, y, w, h] = d.box.box;
+    const color = d.color || 'var(--acc)';
+    const text = `${d.class || '—'}${d.box.confidence != null ? ` ${Math.round(d.box.confidence * 100)}%` : ''}`;
+    return (
+        <span className="sm-frame-rect" style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%`, borderColor: color }}>
+            <span className={`sm-frame-label${y < 0.06 ? ' is-in' : ''}`} style={{ background: color }}>{text}</span>
+        </span>
+    );
+}
+
 // Картинка записи (C6): миниатюра открывает крупную, а не карточку машины; без картинки — место пустое
 export function FrameThumb({ d, onOpen }: { d: FleetDetection; onOpen: (d: FleetDetection) => void }) {
     const [missing, setMissing] = useState(false);
+    const [size, setSize] = useState<[number, number] | null>(null);
     if (!d.frame || missing) return <span className="sm-thumb is-empty" aria-hidden="true"><Icon name="img" size={14} /></span>;
     return (
         <button type="button" className="sm-thumb" aria-label="Открыть картинку" onClick={e => { e.stopPropagation(); onOpen(d); }}>
-            <img src={frameUrl(d)} alt="" loading="lazy" onError={() => setMissing(true)} />
+            <img src={frameUrl(d, true)} alt="" loading="lazy" onError={() => setMissing(true)}
+                onLoad={e => setSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} />
+            <ThumbBox d={d} size={size} />
         </button>
     );
 }
@@ -53,7 +81,7 @@ export function FrameModal({ d, onClose }: { d: FleetDetection; onClose: () => v
     return (
         <Modal title={`${d.class || 'Обнаружение'} · ${d.machine}`} onClose={onClose} size="mid" className="sm-frame-modal">
             <div className="modal-b">
-                <img className="sm-frame" src={frameUrl(d)} alt="" />
+                <span className="sm-frame-wrap"><img className="sm-frame" src={frameUrl(d)} alt="" /><FrameBoxLayer d={d} /></span>
                 <div className="sm-frame-meta"><span className="src">{detectionTime(d)}</span><ClassTag d={d} /><ZoneTag d={d} />
                     <span>{d.camera || '—'}</span>
                     {d.lat != null && d.lon != null ? <span className="mono">{crd(d.lat)}, {crd(d.lon)}</span> : null}</div>
@@ -104,6 +132,7 @@ function StorageModal({ storage, onClose, onDone }: { storage: FramesStorage; on
         </Modal>
     );
 }
+
 
 // Сводка вверху журнала: обнаружения парка за сутки (из снимков машин), за выбранный период, классы — быстрый фильтр, хранилище
 function Summary({ page, period, cls, onClass, storage, onStorage }:

@@ -2,7 +2,7 @@
 
 import logging
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -25,6 +25,12 @@ class ServerRowsBody(BaseModel):
     addresses: list[str] = Field(max_length=remote_settings.SERVER_ROWS_MAX)
 
 
+class FramesBody(BaseModel):
+    enabled: StrictBool
+    size: Literal["original", "1080", "720", "480", "360"]
+    boxes: StrictBool
+
+
 class SettingsBody(BaseModel):
     enabled: StrictBool
     servers: list[dict] = Field(max_length=20)
@@ -32,6 +38,8 @@ class SettingsBody(BaseModel):
     relay_port: StrictInt
     ice: list[dict] = Field(max_length=40)
     ssh_enabled: StrictBool
+    # Картинки журнала на сервер парка; не передано — остаются прежние
+    frames: Optional[FramesBody] = None
     # Новый корневой сертификат УЦ сервера; не передан — остаётся прежний
     ca_pem: Optional[str] = Field(default=None, max_length=65536)
     # Убрать корневой сертификат: сервер проверяется по публичным УЦ

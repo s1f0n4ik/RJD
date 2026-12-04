@@ -296,6 +296,18 @@ def ice_servers(relay_host: Optional[str] = None, browser: bool = False) -> Opti
     return [{key: row[key] for key in ("urls", "username", "credential") if key in row} for row in rows]
 
 
+FRAME_SIZES = ("original", "1080", "720", "480", "360")
+
+
+# Картинки журнала на сервер парка: отправка включена, разрешение (исходное или вписать в формат), рамка на картинке.
+# Нет блока или поле не по контракту — значение по умолчанию: включено, исходное, без рамки
+def frames_options(value: Any) -> dict:
+    value = value if isinstance(value, dict) else {}
+    return {"enabled": value.get("enabled") is not False,
+            "size": value.get("size") if value.get("size") in FRAME_SIZES else "original",
+            "boxes": value.get("boxes") is True}
+
+
 def load_settings() -> dict:
     stored = _stored()
     port = stored.get("relay_port")
@@ -308,6 +320,7 @@ def load_settings() -> dict:
         "install_allowed": stored.get("install_allowed") is True,
         "relay_port": port if type(port) is int and 1 <= port <= 65535 else DEFAULT_RELAY_PORT,
         "ice": ice,
+        "frames": frames_options(stored.get("frames")),
     }
 
 
@@ -479,12 +492,20 @@ def _save_settings(values: dict, ca_pem: Optional[str], ca_remove: bool) -> None
     if not 1 <= values["relay_port"] <= 65535:
         raise ValueError("Relay port must be 1..65535")
     ice = _check_ice(values["ice"], _effective_ice(stored["ice"]), stored["ice"])
+    # Раздел прежней версии блока картинок не присылает: остаётся записанный
+    frames = values.get("frames")
+    if frames is None:
+        frames = frames_options(stored.get("frames"))
+    elif (type(frames.get("enabled")) is not bool or frames.get("size") not in FRAME_SIZES
+          or type(frames.get("boxes")) is not bool):
+        raise ValueError("Invalid journal pictures settings")
 
     data = _read(settings.REMOTE_SETTINGS_FILE)
     data = data if isinstance(data, dict) else {}
     data.pop("server", None)
     data.update({"enabled": values["enabled"], "servers": servers, "install_allowed": values["install_allowed"],
-                 "relay_port": values["relay_port"], "ice": ice})
+                 "relay_port": values["relay_port"], "ice": ice,
+                 "frames": {"enabled": frames["enabled"], "size": frames["size"], "boxes": frames["boxes"]}})
     payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
     ca_file = Path(settings.REMOTE_CA_FILE)
     # Агент перечитывает оба файла сам. Порядок записи такой, чтобы между ними он не видел доверия шире задуманного:
