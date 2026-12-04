@@ -120,12 +120,24 @@ export function peerConfig(): RTCConfiguration {
     return authPolicy().entrance === 'remote' ? { ...base, iceTransportPolicy: 'relay' } : base;
 }
 
+// Адрес не из интернета: частные сети, CGNAT, loopback, link-local, IPv6 ULA, имя mDNS
+const NOT_PUBLIC = /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|f[cd]|fe[89ab])|\.local$/i;
+
+// Кандидат платы, которому coturn сервера парка откажет в разрешении: не relay и адрес не из интернета.
+// На отказ Chrome сразу убирает пару и, если пар не осталось, переводит соединение в failed до прихода relay платы
+export function deniedByRelay(candidate: string): boolean {
+    const fields = candidate.trim().split(/\s+/);
+    return fields[7] !== 'relay' && NOT_PUBLIC.test(fields[4] ?? '');
+}
+
 export class WebRTCManager {
     private readonly handlers: RTCHandlers;
 
     private reconnectLocked = false;
 
     private pc: RTCPeerConnection | null = null;
+    // Соединение только через ретранслятор (удалённый вход)
+    private relayOnly = false;
     private destroyed = false;
 
     constructor(handlers: RTCHandlers) {
@@ -154,7 +166,9 @@ export class WebRTCManager {
         console.log('[RTCManager] Creating RTCPeerConnection');
         this.handlers.onStatusChange?.('connecting');
 
-        const pc = new RTCPeerConnection(peerConfig());
+        const config = peerConfig();
+        this.relayOnly = config.iceTransportPolicy === 'relay';
+        const pc = new RTCPeerConnection(config);
         this.pc = pc;
 
         pc.addTransceiver('video', { direction: 'recvonly' });
@@ -244,6 +258,10 @@ export class WebRTCManager {
      */
     async handleRemoteIce(init: RTCIceCandidateInit): Promise<void> {
         if (this.destroyed || !this.pc) return;
+        if (this.relayOnly && init.candidate && deniedByRelay(init.candidate)) {
+            console.log('[RTCManager] Skipped remote ICE unreachable through relay');
+            return;
+        }
         try {
             await this.pc.addIceCandidate(new RTCIceCandidate(init));
             console.log('[RTCManager] ✅ Added remote ICE');
