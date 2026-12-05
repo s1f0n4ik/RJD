@@ -95,8 +95,12 @@ disks() {
 
 stock_services() {
 	# Стоковые службы Orange Pi, открытые в сеть: adbd на 5555 (запускает usbdevice), удалённый рабочий стол
-	# xrdp на 3389, печать. Маскируются, чтобы обновление пакетов не включило их обратно
-	local units=(usbdevice.service xrdp.service xrdp-sesman.service cups.service cups.socket cups.path)
+	# xrdp на 3389, печать. Без конфигурации и падают: точка доступа hostapd (перезапуск каждые 2 с),
+	# dnsmasq (порт 53 занят systemd-resolved). Автообновления Ubuntu: систему меняют только выпуски, а
+	# unattended-upgrade с блокировкой dpkg сорвал бы установку ядра (dpkg -i в install.sh).
+	# Маскируются, чтобы обновление пакетов не включило их обратно
+	local units=(usbdevice.service xrdp.service xrdp-sesman.service cups.service cups.socket cups.path
+		hostapd.service dnsmasq.service apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service)
 	local u
 	for u in "${units[@]}"; do
 		systemctl cat "$u" >/dev/null 2>&1 || continue
@@ -104,6 +108,7 @@ stock_services() {
 		systemctl mask "$u"
 	done
 	pkill -x adbd || true
+	printf 'APT::Periodic::Update-Package-Lists "0";\nAPT::Periodic::Unattended-Upgrade "0";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 	systemctl reset-failed || true
 }
 

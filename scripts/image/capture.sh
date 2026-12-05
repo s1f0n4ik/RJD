@@ -37,7 +37,8 @@ for d in /var/log /var/log.hdd; do
 	find "$d" -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' \) -delete
 	find "$d" -type f -exec truncate -s 0 {} +
 done
-find /home /root -maxdepth 2 \( -name '.xsession-errors*' -o -name '.cache' -o -name '.bash_history' -o -name '.lesshst' \) -exec rm -rf {} +
+find /home /root -maxdepth 2 \( -name '.xsession-errors*' -o -name '.cache' -o -name '.bash_history' -o -name '.lesshst' \
+	-o -name '.sudo_as_admin_successful' \) -exec rm -rf {} +
 find /tmp /var/tmp -mindepth 1 -maxdepth 1 ! -path "$OUT" ! -path "$OUT/*" -exec rm -rf {} + 2>/dev/null || true
 sync
 

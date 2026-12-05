@@ -4,14 +4,16 @@
 # поставлена служба первого запуска. После него — только capture.sh, без перезагрузки:
 # первая же загрузка выдаст этой плате свои ключи и machine-id.
 #
-#   sudo systemd-run --unit=varan-seal bash seal.sh <новый пользователь> <файл с паролем> <каталог скриптов>
+#   sudo systemd-run --unit=varan-seal bash seal.sh <новый пользователь> <файл с паролем | -> <каталог скриптов>
 #
 # Отдельной службой — потому что переименование завершает все процессы orangepi, в том числе SSH-сессию.
 # Файл с паролем (одна строка) удаляется сразу после чтения.
+# Повторно — на запечатанной плате, обновлённой до нового выпуска: пользователь уже переименован,
+# «-» вместо файла оставляет его пароль.
 set -euo pipefail
 
 NEW_USER=${1:?новый пользователь}
-PASS_FILE=${2:?файл с паролем}
+PASS_FILE=${2:?файл с паролем или -}
 HERE=$(cd "${3:?каталог со скриптами образа}" && pwd)
 OLD_USER=orangepi
 PKG=/var/tmp/varan-pkg
@@ -19,9 +21,15 @@ INSTALL=/opt/varan-install
 exec > >(tee -a /var/log/varan-seal.log) 2>&1
 echo "== $(date '+%F %T') запечатывание"
 
-NEW_PASS=$(head -n1 "$PASS_FILE")
-shred -u "$PASS_FILE" 2>/dev/null || rm -f "$PASS_FILE"
-[[ -n "$NEW_PASS" ]] || { echo "пустой пароль" >&2; exit 1; }
+NEW_PASS=""
+if [[ "$PASS_FILE" == "-" ]]; then
+	! id "$OLD_USER" >/dev/null 2>&1 || { echo "$OLD_USER ещё не переименован: нужен файл с паролем" >&2; exit 1; }
+	id "$NEW_USER" >/dev/null 2>&1 || { echo "нет пользователя $NEW_USER" >&2; exit 1; }
+else
+	NEW_PASS=$(head -n1 "$PASS_FILE")
+	shred -u "$PASS_FILE" 2>/dev/null || rm -f "$PASS_FILE"
+	[[ -n "$NEW_PASS" ]] || { echo "пустой пароль" >&2; exit 1; }
+fi
 
 # ── Роли: пакет установки остаётся, стек снимается ──
 mapfile -t PACKAGES < <(ls -1d "$PKG"/varan-update-* 2>/dev/null | sort)
@@ -92,20 +100,33 @@ apt-get clean
 rm -rf /var/lib/apt/lists/*
 
 # ── Пользователь ──
-systemctl stop lightdm.service || true
-loginctl terminate-user "$OLD_USER" 2>/dev/null || true
-sleep 2
-pkill -KILL -u "$OLD_USER" 2>/dev/null || true
-sleep 2
-usermod -l "$NEW_USER" -d "/home/$NEW_USER" -m -c "$NEW_USER" "$OLD_USER"
-groupmod -n "$NEW_USER" "$OLD_USER"
-sed -i "s/^$OLD_USER:/$NEW_USER:/" /etc/subuid /etc/subgid
-echo "$NEW_USER:$NEW_PASS" | chpasswd
+if id "$OLD_USER" >/dev/null 2>&1; then
+	systemctl stop lightdm.service || true
+	loginctl terminate-user "$OLD_USER" 2>/dev/null || true
+	sleep 2
+	pkill -KILL -u "$OLD_USER" 2>/dev/null || true
+	sleep 2
+	usermod -l "$NEW_USER" -d "/home/$NEW_USER" -m -c "$NEW_USER" "$OLD_USER"
+	groupmod -n "$NEW_USER" "$OLD_USER"
+	sed -i "s/^$OLD_USER:/$NEW_USER:/" /etc/subuid /etc/subgid
+	sed -i "s/^autologin-user=$OLD_USER\$/autologin-user=$NEW_USER/" /etc/lightdm/lightdm.conf.d/22-orangepi-autologin.conf
+	# Правило стока для profile-sync-daemon
+	sed -i "s/^$OLD_USER ALL=/$NEW_USER ALL=/" /etc/sudoers
+	visudo -c >/dev/null
+else
+	echo "пользователь $NEW_USER уже переименован"
+fi
+[[ -z "$NEW_PASS" ]] || echo "$NEW_USER:$NEW_PASS" | chpasswd
 unset NEW_PASS
-sed -i "s/^autologin-user=$OLD_USER\$/autologin-user=$NEW_USER/" /etc/lightdm/lightdm.conf.d/22-orangepi-autologin.conf
-# Правило стока для profile-sync-daemon; копии учётных записей хранят старое имя и стоковый пароль
-sed -i "s/^$OLD_USER ALL=/$NEW_USER ALL=/" /etc/sudoers
-visudo -c >/dev/null
+# Автовход на консоли (tty1 и последовательный порт): стоковые drop-in в /usr/lib указывают orangepi, без него
+# agetty падает и перезапускается каждые 10 с. Одноимённый drop-in в /etc их перекрывает
+for unit in getty@ serial-getty@; do
+	stock=/usr/lib/systemd/system/$unit.service.d/override.conf
+	[[ -f "$stock" ]] || continue
+	mkdir -p "/etc/systemd/system/$unit.service.d"
+	sed "s/--autologin $OLD_USER /--autologin $NEW_USER /" "$stock" > "/etc/systemd/system/$unit.service.d/override.conf"
+done
+# Копии учётных записей хранят старое имя и стоковый пароль
 for f in passwd group shadow gshadow; do cp -p "/etc/$f" "/etc/$f-"; done
 passwd -l root
 rm -rf "/home/$NEW_USER"/{.bash_history,.cache,.xsession-errors*,.sudo_as_admin_successful,Downloads/*} /root/.bash_history /root/.cache
