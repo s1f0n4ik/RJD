@@ -638,7 +638,7 @@ class RsmRules(Rules):
 
 class IskraRules(Rules):
     id = "iskra"
-    title = "Искра"
+    title = "Страж"
     description = ("Каждая камера — свои обнаружения, обрывки трека на камере сшиваются. Modbus получает запись 28163 "
                    "при закрытии обнаружения; человеку код — по правилу СИЗ.")
     model = IskraSettings

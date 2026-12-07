@@ -8,8 +8,10 @@ Type=simple
 User=orangepi
 Group=orangepi
 
-Environment=DISPLAY=:0
-Environment=XAUTHORITY=/home/orangepi/.Xauthority
+# Без DISPLAY: EGL-контекст создаётся через GBM на /dev/dri/renderD128, X-сервер ядру не нужен.
+# Узел рендера (группа render) и Mali (video) — по группам службы: пользователя может не быть в render,
+# а право сессии logind появляется только после входа на рабочий стол или консоль
+SupplementaryGroups=video render
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=XDG_CACHE_HOME=/var/tmp/mc-cache
 # Флаги платы: MC_ARGS

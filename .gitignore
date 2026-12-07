@@ -37,3 +37,14 @@ testing/video/
 # Рабочие копии и сборки проверок, не для репозитория
 tools/review/
 tools/frontend-patch/
+
+# Установщик: окружение, зависимости, сборки, данные флешки при разработке и запечатанный пароль образа.
+# Дублирует installer/.gitignore из feature/installer, чтобы в других ветках не висели остатки
+installer/.venv/
+installer/build/
+installer/dist/
+installer/dev-root/
+installer/tools/
+installer/ui/node_modules/
+installer/ui/dist/
+installer/app/vault.bin

@@ -7,6 +7,7 @@ import { Select } from '../../app/Select';
 import { useToast } from '../../app/Toast';
 import { reducedMotion, useFlash } from '../../app/motion';
 import { isAdmin, useRole } from '../../app/role';
+import { useUnsavedGuard } from '../../app/use-unsaved-guard';
 import { api } from '../../services/api';
 import { getDevices, loadDevices, signalingWsUrl } from '../../services/devices';
 import type { PlayerStats } from '../../components/webrtc/useWebRTCPlayer';
@@ -183,8 +184,10 @@ export function CamerasScreen() {
     // Закрытие отдаёт переходу доиграть: размонтирование — в finishClose
     const requestClose = () => {
         if (!selectedId) return;
-        if (reducedMotion()) finishClose();
-        else setClosing(true);
+        guard(() => {
+            if (reducedMotion()) finishClose();
+            else setClosing(true);
+        });
     };
     const finishClose = () => {
         setSelectedId(null);
@@ -217,12 +220,14 @@ export function CamerasScreen() {
             setClosing(false);
             return;
         }
-        setClosing(false);
-        setEditing(false);
-        setSelectedId(camera.id);
-        setForm(formFromCamera(camera));
-        // Открываем на смотрибельном потоке: рядом живое превью
-        setStreamKey(viewableStream(camera)?.key ?? streamsOf(camera)[0]?.key ?? '');
+        guard(() => {
+            setClosing(false);
+            setEditing(false);
+            setSelectedId(camera.id);
+            setForm(formFromCamera(camera));
+            // Открываем на смотрибельном потоке: рядом живое превью
+            setStreamKey(viewableStream(camera)?.key ?? streamsOf(camera)[0]?.key ?? '');
+        });
     };
 
     const existingNames = useMemo(() => cameras.map(c => c.id), [cameras]);
@@ -325,8 +330,8 @@ export function CamerasScreen() {
         return { ...prev, streams };
     });
 
-    const apply = async () => {
-        if (!form || !selected || !formValid) return;
+    const apply = async (): Promise<boolean> => {
+        if (!form || !selected || !formValid) return false;
         setSaving(true);
         try {
             const result = await saveCamera(form, selected.id, selected);
@@ -336,12 +341,21 @@ export function CamerasScreen() {
             const fresh = (await api.getSources()).cameras.find(c => c.id === selected.id);
             if (fresh) setForm(formFromCamera(fresh));
             setEditing(false);
+            return true;
         } catch (err) {
             showToast('err', formatError(err));
+            return false;
         } finally {
             setSaving(false);
         }
     };
+
+    // Уход с экрана, другая камера или закрытие шторки с правками сначала спрашивают
+    const { guard, dialog: unsavedDialog } = useUnsavedGuard(editing && dirty, {
+        save: apply,
+        canSave: formValid,
+        text: `В камере «${selected?.display_name || selected?.id || ''}» есть несохранённые правки.`,
+    });
 
     // Копия пересоздаётся под свободным id на своём устройстве, прежняя удаляется
     const changeCopyId = async (copy: Camera) => {
@@ -826,6 +840,7 @@ export function CamerasScreen() {
                     </div>
                 </Modal>
             )}
+            {unsavedDialog}
         </section>
     );
 }

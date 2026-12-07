@@ -8,6 +8,9 @@
 #include <cstring>
 #include <csignal>
 #include <system_error>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/file.h>
@@ -40,6 +43,12 @@
 
 using namespace std;
 using namespace varan;
+
+// Сколько ждать создания EGL-контекста при запуске, прежде чем выйти на перезапуск службой
+constexpr int EGL_INIT_TIMEOUT_S = 30;
+// Попытки создать контекст и пауза между ними: все укладываются в EGL_INIT_TIMEOUT_S
+constexpr int EGL_INIT_ATTEMPTS = 5;
+constexpr int EGL_INIT_RETRY_S = 3;
 
 std::atomic<bool> RUNNING{ true };
 
@@ -188,7 +197,35 @@ int main(int argc, char* argv[])
 	// Контекст и хранилище для OpenGL
 	auto gl_storage = std::make_shared<FFrameStorage<IFrame>>(&main_logger);
 	auto main_context = std::make_shared<varan::birdview::UEGLContextManager>();
-	main_context->init(true, &main_logger);
+	// Создание контекста может зависнуть в драйвере: тогда REST не поднимется, а процесс останется «живым»
+	// для systemd. Сторож завершает его, служба перезапускает ядро
+	std::atomic<bool> egl_done{ false };
+	std::thread egl_watchdog([&egl_done, &main_logger] {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(EGL_INIT_TIMEOUT_S);
+		while (!egl_done.load() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		if (egl_done.load()) return;
+		main_logger.error("EGL context is not created in " + std::to_string(EGL_INIT_TIMEOUT_S) + " s, exiting for restart");
+		ULogger::shutdown();
+		_exit(EXIT_FAILURE);
+	});
+	// Отказ бывает временным (узел рендера ещё недоступен): несколько попыток, все — под сторожем
+	bool egl_ok = false;
+	for (int attempt = 1; attempt <= EGL_INIT_ATTEMPTS && !egl_ok; ++attempt) {
+		egl_ok = main_context->init(true, &main_logger);
+		if (egl_ok) break;
+		main_context->destroy();
+		if (attempt < EGL_INIT_ATTEMPTS) {
+			main_logger.warn("EGL context init failed, attempt " + std::to_string(attempt) + " of " + std::to_string(EGL_INIT_ATTEMPTS));
+			std::this_thread::sleep_for(std::chrono::seconds(EGL_INIT_RETRY_S));
+		}
+	}
+	if (!egl_ok) {
+		main_logger.error("EGL context init failed: 360 and neural rendering are unavailable");
+	}
+	egl_done = true;
+	egl_watchdog.join();
 
 	// Модуль 360 с калибратором - только при birdview
 	std::shared_ptr<varan::birdview::ULinker> linker_360;

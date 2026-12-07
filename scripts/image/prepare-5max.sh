@@ -124,6 +124,20 @@ uart6() {
 	grep '^overlays=' "$env"
 }
 
+no_splash() {
+	# Без заставки plymouth. lightdm гасит её на tty1 одновременно с запуском X на vt7, и запрос переключения
+	# консоли иногда теряется: X навсегда ждёт vt7 (VT_WAITACTIVE), рабочий стол не поднимается.
+	# bootlogo=false убирает картинку, plymouth.enable=0 — сам plymouth в initramfs и в systemd
+	local env=/boot/orangepiEnv.txt
+	if grep -q '^bootlogo=' "$env"; then sed -i 's/^bootlogo=.*/bootlogo=false/' "$env"; else echo 'bootlogo=false' >> "$env"; fi
+	if grep -q '^extraargs=' "$env"; then
+		grep -q '^extraargs=.*\bplymouth\.enable=0\b' "$env" || sed -i 's/^extraargs=\(.*\)$/extraargs=\1 plymouth.enable=0/; s/^extraargs= /extraargs=/' "$env"
+	else
+		echo 'extraargs=plymouth.enable=0' >> "$env"
+	fi
+	grep -E '^(bootlogo|extraargs)=' "$env"
+}
+
 app() {
 	local f tag dir
 	for f in "${UPDATES[@]}"; do
@@ -154,6 +168,7 @@ step wstunnel wstunnel_setup
 step disks disks
 step stock-services stock_services
 step uart6 uart6
+step no-splash no_splash
 step app app
 step leds leds_override
 echo "== ВСЁ ГОТОВО $(date '+%F %T')"

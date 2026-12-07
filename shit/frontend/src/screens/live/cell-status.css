@@ -27,7 +27,7 @@
     padding: 0 6%;
 }
 
-/* Кольцо — габарит всего значка: диск и значок центруются внутри него, поэтому не разъезжаются */
+/* Кольцо — габарит всего значка: кольцо (.cs-arc) и диск со значком (.cs-face) — два SVG одной площади */
 .cs-core {
     --ring: clamp(41px, 18.7cqmin, 71.4px);
     position: relative;
@@ -80,29 +80,35 @@
 }
 
 /* Итоговые состояния (отказ, нет на связи, не настроено) слегка пульсируют: живые, но не тревожат */
-.cs-core.is-final .cs-disk { animation: cs-pulse 3s ease-in-out infinite; }
+.cs-core.is-final .cs-face { animation: cs-pulse 3s ease-in-out infinite; }
 
 @keyframes cs-pulse {
     0%, 100% { transform: scale(1); opacity: .78; }
     50% { transform: scale(1.05); opacity: 1; }
 }
 
-.cs-disk {
+/* Диск и значок: SVG той же площади, что и кольцо, без поворота */
+.cs-face {
     position: absolute;
-    inset: 11%;
-    border-radius: 50%;
-    background: var(--tb);
-    border: 1px solid var(--te);
-    box-shadow: 0 0 28px 3px rgba(var(--tc-rgb), .16);
-    display: grid;
-    place-items: center;
-    transition: background-color 300ms var(--ease-out), border-color 300ms var(--ease-out), color 300ms var(--ease-out), box-shadow 300ms var(--ease-out);
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    color: var(--tc);
+    transition: color 300ms var(--ease-out);
 }
 
-.cs-ico { position: relative; width: 46%; height: 46%; color: var(--tc); transition: color 300ms var(--ease-out); }
+.cs-disk {
+    fill: var(--tb);
+    stroke: var(--te);
+    stroke-width: 1px;
+    vector-effect: non-scaling-stroke;
+    filter: drop-shadow(0 0 10px rgba(var(--tc-rgb), .22));
+    transition: fill 300ms var(--ease-out), stroke 300ms var(--ease-out);
+}
 
-.cs-s-icon { position: absolute; inset: 0; display: grid; place-items: center; }
-.cs-s-icon svg { width: 100%; height: 100%; }
+/* Смена значка масштабируется от центра его области */
+.cs-s-icon { transform-box: view-box; transform-origin: 50% 50%; }
 .cs-s-icon.is-in { animation: cs-icon-in 200ms 110ms var(--ease-out) backwards; }
 .cs-s-icon.is-out { animation: cs-icon-out 110ms ease-in forwards; }
 
@@ -176,5 +182,5 @@
 @media (prefers-reduced-motion: reduce) {
     .cs-s-line.is-in, .cs-s-line.is-out, .cs-s-icon.is-in, .cs-s-icon.is-out { animation: none; }
     .cs-s-line.is-out, .cs-s-icon.is-out { display: none; }
-    .cs-spin, .cs-spin .cs-arc, .cs-core.is-final .cs-disk { animation: none; }
+    .cs-spin, .cs-spin .cs-arc, .cs-core.is-final .cs-face { animation: none; }
 }

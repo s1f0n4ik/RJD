@@ -11,8 +11,17 @@ export function useNavigationGuard(dirty: boolean, guard: (action: () => void) =
         window.location.assign(url);
     }, []);
 
+    // Одна заблокированная попытка — один вопрос: после сохранения guard меняется (правок уже нет), и повторный вызов
+    // пропустил бы переход сам, а потом его пропустил бы и диалог
+    const asked = useRef<string | null>(null);
     useEffect(() => {
-        if (blocker.state === 'blocked') guard(blocker.proceed);
+        if (blocker.state !== 'blocked') {
+            asked.current = null;
+            return;
+        }
+        if (asked.current === blocker.location.key) return;
+        asked.current = blocker.location.key;
+        guard(blocker.proceed);
     }, [blocker, guard]);
 
     useEffect(() => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
+import { useUnsavedGuard } from '../../app/use-unsaved-guard';
 import { ConfirmModal } from '../../features/birdview/components/common/ConfirmModal';
 import { useSystem } from '../../app/SystemContext';
 import { useToast } from '../../app/Toast';
@@ -140,7 +141,8 @@ export function ConfigsScreen() {
         return null;
     }, [creating, idDraft, items]);
 
-    const canSave = !!draft && dirty && !saving && !swapOpen && !!draft.model_path && (!creating || (!!idDraft.trim() && !idError));
+    const saveable = !!draft && !swapOpen && !!draft.model_path && (!creating || (!!idDraft.trim() && !idError));
+    const canSave = dirty && !saving && saveable;
 
     const settle = () => {
         setDock(null);
@@ -148,7 +150,7 @@ export function ConfigsScreen() {
         setFromManifest(false);
     };
 
-    const startCreate = () => {
+    const startCreate = () => guard(() => {
         setCreating(true);
         setIdDraft('');
         setOriginal(null);
@@ -156,12 +158,16 @@ export function ConfigsScreen() {
         setOwn(null);
         setErr(null);
         settle();
-    };
+    });
 
+    // Другая конфигурация из списка: правки открытой сначала сохраняются или отбрасываются
     const selectExisting = (id: string) => {
-        setCreating(false);
-        setSelectedId(id);
-        settle();
+        if (!creating && id === selectedId) return;
+        guard(() => {
+            setCreating(false);
+            setSelectedId(id);
+            settle();
+        });
     };
 
     // Модель новой конфигурации: из .rjdm — название, свободный идентификатор, классы и суперклассы
@@ -220,10 +226,10 @@ export function ConfigsScreen() {
         if (original) setDraft(clone(original));
     };
 
-    const save = async () => {
-        if (!draft) return;
+    const save = async (): Promise<boolean> => {
+        if (!draft) return false;
         const id = creating ? idDraft.trim() : selectedId;
-        if (!id) return;
+        if (!id) return false;
         setSaving(true);
         setErr(null);
         try {
@@ -238,12 +244,21 @@ export function ConfigsScreen() {
             setSelectedId(id);
             setCreating(false);
             await reloadList();
+            return true;
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
+            return false;
         } finally {
             setSaving(false);
         }
     };
+
+    // Новая конфигурация без выбранной модели правок ещё не несёт
+    const { guard, dialog: unsavedDialog } = useUnsavedGuard(dirty && !(creating && !draft?.model_path), {
+        save,
+        canSave: saveable,
+        text: `В конфигурации «${draft?.name || (creating ? idDraft.trim() : selectedId) || 'новая'}» есть несохранённые правки.`,
+    });
 
     const remove = async (cfg: ConfigSummary) => {
         setToDelete(null);
@@ -421,6 +436,7 @@ export function ConfigsScreen() {
                     }}
                 />
             )}
+            {unsavedDialog}
         </div>
     );
 }

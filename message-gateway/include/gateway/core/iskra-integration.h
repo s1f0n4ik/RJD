@@ -82,7 +82,7 @@ namespace varan {
             ~UIskraIntegration() override;
 
             std::string id() const override { return "iskra"; }
-            std::string title() const override { return "Искра"; }
+            std::string title() const override { return "Страж"; }
             std::string description() const override {
                 return "Передача записей обнаружений в АС КРСПС по Modbus RTU (пакет 28163), "
                     "синхронизация времени и GPS от АС КРСПС.";

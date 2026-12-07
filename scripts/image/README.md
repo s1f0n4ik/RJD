@@ -15,6 +15,7 @@
 | librknnrt 2.3.2, wstunnel 10.6.1 (порт 1688) | «Доп пакеты», готовый бинарник |
 | автомонтирование внешних дисков `varan-media` | «Доп пакеты/system» |
 | UART6 (`overlays=uart6-m1`, `/dev/ttyS6`) | `/boot/orangepiEnv.txt` |
+| без заставки plymouth (`bootlogo=false`, `plymouth.enable=0`): с ней X иногда навсегда ждал переключения на vt7 | `/boot/orangepiEnv.txt` |
 | ядро media-center (выключено), служба обновления `update-minion`, индикация `varan-leds` | пакеты выпуска |
 | образы контейнеров обеих ролей выпуска + база под `varan-base/*` | файлы выпуска |
 | пакет установки ролей `/opt/varan-install` (без архивов образов) | файл выпуска |
@@ -47,7 +48,8 @@ cd /opt/varan-install/master && sudo VARAN_UNATTENDED=1 ./install.sh      # ма
 
 Образы уже загружены, файл выпуска не нужен. Флаги ядра платы — `/etc/default/media-center`
 (`--gateway-ip`/`--detection-ip` = адрес мастера, `--modules`). Ядро работает от `guard`
-(drop-in `/etc/systemd/system/media-center.service.d/user.conf`).
+(drop-in `/etc/systemd/system/media-center.service.d/user.conf`) и создаёт EGL через GBM на
+`/dev/dri/renderD128`: X-сервер ему не нужен.
 
 ## Сборка
 
@@ -84,7 +86,8 @@ cd /opt/varan-install/master && sudo VARAN_UNATTENDED=1 ./install.sh      # ма
 
 1. В каталоге платы — только дельта; шаги, сделанные при первой сборке, отметить выполненными:
    `sudo mkdir -p /var/lib/varan-image/done && sudo touch /var/lib/varan-image/done/{system,libs,wstunnel,disks,uart6}`,
-   затем `sudo bash prepare-5max.sh <каталог> <дельта>` — выполнятся `stock-services`, `app`, `leds`.
+   затем `sudo bash prepare-5max.sh <каталог> <дельта>` — выполнятся ещё не отмеченные шаги
+   (`stock-services`, `no-splash`, `app`, `leds`).
 2. `sudo systemd-run --unit=varan-seal --collect bash seal.sh guard - <каталог скриптов>` — `-` оставляет
    пароль `guard`; роли снимаются, пакет ролей — из нового выпуска.
 3. `capture.sh`, как выше.

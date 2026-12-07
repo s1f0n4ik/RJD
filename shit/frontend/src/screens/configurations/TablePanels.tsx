@@ -49,7 +49,7 @@ export interface Kind {
     zones: boolean;
 }
 export const RSM: Kind = { cls: 'type', sup: 'danger', of: 'РСМ-2000', empty: 'пусто · не отправлять', zones: false };
-export const ISKRA: Kind = { cls: 'code', sup: null, of: 'Искры', empty: 'пусто · только журнал', zones: true };
+export const ISKRA: Kind = { cls: 'code', sup: null, of: 'Стража', empty: 'пусто · только журнал', zones: true };
 // КЖТ: суперкласс — одно навесное, класс без суперкласса — навесное сам; классы суперкласса грузов — в слоты
 export const KZT: Kind = { cls: 'attachment', sup: 'attachment', of: 'КЖТ', empty: 'пусто · не уходит', zones: false };
 
@@ -127,7 +127,7 @@ export function IskraCamerasCard({ value, cameras, onChange }: { value: IskraCam
     const set = (i: number, camera_id: string) => onChange(value.map((c, j) => (j === i ? { ...c, camera_id } : c)));
 
     return (
-        <Card title="Камеры Искры" meta={`${value.filter(c => c.camera_id).length} из ${value.length}`} className="mt-cams">
+        <Card title="Камеры Стража" meta={`${value.filter(c => c.camera_id).length} из ${value.length}`} className="mt-cams">
             <div className="mt-tab">
                 <div className="mt-r is-head"><span>Бит</span><span>Место</span><span>Камера технического зрения</span></div>
                 {value.map((c, i) => {
@@ -167,7 +167,7 @@ export function IskraDevicesCard({ value, places, onChange }: { value: string[];
     const set = (i: number, place: string) => onChange(rows.map((p, j) => (j === i ? place : p)));
 
     return (
-        <Card title="Устройства Искры" meta={`${rows.filter(Boolean).length} из ${rows.length}`}>
+        <Card title="Устройства Стража" meta={`${rows.filter(Boolean).length} из ${rows.length}`}>
             <div className="mt-tab">
                 <div className="mt-r is-head"><span>№</span><span>Регистры</span><span>Место профиля</span></div>
                 {rows.map((place, i) => {

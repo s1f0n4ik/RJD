@@ -130,7 +130,8 @@ done
 for f in passwd group shadow gshadow; do cp -p "/etc/$f" "/etc/$f-"; done
 passwd -l root
 rm -rf "/home/$NEW_USER"/{.bash_history,.cache,.xsession-errors*,.sudo_as_admin_successful,Downloads/*} /root/.bash_history /root/.cache
-# Ядро в пакете запускается от orangepi: drop-in переживает обновления пакета
+# Ядро в пакете запускается от orangepi: drop-in переживает обновления пакета.
+# XAUTHORITY — для юнита выпусков по 1.0.2 (DISPLAY=:0); в новых юнит без DISPLAY, ядро создаёт EGL через GBM
 mkdir -p /etc/systemd/system/media-center.service.d
 cat > /etc/systemd/system/media-center.service.d/user.conf <<EOF
 [Service]

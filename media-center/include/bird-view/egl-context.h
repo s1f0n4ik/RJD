@@ -3,6 +3,9 @@
 #include <gbm.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <cerrno>
+#include <cstring>
+#include <string>
 
 #include "gl-ext-loader.h"
 #include "logger.h"
@@ -28,6 +31,37 @@ namespace birdview {
         bool m_render_buffer_initialized{ false };
         bool m_is_initialzed{ false };
 
+        // Устройство GBM живёт, пока жив дисплей
+        int m_drm_fd = -1;
+        gbm_device* m_gbm = nullptr;
+
+        static constexpr const char* RENDER_NODE = "/dev/dri/renderD128";
+
+        bool open_gbm_display(ULogger* logger) {
+            m_drm_fd = open(RENDER_NODE, O_RDWR | O_CLOEXEC);
+            if (m_drm_fd < 0) {
+                if (logger) logger->warn(std::string("GBM: cannot open ") + RENDER_NODE + ": " + strerror(errno));
+                return false;
+            }
+            m_gbm = gbm_create_device(m_drm_fd);
+            EGLDisplay display = m_gbm ? eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, m_gbm, nullptr) : EGL_NO_DISPLAY;
+            if (display != EGL_NO_DISPLAY && eglInitialize(display, nullptr, nullptr)) {
+                m_main_context.display = display;
+                if (logger) logger->info(std::string("EGL display: GBM on ") + RENDER_NODE);
+                return true;
+            }
+            if (logger) logger->warn(m_gbm ? "GBM: EGL display is not initialized" : "GBM: gbm_create_device failed");
+            close_gbm();
+            return false;
+        }
+
+        void close_gbm() {
+            if (m_gbm) gbm_device_destroy(m_gbm);
+            m_gbm = nullptr;
+            if (m_drm_fd >= 0) ::close(m_drm_fd);
+            m_drm_fd = -1;
+        }
+
     public:
         EGLDisplay get_display() const { return m_main_context.display; }
         EGLContext get_context() const { return m_main_context.context; }
@@ -41,28 +75,19 @@ namespace birdview {
         bool is_initialized() const { return m_is_initialzed; }
 
         bool init(bool use_surface = false, ULogger* logger = nullptr) {
-            // выбор лисплея
-            /*
-            int fd = open("/dev/dri/renderD128", O_RDWR);
-            if (fd < 0) {
-                logger->error("Failed to open DRM device");
-                return false;
-            }
-
-            gbm_device* gbm = gbm_create_device(fd);
-
-            m_main_context.display = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm, nullptr);
-            */
-            m_main_context.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-            if (m_main_context.display == EGL_NO_DISPLAY) {
-                if (logger) logger->error("eglGetDisplay failed");
-                return false;
-            }
-
-            // иниаицлизация EGL 
-            if (!eglInitialize(m_main_context.display, nullptr, nullptr)) {
-                if (logger) logger->error("eglInitialize failed");
-                return false;
+            // Дисплей — GBM на узле рендера GPU: X-сервер не нужен. Через X ядро ждало его вечно,
+            // если при загрузке он завис на переключении консоли. Без GBM — дисплей по умолчанию, как раньше
+            if (!open_gbm_display(logger)) {
+                m_main_context.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+                if (m_main_context.display == EGL_NO_DISPLAY) {
+                    if (logger) logger->error("eglGetDisplay failed");
+                    return false;
+                }
+                if (!eglInitialize(m_main_context.display, nullptr, nullptr)) {
+                    if (logger) logger->error("eglInitialize failed");
+                    return false;
+                }
+                if (logger) logger->warn("EGL display: default (X11), GBM is unavailable");
             }
 
             // 3. Config
@@ -272,6 +297,7 @@ namespace birdview {
                 eglTerminate(m_main_context.display);
                 m_main_context.display = EGL_NO_DISPLAY;
             }
+            close_gbm();
         }
 
         bool make_current(ULogger* logger = nullptr) {

@@ -19,6 +19,10 @@ const RING_C = 2 * Math.PI * RING_R;
 // Бегущая дуга: одна, четверть окружности
 const ARC_LEN = RING_C * 0.25;
 
+// Диск под значком и сам значок в той же сетке 100: как прежние inset 11% и 46% диска
+const DISK_R = 39;
+const ICON = 36;
+
 const icon = (paths: ReactNode) => (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         {paths}
@@ -66,10 +70,12 @@ function Swap({ k, kind, children }: { k: string; kind: 'line' | 'icon'; childre
 
     useEffect(() => () => timers.current.forEach(timer => window.clearTimeout(timer)), []);
 
+    // Значок живёт внутри SVG значка ячейки: группа вместо строчного элемента
+    const Tag = kind === 'icon' ? 'g' : 'span';
     return (
         <>
-            {gone.map(item => <span key={item.id} className={`cs-s cs-s-${kind} is-out`}>{item.node}</span>)}
-            <span key={id} className={`cs-s cs-s-${kind}${id > 0 ? ' is-in' : ''}`}>{children}</span>
+            {gone.map(item => <Tag key={item.id} className={`cs-s cs-s-${kind} is-out`}>{item.node}</Tag>)}
+            <Tag key={id} className={`cs-s cs-s-${kind}${id > 0 ? ' is-in' : ''}`}>{children}</Tag>
         </>
     );
 }
@@ -113,9 +119,15 @@ export function CellStatus({ view }: { view: StatusView }) {
                         </svg>
                     </div>
                 )}
-                <div className="cs-disk">
-                    <div className="cs-ico"><Swap k={iconName} kind="icon">{STATUS_ICONS[iconName]}</Swap></div>
-                </div>
+                {/* Диск и значок — в своём SVG той же площади, что и кольцо: обе сетки 100×100 ложатся на один
+                    прямоугольник, поэтому круги концентричны при любом размере. HTML-диск с рамкой браузер
+                    притягивал к пикселям, и при дробном размере ячейки он съезжал относительно кольца */}
+                <svg className="cs-face" viewBox="0 0 100 100" aria-hidden>
+                    <circle className="cs-disk" cx="50" cy="50" r={DISK_R} />
+                    <svg className="cs-ico" x={50 - ICON / 2} y={50 - ICON / 2} width={ICON} height={ICON} overflow="visible">
+                        <Swap k={iconName} kind="icon">{STATUS_ICONS[iconName]}</Swap>
+                    </svg>
+                </svg>
             </div>
             <div className="cs-line" title={title}>
                 <Swap k={`${text}|${code ?? ''}|${suffix ?? ''}`} kind="line">

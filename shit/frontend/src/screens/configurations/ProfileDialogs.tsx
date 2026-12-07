@@ -211,7 +211,7 @@ export function ImportDialog({
                             <input
                                 id="lb-import-name"
                                 className="inp inp--text inp--wide"
-                                placeholder="Например, Искра-002"
+                                placeholder="Например, Страж-002"
                                 autoComplete="off"
                                 value={name}
                                 onChange={(event) => setName(event.target.value)}
@@ -527,7 +527,7 @@ export function DeleteDialog({
 const CORES: { id: ProfileCore; title: string; sub: string }[] = [
     { id: 'rsm-2000', title: 'РСМ-2000', sub: 'CAN: типы и опасности обнаружений, номера камер' },
     { id: 'kzt', title: 'КЖТ', sub: 'Modbus: навесное и грузы в рабочей зоне' },
-    { id: 'iskra', title: 'Искра', sub: 'Modbus: запись 28163, коды и зоны' },
+    { id: 'iskra', title: 'Страж', sub: 'Modbus: запись 28163, коды и зоны' },
     { id: '', title: 'Свободная', sub: 'Без АС КРСПС: камеры, тех. зрение, 360, запись и отображения' },
 ];
 

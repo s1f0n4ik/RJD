@@ -139,5 +139,7 @@ def load_profile(store: ConfigStore, path: Path, mapping: dict[str, str] | None 
     missing = _asset_shas(entities) - store.assets().keys()
     if missing:
         raise ConfigError(f"profile file lacks referenced files: {sorted(missing)}")
-    version = store.create_version(profile["id"], profile["name"], entities, label=f"файл {path.name}", select=select)
+    # Метка версии — из файла («базовая» у эталонных профилей); без метки — имя файла
+    label = str((doc.get("version") or {}).get("label") or "").strip() or f"файл {path.name}"
+    version = store.create_version(profile["id"], profile["name"], entities, label=label, select=select)
     return {"profile": profile, "version": version, "source": doc["version"]}

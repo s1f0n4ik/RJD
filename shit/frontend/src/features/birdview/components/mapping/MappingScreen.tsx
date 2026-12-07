@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../../../../app/Icons';
 import { Select } from '../../../../app/Select';
+import { useUnsavedGuard } from '../../../../app/use-unsaved-guard';
 import { fetchCalibrationCameras } from '../../api/cameras';
 import type { CalibrationCamera } from '../../api/ws-types';
 import { DEFAULT_CORRECTION_FPS, fetchCalibrationLinks, saveCalibrationLinks } from '../../api/links';
@@ -42,24 +43,36 @@ export function MappingScreen({ active }: { active: boolean }) {
         }
     }, [showToast]);
 
+    const dirty = JSON.stringify(links) !== JSON.stringify(savedLinks);
+    const dirtyRef = useRef(dirty);
+    dirtyRef.current = dirty;
+
+    // Возврат на вкладку перечитывает сопоставления, но несохранённый черновик не затирает
     useEffect(() => {
-        if (active) void reload();
+        if (active && !dirtyRef.current) void reload();
     }, [active, reload]);
 
-    const dirty = JSON.stringify(links) !== JSON.stringify(savedLinks);
-
-    const handleSave = async () => {
+    const handleSave = async (): Promise<boolean> => {
         setSaving(true);
         try {
             await saveCalibrationLinks(links);
             setSavedLinks(links);
             showToast('Сопоставления сохранены', '', 'ok');
+            return true;
         } catch (e) {
             showToast('Не удалось сохранить', e instanceof Error ? e.message : String(e), 'err');
+            return false;
         } finally {
             setSaving(false);
         }
     };
+
+    // Подразделы 360 смонтированы все сразу: спрашивает только уход из «Системы 360»
+    const { dialog: unsavedDialog } = useUnsavedGuard(dirty, {
+        save: handleSave,
+        keepDraft: path => path.startsWith('/surround/'),
+        text: 'В сопоставлении камер и коррекции есть несохранённые правки.',
+    });
 
     const configByKey = (key: string | undefined) => configs.find(c => c.config_key === key);
     const usedBy = (key: string) => Object.values(links).filter(l => l.config === key).length;
@@ -207,6 +220,7 @@ export function MappingScreen({ active }: { active: boolean }) {
                     })}
                 </div>
             </aside>
+            {unsavedDialog}
         </div>
     );
 }

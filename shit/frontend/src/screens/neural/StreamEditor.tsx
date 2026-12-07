@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
+import { useUnsavedGuard } from '../../app/use-unsaved-guard';
 import { isModalOpen, Seg } from '../../app/Modal';
 import { Select } from '../../app/Select';
 import { useToast } from '../../app/Toast';
@@ -245,14 +246,14 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
         return () => window.removeEventListener('keydown', onKey);
     });
 
-    const save = async () => {
+    const save = async (): Promise<boolean> => {
         let s = sRef.current;
-        if (!created && !ID_RE.test(s.id)) { toast('Нужно название', 'Из него получается идентификатор: нужны буквы или цифры', 'err'); return; }
-        if (!s.tiles.some(t => t.camera)) { toast('Нет камер', 'Поставьте в полотно хотя бы одну камеру', 'err'); return; }
+        if (!created && !ID_RE.test(s.id)) { toast('Нужно название', 'Из него получается идентификатор: нужны буквы или цифры', 'err'); return false; }
+        if (!s.tiles.some(t => t.camera)) { toast('Нет камер', 'Поставьте в полотно хотя бы одну камеру', 'err'); return false; }
         if (blocking.length) {
             const n = blocking.length;
             toast('Не сохранено', `В ${n} ${plural(n, 'слоте', 'слотах', 'слотах')} модель ${modelSize(blocking[0]!)}, полотно ${s.width}×${s.height}`, 'err');
-            return;
+            return false;
         }
         setSaving(true);
         try {
@@ -273,12 +274,23 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
             setCreated(true);
             toast('Видеопоток сохранён', slotConfigs.length ? 'Слоты с ним перезапускаются' : next.name, 'ok');
             onSaved(res);
+            return true;
         } catch (e) {
             toast('Не сохранено', e instanceof Error ? e.message : String(e), 'err');
+            return false;
         } finally {
             setSaving(false);
         }
     };
+
+    // Уход из редактора с правками спрашивает; смена ?edit= внутри раздела (после первого сохранения) — нет, «Видеопотоки» охраняется отдельно.
+    // Новый поток без камер правок ещё не несёт
+    const { pathname } = useLocation();
+    const { guard, dialog: unsavedDialog } = useUnsavedGuard(dirty && (created || S.tiles.some(t => t.camera)), {
+        save,
+        keepDraft: path => path === pathname,
+        text: `В видеопотоке «${S.name.trim() || S.id || 'новый'}» есть несохранённые правки.`,
+    });
 
     const undo = () => {
         commit(JSON.parse(saved) as VideoStream);
@@ -427,7 +439,7 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
     return (
         <div className="ve">
             <div className="ve-h">
-                <button className="ve-back" onClick={onBack}><Icon name="chev" size={13} />Видеопотоки</button>
+                <button className="ve-back" onClick={() => guard(onBack)}><Icon name="chev" size={13} />Видеопотоки</button>
                 <span className="ve-cfg">
                     <Select value={config ? configId : ''} options={configOptions} onChange={changeConfig} placeholder="Конфигурация" />
                 </span>
@@ -656,6 +668,7 @@ export function StreamEditor({ device, initial, isNew, configs, zonesBy, cameras
                     onApply={applyGrid}
                 />
             )}
+            {unsavedDialog}
         </div>
     );
 }

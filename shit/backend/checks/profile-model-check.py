@@ -280,7 +280,7 @@ with tempfile.TemporaryDirectory(prefix="profile-model-check-") as folder, ExitS
         kzt = store.effective("kzt")
         assert kzt["entities"]["camera"]["camera_1"]["body"]["place"] == "board-r" and ("surround_output", "board-r") in store.working("kzt")
         listing = {p["id"]: p for p in store.profiles()}
-        assert listing["kzt"]["versions"][0]["label"] == "файл kzt-v1.varan"
+        assert listing["kzt"]["versions"][0]["label"] == ((other.get("version") or {}).get("label") or "файл kzt-v1.varan")
         # Тот же профиль из файла ещё раз — его новая версия, рабочее состояние не трогается
         other["entities"].append({"kind": "layout", "key": "Новая", "body": {"name": "Новая", "activeCells": {}}})
         with zipfile.ZipFile(remote, "w") as z:

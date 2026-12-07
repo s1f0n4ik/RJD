@@ -1,7 +1,7 @@
 /* Настройки системы → Общие настройки: машина мастера, светодиоды XS5 и UART6 платы SPARK */
 .gs-screen{overflow:hidden}
 .gs-scroll{flex:1;min-height:0;overflow-y:auto;padding:22px 26px 48px;scrollbar-gutter:stable}
-.gs-wrap{display:flex;flex-direction:column;gap:16px;max-width:1180px}
+.gs-wrap{display:flex;flex-direction:column;gap:16px}
 .gs-screen .btn[disabled]{opacity:.45;cursor:not-allowed}
 .gs-screen .notice{padding-top:80px}
 

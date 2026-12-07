@@ -57,7 +57,7 @@
 | 6 | Docker | `docker.service` + `containerd` | каждая загрузка; контейнеров нет, пока не включена роль | — |
 | 7 | Служба обновления платы | `update-minion.service`: `python3 -m app.main minion` в `/opt/varan-updater`, `Restart=always` | каждая загрузка | 8004 |
 | 8 | Светодиоды | `varan-leds.service`: `python3 /opt/varan-updater/leds/status-leds.py`, `Restart=on-failure` | каждая загрузка | — |
-| 9 | Рабочий стол | lightdm → автовход `guard` → Xfce на `:0` (на этот экран выводит ядро) | каждая загрузка | — |
+| 9 | Рабочий стол | lightdm → автовход `guard` → Xfce на `:0`, только для монитора на HDMI; ядру X не нужен. Без заставки plymouth (`bootlogo=false`, `plymouth.enable=0` в `/boot/orangepiEnv.txt`): с ней X иногда навсегда ждал переключения на vt7 | каждая загрузка | — |
 
 Сеть до включения ролей слушают только **22** (SSH), **1688** (туннель) и **8004** (служба обновления).
 
@@ -95,7 +95,7 @@ cd /opt/varan-install/master && sudo VARAN_UNATTENDED=1 ./install.sh    # мас
 
 | Роль | Что появляется | Как запускается дальше | Порты |
 |---|---|---|---|
-| **Исполнитель** | ядро **media-center** — включается и стартует | systemd `media-center.service`: от `guard` (drop-in `media-center.service.d/user.conf`), `DISPLAY=:0`, флаги из `/etc/default/media-center`, окружение GStreamer 1.28, `Restart=always` | 7777 (+ WebRTC) |
+| **Исполнитель** | ядро **media-center** — включается и стартует | systemd `media-center.service`: от `guard` (drop-in `media-center.service.d/user.conf`), EGL через GBM на `/dev/dri/renderD128` без X-сервера, доступ по группам службы `video`, `render` (до 5 попыток; если контекст не создан за 30 с — выход и перезапуск службой), флаги из `/etc/default/media-center`, окружение GStreamer 1.28, `Restart=always` | 7777 (+ WebRTC) |
 | | `signaling-server` — сигналинг WebRTC | Docker, сеть хоста, `restart: unless-stopped` — поднимается вместе с Docker | 8765, 8766 |
 | | `storage-service` — записи, архив, пул дисков | то же | 8001 |
 | **Мастер** | `frontend` — веб-интерфейс (nginx) | Docker, сеть хоста, `unless-stopped` | **80** |
