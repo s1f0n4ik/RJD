@@ -284,6 +284,22 @@ async def scenario(root: Path, env: dict, ports: dict) -> None:
     assert answer["t"] == "welcome" and answer["state"] == "wait"
     await until(lambda: reader.done(), timeout=8, what="silent agent dropped")
     assert not [r for r in await requests() if r["key_fp"] == quiet.fingerprint and r["online"]]
+    # Плата перезагрузилась: прежнее соединение ключа ещё числится на связи, но не отвечает на ping — новое принимается
+    # после проверки (раньше срока сигнала), без отказа и без тревоги второго соединения
+    reboot = keys.MachineKey(root / "reboot.pem")
+    reboot.load_or_create()
+    ws_old, _, reader_old, answer = await raw_agent(ports["agents"], context, reboot)
+    assert answer["t"] == "welcome", answer
+    ws_old.transport.pause_reading()
+    started = time.monotonic()
+    ws_new, _, reader_new, answer = await raw_agent(ports["agents"], context, reboot)
+    assert answer["t"] == "welcome" and answer["state"] == "wait", answer
+    assert time.monotonic() - started < fleet_module.ONLINE_MS / 1000 - 0.5, "replaced by the probe, not by the heartbeat expiry"
+    duplicates = (await portal.get("/_monitor/api/audit?action=key_duplicate")).json()["items"]
+    assert not [item for item in duplicates if item["details"].get("key") == reboot.fingerprint], duplicates
+    for ws, reader in ((ws_new, reader_new), (ws_old, reader_old)):
+        reader.cancel()
+        ws.transport.abort()
     # События портала: SSE отдаёт hello и изменения
     async with portal.stream("GET", "/_monitor/api/events") as events:
         lines = events.aiter_lines()
@@ -315,6 +331,7 @@ def main() -> None:
     fleet_module.ONLINE_MS = 3000
     agents_module.AUTH_TIMEOUT_S = 1
     agents_module.EXPIRE_CHECK_S = 0.5
+    agents_module.PROBE_S = 1
     report.Sources = FakeSources
     session_module.report.Sources = FakeSources
     with tempfile.TemporaryDirectory(prefix="b2-check-", ignore_cleanup_errors=True) as folder:

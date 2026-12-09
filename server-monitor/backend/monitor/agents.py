@@ -30,6 +30,11 @@ EXPIRE_CHECK_S = 5
 # Ретранслятор мастера (B5): потоки turn, которые открывает агент, — к coturn сервера по TCP
 TURN_STREAMS_MAX = 32
 TURN_CONNECT_S = 10
+# Тот же ключ пришёл, пока прежнее соединение числится на связи: прежнее проверяется ping'ом (агент ждёт ответа на вход
+# 10 с). Не ответило — плата перезагрузилась или связь оборвалась, его место занимает новое. Молчит дольше SILENT_S
+# (сигнал агента — раз в 15 с) — заменяется без проверки
+PROBE_S = 5
+SILENT_S = 20
 
 
 def fingerprint(public_raw: bytes) -> str:
@@ -152,6 +157,12 @@ class Agents:
             fresh = Conn(fp=fingerprint(public_raw), ip=ip, mux=mux, close=lambda: asyncio.ensure_future(self._close(mux, ws)),
                          connected_at=int(time.time() * 1000),
                          agent={"version": str(agent.get("version", ""))[:64], "tag": str(agent.get("tag", ""))[:64]})
+            existing = self.fleet.live.get(fresh.fp)
+            if existing is not None and not await self.answers(existing):
+                if self.fleet.live.get(fresh.fp) is existing:
+                    logger.info("Agent %s connected again from %s, the previous connection does not answer: replaced", fresh.fp, ip)
+                    existing.close()
+                    self.fleet.disconnected(existing)
             welcome = self.fleet.connected(fresh, base64.b64encode(public_raw).decode("ascii"))
             mux.send_ctl(welcome)
             if welcome["t"] != "welcome" or welcome["state"] not in ("wait", "on"):
@@ -210,6 +221,22 @@ class Agents:
             return public_raw
         except (binascii.Error, ValueError, InvalidSignature):
             return None
+
+    @staticmethod
+    async def answers(conn: Conn) -> bool:
+        # Прежнее соединение того же ключа живо: недавний сигнал и ответ на ping
+        if time.monotonic() - conn.last_beat >= SILENT_S:
+            return False
+        ws = getattr(conn.mux, "ws", None)
+        if ws is None or not hasattr(ws, "ping"):
+            return True
+        async def ping() -> None:
+            await (await ws.ping())
+        try:
+            await asyncio.wait_for(ping(), PROBE_S)
+            return True
+        except (asyncio.TimeoutError, websockets.ConnectionClosed, RuntimeError):
+            return False
 
     def send_ice(self, conn: Conn) -> None:
         # Учётные данные coturn для плат машины; новые — когда карточка стала другой, срок подходит к концу или

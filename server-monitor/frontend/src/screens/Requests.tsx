@@ -222,6 +222,8 @@ export function Requests() {
     const alertsLoad = useSerialLoad('alerts', () => api<{ items: AuditItem[] }>(`/audit?action=key_duplicate&since=${Date.now() - ALERT_MS}&limit=20`).then(body => body.items),
         `${updatedAt}:${requests.length}`);
     const alerts = alertsLoad.data ?? [];
+    // Тревоги свёрнуты: настоящий дубль ключа редок, строка с числом видна всегда
+    const [alertsOpen, setAlertsOpen] = useState(false);
     // Срок показа тревоги проверяется и без новых событий
     useEffect(() => {
         const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -303,15 +305,17 @@ export function Requests() {
                         ) : null}
                         {alertsLoad.error ? <div className="banner is-err"><Icon name="warn" size={15} />Тревоги второго соединения ключа не загрузились.</div> : null}
                         {shownAlerts.length ? (
-                            <section className="sm-attn"><h2>Требует внимания <span className="n">{Math.min(3, shownAlerts.length)}</span></h2>
-                                {shownAlerts.slice(0, 3).map(a => (
-                                    <div key={a.id} className="sm-item is-err">
+                            <section className="sm-attn">
+                                <h2><button className="sm-attn-toggle" aria-expanded={alertsOpen} onClick={() => setAlertsOpen(v => !v)}>
+                                    Второе соединение ключа за сутки <span className="n">{shownAlerts.length}</span><Icon name="chev" size={14} className="ico chev" /></button></h2>
+                                {alertsOpen ? shownAlerts.map(a => (
+                                    <div key={a.id} className="sm-item is-warn">
                                         <span className="orb"><Icon name="warn" size={15} /></span>
                                         <div className="t"><b>{a.details.name ? `Ключ карточки «${String(a.details.name)}» пришёл во втором соединении` : 'Ключ пришёл во втором соединении'}</b>
-                                            <small>Второе соединение с {String(a.details.ip ?? 'неизвестного адреса')} отклонено {when(a.at)}. Первое не тронуто. Возможно, образ машины скопирован на другую плату.</small></div>
+                                            <small>Второе соединение с {String(a.details.ip ?? 'неизвестного адреса')} отклонено {when(a.at)}: первое в это время отвечало. Если повторяется — возможно, образ машины скопирован на другую плату.</small></div>
                                         {a.machine_id ? <button className="btn btn--sm" onClick={() => navigate(`/machines/${a.machine_id}`)}>Карточка</button> : null}
                                     </div>
-                                ))}
+                                )) : null}
                             </section>
                         ) : null}
                         {body}
