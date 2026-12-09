@@ -1,7 +1,7 @@
 import type { Segment } from './model';
 import { dateKey, dayStartMs, fmtTime, segmentAfter } from './model';
 import type { IndexEntry, InitInfo } from './mp4';
-import { fetchRange, fetchStream, parseHead, parseTail } from './mp4';
+import { HttpError, fetchRange, fetchStream, moofTime, parseHead, parseTail } from './mp4';
 
 // Лента архива поверх MediaSource: файлы читаются кусками по ключевым кадрам,
 // сегменты идут друг за другом в одном буфере, разрывы перепрыгиваются
@@ -26,6 +26,8 @@ interface FileMeta {
     init: Uint8Array<ArrayBuffer>;
     entries: IndexEntry[];
     total: number;
+    // Время первого фрагмента файла в часах tfra
+    base: number;
 }
 
 interface Cursor {
@@ -39,8 +41,22 @@ interface Cursor {
     untilSec: number;
 }
 
+// missing — файла нет на устройстве, network — устройство не ответило,
+// codec — браузер не играет кодек, broken — файл не читается
+export type FeedError = 'missing' | 'network' | 'codec' | 'broken';
+
+const errorKind = (e: unknown): FeedError => {
+    if (e instanceof HttpError) return e.status === 404 || e.status === 410 ? 'missing' : 'network';
+    // fetch без ответа: сеть или устройство недоступны
+    if (e instanceof TypeError) return 'network';
+    return 'broken';
+};
+
+// Сколько секунд щели перед данными перепрыгивать после перемотки
+const HOLE_SEC = 2;
+
 export interface FeedEvents {
-    onError: (message: string) => void;
+    onError: (kind: FeedError) => void;
     // Данные кончились и дальше сегментов нет
     onEnd: () => void;
 }
@@ -131,7 +147,7 @@ export class ArchiveFeed {
         try {
             meta = await this.load(segment, seq);
         } catch (e) {
-            if (seq === this.seq) this.fail(String(e));
+            if (seq === this.seq) this.fail(errorKind(e), String(e));
             return;
         }
         if (seq !== this.seq) return;
@@ -155,8 +171,7 @@ export class ArchiveFeed {
         const t = (ms - this.origin) / 1000;
 
         // Часы tfra абсолютные, tfdt в файле считается от нуля — ищем в часах tfra
-        const { info } = meta;
-        const base = meta.entries.length ? meta.entries[0].time : info.firstTime;
+        const { info, base } = meta;
         const target = base + ((ms - segment.start_ms) / 1000) * info.timescale;
         let pos = info.initEnd;
         let time = base;
@@ -269,24 +284,36 @@ export class ArchiveFeed {
 
         let meta: FileMeta;
         if (parsed.kind === 'plain') {
-            meta = { info: null, init: new Uint8Array(0), entries: [], total: head.total };
+            meta = { info: null, init: new Uint8Array(0), entries: [], total: head.total, base: 0 };
             log(`open ${segment.file}: progressive mp4, ${head.total} bytes`);
         } else {
             const { info } = parsed;
             const tailStart = Math.max(info.initEnd, head.total - TAIL_BYTES);
             const tail = await fetchRange(url, tailStart, head.total - 1, aborter.signal);
+            const entries = parseTail(tail.bytes, tailStart, head.total);
             meta = {
                 info,
                 init: head.bytes.slice(0, info.initEnd),
-                entries: parseTail(tail.bytes, tailStart, head.total),
+                entries,
                 total: head.total,
+                base: await this.baseOf(url, info, entries, aborter.signal),
             };
-            log(`open ${segment.file}: ${info.mime}, ${head.total} bytes, ${meta.entries.length} keyframes`);
+            log(`open ${segment.file}: ${info.mime}, ${head.total} bytes, ${entries.length} keyframes, base ${meta.base}`);
         }
 
         // Пишущийся файл растёт, его индекс не запоминаем
         if (segment.closed) this.metas.set(segment.path, meta);
         return meta;
+    }
+
+    // Индекс может начинаться не с первого фрагмента: тогда сдвиг часов tfra берётся по tfdt его фрагмента
+    private async baseOf(url: string, info: InitInfo, entries: IndexEntry[], signal: AbortSignal): Promise<number> {
+        const first = entries[0];
+        if (!first) return info.firstTime;
+        if (first.offset === info.initEnd) return first.time;
+        const head = await fetchRange(url, first.offset, first.offset + 4095, signal);
+        const time = moofTime(head.bytes);
+        return time === null ? first.time : first.time - (time - info.firstTime);
     }
 
     private async step() {
@@ -317,14 +344,14 @@ export class ArchiveFeed {
         } catch (e) {
             if (seq === this.seq) {
                 this.busy = false;
-                this.fail(String(e));
+                this.fail(errorKind(e), String(e));
             }
             return;
         }
         if (seq !== this.seq) return;
         this.busy = false;
 
-        const base = cursor.meta.entries.length ? cursor.meta.entries[0].time : info.firstTime;
+        const { base } = cursor.meta;
         const fileBase = (cursor.segment.start_ms - this.origin) / 1000;
 
         if (next) {
@@ -351,7 +378,7 @@ export class ArchiveFeed {
         try {
             meta = await this.load(segment, seq);
         } catch (e) {
-            if (seq === this.seq) this.fail(String(e));
+            if (seq === this.seq) this.fail(errorKind(e), String(e));
             return;
         }
         if (seq !== this.seq) return;
@@ -370,7 +397,7 @@ export class ArchiveFeed {
             segment,
             meta,
             pos: meta.info.initEnd,
-            time: meta.entries.length ? meta.entries[0].time : meta.info.firstTime,
+            time: meta.base,
             startSec: startSec ?? fileBase,
             untilSec: untilSec ?? fileBase,
         };
@@ -406,11 +433,10 @@ export class ArchiveFeed {
         }
     }
 
-    private fail(message: string) {
+    private fail(kind: FeedError, detail: string) {
         const media = this.video.error;
-        const text = media?.message ? `${message} · ${media.message}` : message;
-        log('error:', text, 'buffered:', this.bufferedText());
-        this.events.onError(text);
+        log('error:', kind, detail, media?.message ?? '', 'buffered:', this.bufferedText());
+        this.events.onError(kind);
     }
 
     // ── MediaSource ──
@@ -464,13 +490,13 @@ export class ArchiveFeed {
         if (!this.source) return false;
         if (!this.buffer) {
             if (!MediaSource.isTypeSupported(mime)) {
-                this.fail(`браузер не играет ${mime}`);
+                this.fail('codec', `unsupported ${mime}`);
                 return false;
             }
             const buffer = this.source.addSourceBuffer(mime);
             buffer.mode = 'segments';
             buffer.addEventListener('updateend', () => this.pump());
-            buffer.addEventListener('error', () => this.fail('ошибка буфера'));
+            buffer.addEventListener('error', () => this.fail('broken', 'source buffer error'));
             this.buffer = buffer;
             this.mime = mime;
         } else if (this.mime !== mime) {
@@ -539,7 +565,23 @@ export class ArchiveFeed {
                 op();
             } catch (e) {
                 this.ops.length = 0;
-                this.fail(String(e));
+                this.fail('broken', String(e));
+                return;
+            }
+        }
+        if (buffer && !buffer.updating && !this.ops.length) this.unstick();
+    }
+
+    // Перемотка встала в щель перед данными: элемент ждёт кадра, которого нет, — встаём на начало данных
+    private unstick() {
+        if (!this.video.seeking) return;
+        const t = this.video.currentTime;
+        const ranges = this.video.buffered;
+        for (let i = 0; i < ranges.length; i++) {
+            if (ranges.start(i) <= t && t <= ranges.end(i)) return;
+            if (ranges.start(i) > t && ranges.start(i) - t <= HOLE_SEC) {
+                log(`seek hole ${t.toFixed(2)}s -> ${ranges.start(i).toFixed(2)}s`);
+                this.video.currentTime = ranges.start(i);
                 return;
             }
         }

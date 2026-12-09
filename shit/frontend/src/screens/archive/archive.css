@@ -303,6 +303,9 @@
 }
 
 .arch-empty svg { width: 34px; height: 34px; opacity: .5 }
+.arch-empty small { margin-top: -6px; max-width: 360px; font-size: 13px; color: var(--fg-3); text-align: center; line-height: 1.45 }
+.arch-empty.is-err > svg { color: var(--err); opacity: .9 }
+.arch-empty .btn svg { width: 15px; height: 15px; opacity: 1 }
 
 .arch-ctl {
   position: absolute;

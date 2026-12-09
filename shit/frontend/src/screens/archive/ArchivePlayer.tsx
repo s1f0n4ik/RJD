@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Icon } from '../../app/Icons';
 import { ArchiveFeed } from './feed';
+import type { FeedError } from './feed';
 import type { Segment, Track } from './model';
 import { fmtTime, goneAt, isRecorded, runAfter, segmentAt, segmentUrl, trackKey } from './model';
 
@@ -22,6 +23,14 @@ interface Props {
     onSeekTo: (ms: number) => void;
 }
 
+// Что видит оператор, когда запись не открылась
+const FAILURE: Record<FeedError, { title: string; hint: string }> = {
+    missing: { title: 'Запись не найдена', hint: 'Файл удалён с устройства. Выберите другой момент на таймлайне' },
+    network: { title: 'Устройство с записью не отвечает', hint: 'Проверьте, что оно в сети, и повторите' },
+    codec: { title: 'Браузер не показывает видео этой камеры', hint: 'Откройте архив в Chrome или Edge последней версии' },
+    broken: { title: 'Запись повреждена', hint: 'Выберите другой момент на таймлайне' },
+};
+
 export function ArchivePlayer({
     track, segments: allSegments, seek, playing, speed, onProgress, onPlayingChange, onTrackEnd, onSeekTo,
 }: Props) {
@@ -40,7 +49,7 @@ export function ArchivePlayer({
 
     const [current, setCurrent] = useState<Segment | null>(null);
     const [failed, setFailed] = useState(false);
-    const [error, setError] = useState('');
+    const [error, setError] = useState<FeedError>('broken');
 
     // Колбэки экрана меняются каждый рендер, лента живёт дольше
     const callbacks = useRef({ onProgress, onPlayingChange, onTrackEnd });
@@ -57,9 +66,9 @@ export function ArchivePlayer({
         if (!element || !track) return;
 
         const instance = new ArchiveFeed(element, segment => segmentUrl(track, segment), {
-            onError: message => {
+            onError: kind => {
                 settling.current = false;
-                setError(message);
+                setError(kind);
                 setFailed(true);
             },
             onEnd: () => {
@@ -214,7 +223,8 @@ export function ArchivePlayer({
                     // Событие доезжает позже пересоздания источника — тогда error уже пуст
                     const media = video.current?.error;
                     if (!media) return;
-                    setError(media.message);
+                    console.info('[archive] media error:', media.code, media.message);
+                    setError(media.code === MediaError.MEDIA_ERR_NETWORK ? 'network' : 'broken');
                     setFailed(true);
                 }}
             />
@@ -238,12 +248,15 @@ export function ArchivePlayer({
             )}
 
             {failed && (
-                <div className="arch-empty">
+                <div className="arch-empty is-err" role="alert">
                     <Icon name="warn" />
-                    <span className="seps">
-                        <span>Фрагмент не открылся: {current?.file}</span>
-                        {error && <span>{error}</span>}
-                    </span>
+                    <span>{FAILURE[error].title}</span>
+                    <small>{FAILURE[error].hint}</small>
+                    {error === 'network' && (
+                        <button type="button" className="btn btn--sm" onClick={() => onSeekTo(feed.current?.positionMs() ?? seek.ms)}>
+                            <Icon name="refresh" size={15} />Повторить
+                        </button>
+                    )}
                 </div>
             )}
         </div>

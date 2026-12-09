@@ -129,6 +129,13 @@ function tfdtOf(data: DataView, moof: Box): number | null {
         : data.getUint32(tfdt.body + 4);
 }
 
+// Декодное время фрагмента, с которого начинаются байты; null — там не moof
+export function moofTime(bytes: Uint8Array): number | null {
+    const data = view(bytes);
+    const moof = boxes(data, 0, bytes.length)[0];
+    return moof?.type === 'moof' ? tfdtOf(data, moof) : null;
+}
+
 export function parseHead(bytes: Uint8Array): HeadResult {
     const data = view(bytes);
     const top = boxes(data, 0, bytes.length);
@@ -203,6 +210,16 @@ export function parseTail(tail: Uint8Array, tailStart: number, total: number): I
     return entries;
 }
 
+// Устройство ответило на запрос файла не данными
+export class HttpError extends Error {
+    status: number;
+
+    constructor(status: number) {
+        super(`HTTP ${status}`);
+        this.status = status;
+    }
+}
+
 // Общий размер ресурса из Content-Range: bytes a-b/total
 export function totalOf(response: Response, fallback: number): number {
     const match = /\/(\d+)\s*$/.exec(response.headers.get('content-range') ?? '');
@@ -213,7 +230,7 @@ export async function fetchRange(
     url: string, start: number, end: number, signal: AbortSignal,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; total: number }> {
     const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal });
-    if (response.status !== 206 && response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    if (response.status !== 206 && response.status !== 200) throw new HttpError(response.status);
 
     const bytes = new Uint8Array(await response.arrayBuffer());
     // Сервер без Range отдаёт файл целиком — это и есть его размер
@@ -226,7 +243,7 @@ export async function fetchStream(
     onChunk: (chunk: Uint8Array<ArrayBuffer>) => void,
 ): Promise<void> {
     const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal });
-    if (response.status !== 206 && response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    if (response.status !== 206 && response.status !== 200) throw new HttpError(response.status);
     if (!response.body) throw new Error('empty body');
 
     const reader = response.body.getReader();

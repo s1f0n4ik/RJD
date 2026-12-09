@@ -125,7 +125,10 @@ export function ArchiveScreen() {
                     setCenter(next.last_ms - ZOOMS[DEFAULT_ZOOM].span / 4);
                 }
             })
-            .catch(e => { if (first) setError(String(e)); })
+            .catch(e => {
+                console.info('[archive] shape:', String(e));
+                if (first) setError(String(e));
+            })
             .finally(() => setLoading(false));
     }, []);
 
@@ -570,7 +573,7 @@ export function ArchiveScreen() {
 
             {(error || (loading && !shape)) && (
                 <div className={`arch-toast${error ? ' is-err' : ''}`}>
-                    <span>{error ? `Архив не отвечает: ${error}` : 'Читаем архив…'}</span>
+                    <span>{error ? 'Архив не отвечает. Пробуем снова каждые 10 секунд' : 'Читаем архив…'}</span>
                     {error && (
                         <button type="button" onClick={() => setError(null)} aria-label="Закрыть">
                             <Icon name="x" size={12} />
