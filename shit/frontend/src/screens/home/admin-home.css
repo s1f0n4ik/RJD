@@ -1,0 +1,57 @@
+/* Главная администратора: сводка, плитки разделов, устройства и накопители */
+
+.hm-admin .hero{
+  display:flex;align-items:center;gap:26px;flex-wrap:wrap;
+  padding:22px 24px;margin-bottom:20px;
+  background:linear-gradient(180deg,var(--panel),var(--surface));
+  border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow);
+}
+.hm-admin .hero h1{font-size:24px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+.hm-admin .hero-stats{margin-left:auto;display:flex;gap:28px}
+
+.hm-admin .stat b{display:block;font-family:var(--mono);font-size:23px;font-weight:700;letter-spacing:-.02em;line-height:1}
+.hm-admin .stat span{display:block;margin-top:6px;font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-3)}
+.hm-admin .stat.is-warn b{color:var(--warn)}
+.hm-admin .stat.is-acc b{color:var(--acc)}
+.hm-admin .stat.is-err b{color:var(--err)}
+
+.hm-admin .cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:20px;align-items:start}
+.hm-admin .stack{display:flex;flex-direction:column;gap:20px}
+
+.hm-admin .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(218px,1fr));gap:14px}
+.hm-admin .tile{
+  display:flex;flex-direction:column;gap:10px;padding:16px;min-height:124px;text-align:left;
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg);
+  box-shadow:var(--shadow);transition:var(--tr-ui);
+}
+.hm-admin .tile:hover{background:var(--panel-2);border-color:var(--line-hi);transform:translateY(-1px)}
+.hm-admin .tile .ico{width:22px;height:22px;color:var(--acc)}
+.hm-admin .tile b{font-size:14px;font-weight:600}
+.hm-admin .tile span{font-size:12px;color:var(--fg-3);line-height:1.42}
+.hm-admin .tile .foot{margin-top:auto;font-family:var(--mono);font-size:10.5px;color:var(--fg-2)}
+/* Значения внутри .seps — внуки, общее правило .tile span их перебивает */
+.hm-admin .tile .foot span{font-size:inherit;color:inherit;line-height:inherit}
+/* Плитка недоступного модуля: причина написана прямо в ней */
+.hm-admin .tile.is-off{opacity:.5;filter:grayscale(.6);cursor:not-allowed}
+.hm-admin .tile.is-off:hover{transform:none;background:var(--panel);border-color:var(--line)}
+.hm-admin .tile.is-off .foot{color:var(--warn)}
+
+.hm-admin .home-dev-tags{display:flex;flex-wrap:wrap;gap:5px}
+.hm-admin .home-dev-tags .tag{padding:2px 7px;font-size:11px}
+
+/* Накопитель: полоса по разделам и подписи разделов */
+.hm-admin .disk + .disk{margin-top:16px}
+.hm-admin .disk-h{margin-bottom:8px}
+.hm-admin .disk-sub{margin:-3px 0 9px}
+.hm-admin .disk-sub .is-w{color:var(--fg-2)}
+.hm-admin .disk-lg{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:11px;color:var(--fg-3)}
+.hm-admin .disk-lg span{display:inline-flex;align-items:center;gap:6px}
+.hm-admin .disk-lg .num{font-family:var(--mono);font-size:11px;color:var(--fg-2)}
+.hm-admin .disk-lg i{width:8px;height:8px;border-radius:2px;flex:0 0 8px;background:var(--acc)}
+.hm-admin .disk-lg i.dk-jr{background:var(--viol)}
+.hm-admin .disk-lg i.dk-ot{background:var(--line-hi)}
+.hm-admin .disk-lg i.dk-fr{background:var(--input);box-shadow:inset 0 0 0 1px var(--line)}
+.hm-admin .disk.is-warn .disk-lg i.dk-ar{background:var(--warn)}
+.hm-admin .disk.is-err .disk-lg i.dk-ar{background:var(--err)}
+
+.hm-admin .home-det .tag{margin-left:auto;flex:0 0 auto}

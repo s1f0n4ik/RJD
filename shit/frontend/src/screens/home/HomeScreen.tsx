@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
 import { canOpen, isAdmin, useNav, useRole } from '../../app/role';
 import { useSystem } from '../../app/SystemContext';
+import { AdminHome } from './AdminHome';
 import { EASE_OUT, reducedMotion } from '../../app/motion';
 import { useNeuralStatus, type NeuralDeviceStatus } from '../../app/neuralStatus';
 import { describeError } from '../../components/webrtc/error-codes';
@@ -644,7 +645,12 @@ function ProfileCard({ profile, gatewayId }: { profile: ActiveProfile | null | u
 
 // ── Экран ──
 
+// Администратор видит прежнюю главную с плитками разделов, остальные роли — состояние подсистем
 export function HomeScreen() {
+    return isAdmin(useRole()) ? <AdminHome /> : <ObserverHome />;
+}
+
+function ObserverHome() {
     const role = useRole();
     const admin = isAdmin(role);
     const nav = useNav(role);
