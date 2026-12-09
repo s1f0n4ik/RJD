@@ -627,10 +627,14 @@ select.sel:disabled{opacity:.45;cursor:not-allowed}
 .mod-rows .card-b{padding:14px 16px}
 .mod-loading{flex:1;display:grid;place-items:center}
 
-.notice{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:40px}
-.notice .ico{width:44px;height:44px;color:var(--warn)}
-.notice h2{font-size:20px;font-weight:700}
-.notice p{color:var(--fg-2);font-size:13.5px;max-width:420px;line-height:1.55}
+/* Состояние раздела вместо содержимого: значок в рамке, заголовок, пояснение, действие; значки кнопок не задевает */
+.notice{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:40px;animation:notice-in var(--t-slow) var(--ease-out)}
+.notice>.ico{box-sizing:content-box;width:18px;height:18px;padding:10px;margin-bottom:6px;border:1px solid var(--warn-edge);border-radius:10px;background:var(--surface);color:var(--warn)}
+.notice h2{font-size:15px;font-weight:600;color:var(--fg)}
+.notice p{color:var(--fg-3);font-size:13px;max-width:380px;line-height:1.5}
+.notice>.btn,.notice>div{margin-top:8px}
+@keyframes notice-in{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.notice{animation:none}}
 
 /* Подтверждение и тост раздела */
 .modal--confirm{--modal-w:440px}

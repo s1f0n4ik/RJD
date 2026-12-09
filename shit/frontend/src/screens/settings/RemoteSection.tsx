@@ -503,9 +503,10 @@ export default function RemoteSection() {
     if (loadFailed) {
         return (
             <section className="screen mod-screen ra-screen">
-                <div className="notice">
+                <div className="notice" role="alert">
                     <Icon name="warn" className="ico" />
-                    <h2>Мастер не ответил</h2>
+                    <h2>Настройки удалённого доступа не загрузились</h2>
+                    <p>Мастер не ответил. Проверьте, что он в сети, и повторите.</p>
                     <button type="button" className="btn" onClick={load}><Icon name="refresh" size={14} />Повторить</button>
                 </div>
             </section>
