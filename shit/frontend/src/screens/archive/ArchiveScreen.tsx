@@ -13,7 +13,7 @@ import type { ArchiveShape, ArchiveState, DeleteResult, Segment, Track } from '.
 import {
     DAY_MS, DEFAULT_ZOOM, ZOOMS, dateKey, dayStartMs, fetchSegments,
     fetchShape, fetchState, fmtBytes, fmtDate, fmtDuration, fmtTime,
-    goneWithin, recordedWithin, segmentAt, segmentUrl, trackKey,
+    goneWithin, isAvailable, isWhole, recordedWithin, segmentAt, segmentUrl, trackKey,
 } from './model';
 import { formatBytes } from '../devices/model';
 import './archive.css';
@@ -166,21 +166,37 @@ export function ArchiveScreen() {
             });
     }, [selected, cursorMs]);
 
-    // Дорожка выбирается сама: первая, где в окне что-то записано
+    // Дорожка выбирается сама: первая в списке. При открытии курсор встаёт
+    // на начало её последнего целого закрытого фрагмента
+    const placed = useRef(false);
     useEffect(() => {
         if (!tracks.length) return;
         if (selectedKey && tracks.some(track => trackKey(track) === selectedKey)) return;
 
-        const withData = tracks.find(track => track.segment_count > 0) || tracks[0];
-        setSelectedKey(trackKey(withData));
+        const first = tracks[0];
+        setSelectedKey(trackKey(first));
+        if (placed.current || cursorMs !== null) return;
+        placed.current = true;
 
-        if (cursorMs === null) {
-            const start = withData.runs[0]?.start_ms;
-            if (start) {
-                setCursorMs(start);
-                setSeek({ ms: start, token: Date.now() });
-            }
-        }
+        const run = first.runs.filter(isAvailable).at(-1);
+        if (!run) return;
+
+        const place = (ms: number) => {
+            // Оператор успел щёлкнуть по таймлайну — его выбор главнее
+            if (cursorRef.current !== null) return;
+            opened.current = true;
+            setCenter(ms - ZOOMS[DEFAULT_ZOOM].span / 4);
+            setCursorMs(ms);
+            setSeek({ ms, token: Date.now() });
+        };
+        fetchSegments(first, run.end_ms - SEGMENT_SPAN_MS, run.end_ms + 1)
+            .then(data => {
+                const last = data.segments
+                    .filter(s => s.camera_id === first.camera_id && s.stream_key === first.stream_key && isWhole(s))
+                    .at(-1);
+                place(last ? last.start_ms : run.start_ms);
+            })
+            .catch(() => place(run.start_ms));
     }, [tracks, selectedKey, cursorMs]);
 
     // ── окно ──

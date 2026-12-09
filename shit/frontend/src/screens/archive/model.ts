@@ -252,6 +252,10 @@ export function segmentAfter(segments: Segment[], ms: number): Segment | null {
     return segments.find(s => s.start_ms >= ms) || null;
 }
 
+// Целый фрагмент: дописан, лежит на подключённом диске, длится не меньше секунды и несёт кадры, а не один заголовок
+export const isWhole = (s: Segment) =>
+    s.closed && s.available !== false && s.end_ms - s.start_ms >= 1000 && s.size_bytes > 65_536;
+
 // Кусок на подключённом диске — его можно смотреть и выгружать
 export const isAvailable = (run: Run) => run.available !== false;
 
