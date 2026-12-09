@@ -205,32 +205,31 @@ async def upload_model(request: Request, filename: str, device: Optional[str] = 
     return {"data": {"filename": name, "size": asset["size"], "path": _model_path(name, device), **_package_field(asset)}}
 
 
+# Чтение конфигураций, классов и суперклассов: маршруты открыты всем ролям в neural_view.py
+
 # Конфигурации общие для профиля: список с описанием модели или одна целиком
-@router.get("/neural/configurations")
-async def get_configurations(id: Optional[str] = None):
+async def configurations_data(id: Optional[str] = None) -> dict:
     _, bodies = _bodies()
     await _learn_models(bodies)
     infos = get_store().assets()
     if id is not None:
-        return {"data": _config_view(_config(bodies, id), infos)}
-    return {"data": {"configurations": [
+        return _config_view(_config(bodies, id), infos)
+    return {"configurations": [
         {"id": key, "name": cfg.get("name") or key, "model": _model_desc(cfg, infos)}
         for key, cfg in sorted(bodies.get("neural_config", {}).items())
-    ]}}
+    ]}
 
 
-@router.get("/neural/classes")
-def get_classes(config_id: str):
+def classes_data(config_id: str) -> dict:
     _, bodies = _bodies()
     classes = _config(bodies, config_id).get("classes") or {}
-    return {"data": {"config_id": config_id, "classes": [{**value, "id": key} for key, value in classes.items()]}}
+    return {"config_id": config_id, "classes": [{**value, "id": key} for key, value in classes.items()]}
 
 
-@router.get("/neural/superclasses")
-def get_superclasses(config_id: str):
+def superclasses_data(config_id: str) -> dict:
     _, bodies = _bodies()
     supers = _config(bodies, config_id).get("superclasses") or {}
-    return {"data": {"config_id": config_id, "superclasses": [{**value, "key": key} for key, value in supers.items()]}}
+    return {"config_id": config_id, "superclasses": [{**value, "key": key} for key, value in supers.items()]}
 
 
 @router.post("/neural/configurations")

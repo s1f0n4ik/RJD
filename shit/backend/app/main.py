@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import logging
 
 from app.config import settings
-from app.routers import loaders, status, streams, auth, layouts, devices, device_proxy, archive, configurations, machine_config, neural_config, surround, iskra
+from app.routers import loaders, status, streams, auth, layouts, devices, device_proxy, archive, configurations, machine_config, neural_config, neural_view, surround, iskra
 from app.routers import time as time_router
 from app.routers import tests as tests_router
 from app.routers import system_update as system_update_router
@@ -79,6 +79,7 @@ app.include_router(archive.router, prefix="/api", tags=["Archive"])
 app.include_router(configurations.router, prefix="/api", tags=["Configurations"])
 app.include_router(machine_config.router, prefix="/api", tags=["MachineConfig"])
 app.include_router(neural_config.router, prefix="/api", tags=["NeuralConfig"])
+app.include_router(neural_view.router, prefix="/api", tags=["NeuralConfig"])
 app.include_router(surround.router, prefix="/api", tags=["Surround"])
 app.include_router(iskra.router, prefix="/api", tags=["Iskra"])
 app.include_router(tests_router.router, prefix="/api")

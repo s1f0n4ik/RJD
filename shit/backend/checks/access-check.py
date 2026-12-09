@@ -117,6 +117,12 @@ HTTP_CASES = [
     (Access.ADMIN, "POST", "/api/devices", {"json": {}}),
     (Access.ADMIN, "PUT", "/api/time/config", {"json": {}}),
     (Access.ADMIN, "GET", "/api/update/state", {}),
+    # Классы конфигураций подписывают обнаружения в журнале и на главной наблюдателя; правка — администратору
+    (Access.PUBLIC, "GET", "/api/neural/configurations", {}),
+    (Access.PUBLIC, "GET", "/api/neural/classes?config_id=x", {}),
+    (Access.PUBLIC, "GET", "/api/neural/superclasses?config_id=x", {}),
+    (Access.ADMIN, "POST", "/api/neural/configurations", {"json": {}}),
+    (Access.ADMIN, "GET", "/api/neural/streams", {}),
     (Access.PUBLIC, "GET", "/d/dev1/mc/camera", {}),
     (Access.PUBLIC, "GET", "/d/dev1/mc/neural/classes?config_id=x", {}),
     (Access.LAN_FREE, "POST", "/d/dev1/mc/linker/view-mode", {"json": {}}),

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from app.routers import neural_config  # noqa: E402
+from app.routers import neural_config, neural_view  # noqa: E402
 from app.services import auth, config_sync  # noqa: E402
 from app.services.config_store import ConfigStore  # noqa: E402
 
@@ -115,6 +115,7 @@ with tempfile.TemporaryDirectory(prefix="neural-api-check-") as folder, ExitStac
 
     app = FastAPI()
     app.include_router(neural_config.router, prefix="/api")
+    app.include_router(neural_view.router, prefix="/api")
     api = stack.enter_context(TestClient(app))
     api.headers["Authorization"] = f"Bearer {auth.create_access_token({'sub': 'admin', 'role': 'admin'})}"
 
