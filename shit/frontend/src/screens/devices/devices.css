@@ -23,6 +23,7 @@
 .met{display:flex;align-items:center;gap:10px;font-size:12px}
 .met .k{color:var(--fg-3);flex:0 0 104px}
 .met .bar{flex:1}
+.met .bar i{transition:width 700ms var(--ease-out),background-color var(--t-slow) var(--ease-out)}
 .met .v{font-family:var(--mono);font-size:11.5px;color:var(--fg-2);width:92px;text-align:right;font-variant-numeric:tabular-nums}
 .dev-b .kv{display:flex;align-items:center;font-size:12px;border:none;padding:0}
 .dev-b .kv .k{color:var(--fg-3);flex:0 0 104px}
@@ -166,8 +167,8 @@
 
 
 @media (prefers-reduced-motion:reduce){
-    .dev-side,.dev-grip,.dev-grip svg,.add-dev-modal{transition:none}
-    .add-dev-card,.adc-state .dot.is-wait{animation:none}
+    .dev-side,.dev-grip,.dev-grip svg,.add-dev-modal,.met .bar i{transition:none}
+    .add-dev-card,.adc-state .dot.is-wait,.dev-stale,.dev-screen .fld .dev-stale .ico{animation:none}
 }
 
 /* Как устройство входит в профиль: режим, отсутствующее устройство и пояснение */

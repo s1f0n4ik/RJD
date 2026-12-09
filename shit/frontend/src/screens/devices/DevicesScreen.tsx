@@ -33,7 +33,7 @@ import {
     type RoutingSlot,
 } from './model';
 import './devices.css';
-import { useFlash } from '../../app/motion';
+import { useFlash, useTweenText } from '../../app/motion';
 import { sameJson } from '../../utils/same-json';
 
 const CAMERAS_POLL_MS = 15_000;
@@ -42,6 +42,11 @@ const SIDE_WIDTH = 340;
 interface CameraCount {
     total: number;
     offline: boolean;
+}
+
+// Значение телеметрии: новые числа перетекают из прежних
+function Tween({ text }: { text: string }) {
+    return <span ref={useTweenText<HTMLSpanElement>(text)} />;
 }
 
 export function DevicesScreen() {
@@ -381,7 +386,7 @@ export function DevicesScreen() {
                                                     </span>
                                                     <span className="v">
                                                         <span className="seps">
-                                                            <span>{metric.value}</span>
+                                                            <Tween text={metric.value} />
                                                             {metric.note && <span>{metric.note}</span>}
                                                         </span>
                                                     </span>
@@ -393,8 +398,8 @@ export function DevicesScreen() {
                                                 <span className="v">
                                                     {net ? (
                                                         <>
-                                                            <span className="net-rx">↓ {net.rx}</span>
-                                                            <span className="net-tx">↑ {net.tx}</span>
+                                                            <span className="net-rx">↓ <Tween text={net.rx} /></span>
+                                                            <span className="net-tx">↑ <Tween text={net.tx} /></span>
                                                             <span>Мбит/с</span>
                                                         </>
                                                     ) : '—'}
