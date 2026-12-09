@@ -2,64 +2,99 @@
 body.ui-new .home .scroll{scrollbar-width:none;scrollbar-gutter:auto}
 body.ui-new .home .scroll::-webkit-scrollbar{display:none}
 
-/* Главная: сводка, плитки разделов, службы и накопители */
+/* Главная: вердикт, табло шести подсистем, «Требует внимания» и блоки подсистем.
+   Цвет — только у того, что не в порядке: без свечения, заливок и цветных рамок.
+   Тона фона — rgba, а не color-mix: Chromium 110 на плате его не понимает */
 
-.hero{
-  display:flex;align-items:center;gap:26px;flex-wrap:wrap;
-  padding:22px 24px;margin-bottom:20px;
-  background:linear-gradient(180deg,var(--panel),var(--surface));
-  border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow);
-}
+/* Отметка состояния: плоская точка без свечения */
+.hm-dot{display:inline-block;width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:var(--line-hi);transition:background-color var(--t-slow) var(--ease-out)}
+.hm-dot.ok{background:var(--ok)}
+.hm-dot.warn{background:var(--warn)}
+.hm-dot.err{background:var(--err)}
+.hm-dot.off{background:transparent;box-shadow:inset 0 0 0 1.5px var(--line-hi)}
+.hm-dot.wait{animation:hm-wait 1.2s ease-in-out infinite}
+@keyframes hm-wait{50%{opacity:.35}}
 
-.hero h1{font-size:24px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+/* Шапка: заголовок и одна строка вердикта */
+.hm-head{margin-bottom:16px}
+.hm-head h1{font-size:24px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+.hm-verdict{display:flex;align-items:center;gap:9px;margin-top:8px;min-height:20px;font-size:13.5px;color:var(--fg-3);animation:hm-swap .24s var(--ease-out)}
+.hm-verdict b{font-weight:600;color:var(--fg)}
+.hm-verdict.is-ok b{color:var(--ok)}
+.hm-verdict.is-warn b{color:var(--warn)}
+.hm-verdict.is-err b{color:var(--err)}
 
-.hero p{color:var(--fg-2);font-size:13.5px;margin-top:6px}
+/* Табло: подсистема, значение; подпись под значением — только когда что-то не так */
+.hm-board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:18px;background:linear-gradient(180deg,var(--panel),var(--surface));border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow);overflow:hidden;transition:opacity .4s var(--ease-out)}
+.hm-cell{display:flex;flex-direction:column;gap:7px;min-width:0;padding:14px 16px 15px;text-align:left;border-right:1px solid var(--line);transition:background-color var(--t-mid) var(--ease-out)}
+.hm-cell:last-child{border-right:none}
+.hm-cell:hover{background:rgba(255,255,255,.03)}
+.hm-cell:focus-visible{outline:2px solid var(--acc-dim);outline-offset:-2px}
+.hm-cell .k{display:flex;align-items:center;gap:8px;font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--fg-3);white-space:nowrap}
+.hm-cell .v{font-family:var(--mono);font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.15;color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:hm-swap .24s var(--ease-out)}
+.hm-cell .v small{margin-left:6px;font-family:var(--ui);font-size:11.5px;font-weight:500;letter-spacing:0;color:var(--fg-3)}
+.hm-cell .v.is-word{font-family:var(--ui);font-size:19px;letter-spacing:-.01em}
+.hm-cell .v .skel{display:block}
+.hm-cell.is-err .v.is-word{color:var(--err)}
+.hm-cell.is-off .v{color:var(--fg-3)}
+.hm-cell .s{font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-cell.is-err .s{color:var(--err)}
+.hm-cell.is-warn .s{color:var(--warn)}
+/* Значение сменилось — новое въезжает снизу */
+@keyframes hm-swap{from{opacity:0;transform:translateY(3px)}}
 
-.hero-stats{margin-left:auto;display:flex;gap:28px}
+/* Требует внимания: строка на неисправность — что сломалось, короткая причина, давность.
+   Строки и сама карточка раскрываются и сворачиваются по высоте */
+.hm-faults-w{display:grid;grid-template-rows:1fr;margin-bottom:18px;animation:hm-open .34s var(--ease-out)}
+.hm-faults-w.is-leaving{animation:hm-close-w .28s var(--ease-in) forwards}
+.hm-faults-w>.card{min-height:0;overflow:hidden}
+.hm-n{margin-left:auto;font-size:12.5px;color:var(--fg-3);font-variant-numeric:tabular-nums}
+.hm-flist{position:relative}
+.hm-fault{display:grid;grid-template-rows:1fr;border-bottom:1px solid var(--line);animation:hm-open .34s var(--ease-out)}
+.hm-fault:last-child{border-bottom:none}
+.hm-fault.is-leaving{animation:hm-close .28s var(--ease-in) forwards}
+.hm-fault-c{min-height:0;overflow:hidden}
+.hm-fault-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;column-gap:12px;width:100%;min-height:42px;padding:0 16px;text-align:left;transition:background-color var(--t-fast) var(--ease-out)}
+.hm-fault-row:hover:not(:disabled){background:var(--panel-2)}
+.hm-fault-row:focus-visible{outline:2px solid var(--acc-dim);outline-offset:-2px}
+.hm-fault-row:disabled{cursor:default}
+.hm-fault-row .t{display:flex;align-items:baseline;gap:12px;min-width:0}
+.hm-fault-row b{flex:0 0 auto;font-size:13.5px;font-weight:500;color:var(--fg)}
+.hm-fault-row .d{min-width:0;font-size:12.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-fault-row time{font-size:12px;color:var(--fg-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+@keyframes hm-open{from{grid-template-rows:0fr;opacity:0}}
+@keyframes hm-close{to{grid-template-rows:0fr;opacity:0;border-bottom-width:0}}
+@keyframes hm-close-w{to{grid-template-rows:0fr;opacity:0;margin-bottom:0}}
 
-.stat b{display:block;font-family:var(--mono);font-size:23px;font-weight:700;letter-spacing:-.02em;line-height:1}
+/* Блоки подсистем: три колонки, у блоков постоянные места */
+.hm-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;align-items:start}
+.hm-col{display:flex;flex-direction:column;gap:18px;min-width:0}
+.hm-blk{min-width:0;scroll-margin:16px;transition:opacity .4s var(--ease-out)}
+.hm-blk .card-h{gap:9px}
+.hm-blk .card-h h3{white-space:nowrap}
+.hm-blk .card-h .hm-lnk{margin-left:auto;white-space:nowrap}
+.hm-blk .card-b{padding:12px 16px 14px}
+.home-lnk:hover{color:var(--acc)}
+.home .bar i{transition:width .7s var(--ease-out),background-color var(--t-slow) var(--ease-out)}
 
-.stat span{display:block;margin-top:6px;font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-3)}
+/* Связь с сервером потеряна: всё ниже — последние полученные данные */
+.home.is-stale .hm-board,.home.is-stale .hm-blk{opacity:.55}
 
-.stat.is-warn b{color:var(--warn)}
+/* Появление: шапка, табло и блоки поднимаются по очереди */
+.hm-rise{animation:hm-rise .46s var(--ease-out) both;animation-delay:calc(var(--i,0) * 45ms)}
+@keyframes hm-rise{from{opacity:0;transform:translateY(12px)}}
 
-.stat.is-acc b{color:var(--acc)}
+.hm-skel{display:flex;flex-direction:column;gap:14px;padding:4px 0}
+.hm-sk-row{display:flex;flex-direction:column;gap:7px}
+.hm-sk-row .skel{height:10px}
 
-.stat.is-err b{color:var(--err)}
+/* Пусто в карточке: неполадка — предупреждающим, «не настроено» — приглушённо */
+.card-none{display:flex;flex-direction:column;gap:4px;padding:6px 2px 4px}
+.card-none b{font-size:13px;font-weight:600;color:var(--warn)}
+.card-none span{font-size:12px;line-height:1.4;color:var(--fg-3)}
+.card-none.is-mute b{color:var(--fg-2)}
 
-.cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:20px;align-items:start}
-
-.stack{display:flex;flex-direction:column;gap:20px}
-
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(218px,1fr));gap:14px}
-
-.tile{
-  display:flex;flex-direction:column;gap:10px;padding:16px;min-height:124px;text-align:left;
-  background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg);
-  box-shadow:var(--shadow);transition:var(--tr-ui);
-}
-
-.tile:hover{background:var(--panel-2);border-color:var(--line-hi);transform:translateY(-1px)}
-
-.tile .ico{width:22px;height:22px;color:var(--acc)}
-
-.tile b{font-size:14px;font-weight:600}
-
-.tile span{font-size:12px;color:var(--fg-3);line-height:1.42}
-
-.tile .foot{margin-top:auto;font-family:var(--mono);font-size:10.5px;color:var(--fg-2)}
-
-/* Значения внутри .seps — внуки, общее правило .tile span их перебивает */
-.tile .foot span{font-size:inherit;color:inherit;line-height:inherit}
-
-/* Плитка недоступного модуля: кликать нечего, причина написана прямо в ней */
-.tile.is-off{opacity:.5;filter:grayscale(.6);cursor:not-allowed}
-
-.tile.is-off:hover{transform:none;background:var(--panel);border-color:var(--line)}
-
-.tile.is-off .foot{color:var(--warn)}
-
-/* Устройство: шапка, четыре показателя, сеть и платформа, модули */
+/* Устройство: шапка, четыре показателя, сеть и платформа */
 .home-dev{display:flex;flex-direction:column;gap:9px;padding:12px 0;border-bottom:1px solid var(--line)}
 .home-dev:first-child{padding-top:2px}
 .home-dev:last-child{border-bottom:none;padding-bottom:2px}
@@ -76,49 +111,20 @@ body.ui-new .home .scroll::-webkit-scrollbar{display:none}
 .home-met-v{font-family:var(--mono);font-size:11px;color:var(--fg-2);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .home-met-v.is-warn{color:var(--warn)}
 .home-met-v.is-err{color:var(--err)}
-.home-dev-tags{display:flex;flex-wrap:wrap;gap:5px}
-.home-dev-tags .tag{padding:2px 7px;font-size:11px}
 
-.disk + .disk{margin-top:16px}
-
-.disk-h{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
-
+/* Накопитель: занято из всего, полоса по разделам; подпись — только заметное */
+.disk + .disk{margin-top:14px}
+.disk-h{display:flex;align-items:baseline;gap:8px;margin-bottom:7px}
 .disk-h b{font-size:12.5px;font-weight:600}
-
 .disk-h .num{margin-left:auto;font-size:11.5px;color:var(--fg-2)}
-
-/* Полоса по разделам: архив, журнал, прочее; хвост полосы — свободное место */
 .bar--split{display:flex}
-
 .bar--split i{border-radius:0}
-
 .bar--split i.dk-ar{background:var(--acc)}
-
 .bar--split i.dk-jr{background:var(--viol)}
-
 .bar--split i.dk-ot{background:var(--line-hi)}
-
-.disk-lg{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:11px;color:var(--fg-3)}
-
-.disk-lg span{display:inline-flex;align-items:center;gap:6px}
-
-.disk-lg .num{font-family:var(--mono);font-size:11px;color:var(--fg-2)}
-
-.disk-lg i{width:8px;height:8px;border-radius:2px;flex:0 0 8px;background:var(--acc)}
-
-.disk-lg i.dk-jr{background:var(--viol)}
-
-.disk-lg i.dk-ot{background:var(--line-hi)}
-
-.disk-lg i.dk-fr{background:var(--input);box-shadow:inset 0 0 0 1px var(--line)}
-
-.disk.is-warn .bar--split i.dk-ar,.disk.is-warn .disk-lg i.dk-ar{background:var(--warn)}
-
-.disk.is-err .bar--split i.dk-ar,.disk.is-err .disk-lg i.dk-ar{background:var(--err)}
-
-/* Пул устройства: сколько дисков, куда пишем, извлечённые */
-.disk-sub{display:flex;margin:-3px 0 9px;font-size:11.5px;color:var(--fg-3)}
-.disk-sub .is-w{color:var(--fg-2)}
+.disk.is-warn .bar--split i.dk-ar{background:var(--warn)}
+.disk.is-err .bar--split i.dk-ar{background:var(--err)}
+.disk-sub{display:flex;margin:-2px 0 8px;font-size:11.5px;color:var(--fg-3)}
 .disk.is-warn .disk-sub .is-st{color:var(--warn)}
 .disk.is-err .disk-sub .is-st{color:var(--err)}
 .disk-off{display:flex;align-items:center;gap:8px;margin-top:10px;padding:5px 10px;border:1px dashed var(--line-hi);border-radius:6px;font-size:11.5px;color:var(--fg-2);background:repeating-linear-gradient(45deg,color-mix(in srgb,var(--fg-3) 7%,transparent) 0 5px,transparent 5px 10px)}
@@ -126,18 +132,64 @@ body.ui-new .home .scroll::-webkit-scrollbar{display:none}
 .disk-off .num{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--fg-3);white-space:nowrap}
 .disk-off.is-ro{border-color:var(--warn-edge);color:var(--warn);background:none}
 
-/* Пусто в карточке: заголовок предупреждающим, под ним — что с этим делать */
-.card-none{display:flex;flex-direction:column;gap:4px;padding:6px 2px 4px}
+/* Камеры: точка, имя, плата; справа — только что не так. Сломавшаяся переезжает наверх */
+.hm-cams{position:relative;display:flex;flex-direction:column}
+.hm-cam{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;column-gap:10px;min-height:34px;font-size:13px;color:var(--fg)}
+.hm-cam+.hm-cam{border-top:1px solid var(--line)}
+.hm-cam .nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-cam .where{margin-left:9px;font-size:12px;color:var(--fg-3)}
+.hm-cam .st{font-size:12.5px;color:var(--fg-3);white-space:nowrap}
+.hm-cam.is-err .st{color:var(--err)}
+.hm-cam.is-warn .st{color:var(--warn)}
 
-.card-none b{font-size:13px;font-weight:600;color:var(--warn)}
+/* Внутренние рамки блока — плитки АС КРСПС и платы техзрения: ровный фон, обычная граница */
+.hm-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.hm-tile{display:flex;flex-direction:column;gap:3px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
+.hm-tile .c{font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-tile b{font-size:15px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.hm-tile .s{font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-tile.is-err b{color:var(--err)}
+.hm-tile.is-warn b{color:var(--warn)}
+.hm-nbs{display:flex;flex-direction:column;gap:8px}
+.hm-nb{border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
+.hm-nb-h{display:flex;align-items:baseline;gap:8px;padding:8px 12px;font-size:12.5px;font-weight:600;color:var(--fg)}
+.hm-nb-h .bad,.hm-nb-h .warn{margin-left:auto;font-weight:400;font-size:12px}
+.hm-nb-h .bad{color:var(--err)}
+.hm-nb-h .warn{color:var(--warn)}
+.hm-nb-b{padding:2px 12px 6px;border-top:1px solid var(--line)}
+.hm-slot{display:grid;grid-template-columns:8px minmax(0,1fr) 70px 50px;align-items:center;column-gap:10px;min-height:30px;font-size:13px;color:var(--fg)}
+.hm-slot .nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-slot .num{font-size:12px;color:var(--fg-3);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.hm-slot .st{grid-column:3/-1;font-size:12px;color:var(--fg-3);text-align:right;white-space:nowrap}
+.hm-slot .st.is-err{color:var(--err)}
+.hm-slot.is-none .nm{color:var(--fg-3)}
 
-.card-none span{font-size:12px;line-height:1.4;color:var(--fg-3)}
+/* Профиль: машина сбоку слева, справа название, машина и версия */
+.hm-pf{display:flex;align-items:center;gap:16px;min-height:50px}
+.hm-pf img{display:block;width:150px;height:auto;flex:0 0 150px}
+.hm-pf img.is-plan{opacity:.85}
+.hm-pf .t{display:flex;flex-direction:column;gap:2px;min-width:0}
+.hm-pf b{font-size:15px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-pf .t>span{font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-pf.is-none b{font-weight:400;color:var(--fg-3)}
 
 /* Последние обнаружения: время, камера, класс справа; строка ведёт в журнал */
-.home-det{display:flex;align-items:center;gap:10px;min-height:30px;margin:0 -8px;padding:0 8px;border-radius:6px;border-bottom:1px solid var(--line);font-size:12px;color:var(--fg-2);transition:background-color var(--t-fast) var(--ease-out)}
+.home-det{display:flex;align-items:center;gap:10px;min-height:30px;margin:0 -8px;padding:0 8px;border-radius:6px;border-bottom:1px solid var(--line);font-size:12px;color:var(--fg-2);transition:background-color var(--t-fast) var(--ease-out);animation:hm-swap .3s var(--ease-out)}
 .home-det:last-child{border-bottom:none}
 .home-det:hover{background:var(--panel-2)}
 .home-det-t{flex:0 0 58px;font-family:var(--mono);font-size:11px;color:var(--fg-3)}
 .home-det-c{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.home-det .tag{margin-left:auto;flex:0 0 auto}
-.home-lnk:hover{color:var(--acc)}
+.hm-cls{margin-left:auto;display:inline-flex;align-items:center;gap:7px;flex:0 0 auto;font-size:12px;color:var(--fg-2)}
+.hm-cls i{width:8px;height:8px;border-radius:2px}
+
+/* Узкие окна: табло в два ряда, блоки в две колонки, потом в одну */
+@media (max-width:1400px){
+  .hm-board{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .hm-cell:nth-child(3){border-right:none}
+  .hm-cell:nth-child(-n+3){border-bottom:1px solid var(--line)}
+  .hm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hm-col:nth-child(3){grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+}
+@media (max-width:1000px){
+  .hm-grid,.hm-col:nth-child(3){grid-template-columns:minmax(0,1fr)}
+}

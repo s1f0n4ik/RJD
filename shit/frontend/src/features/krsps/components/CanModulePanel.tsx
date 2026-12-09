@@ -13,7 +13,7 @@ import type {
   GwModule,
 } from '../types';
 import { formatInt, formatClock } from '../utils/format';
-import { blurOnEnter, DeviceSelect, Kpi, Pill, RecordRow } from './ModuleBits';
+import { blurOnEnter, DeviceSelect, Kpi, Pill, RecordRow, Settings, TitleActions } from './ModuleBits';
 import CanMessageSpec, { SPECS } from './CanMessageSpec';
 import { humanizeError } from '../utils/errors';
 import { useCameraNames } from '../../neural/components/journal/useCameraNames';
@@ -30,6 +30,8 @@ interface Props {
   // Словари мастера: type, danger
   dicts: Dictionaries;
   busy: boolean;
+  // Наблюдатель: настройки только показываются
+  readOnly?: boolean;
   onSave: (patch: GwCanConfigPatch) => void;
   onConnect: () => void;
   onDisconnect: () => void;
@@ -176,7 +178,8 @@ const BusNowCard: React.FC<{
   dlc: number;
   ttlMs: number | null;
   dicts: Dictionaries;
-}> = ({ payload, dlc, ttlMs, dicts }) => {
+  readOnly?: boolean;
+}> = ({ payload, dlc, ttlMs, dicts, readOnly }) => {
   const navigate = useNavigate();
   // Название числа по словарю мастера; 0 — пусто
   const title = (key: string, n: number) => (n ? dictName(dicts, key, n) ?? 'нет в словаре' : '—');
@@ -378,7 +381,7 @@ const BusNowCard: React.FC<{
             <div className="cb-warn-box">
               <Icon name="warn" size={15} />
               У {shownGaps === 1 ? 'одного обнаружения' : `${shownGaps} обнаружений`} камера без номера в таблице соответствий: в байт 4 уходит 0.
-              <button type="button" tabIndex={gaps ? undefined : -1} onClick={() => navigate('/profiles/table')}>Таблица соответствий</button>
+              {!readOnly && <button type="button" tabIndex={gaps ? undefined : -1} onClick={() => navigate('/profiles/table')}>Таблица соответствий</button>}
             </div>
           </div>
         </div>
@@ -392,11 +395,12 @@ interface MsgProps {
   msg: GwCanMessage;
   summary?: GwCanSummary;
   busy: boolean;
+  readOnly?: boolean;
   onPatch: (patch: GwCanConfigPatch) => void;
   children?: React.ReactNode;
 }
 
-const MessageBlock: React.FC<MsgProps> = ({ msg, summary, busy, onPatch, children }) => {
+const MessageBlock: React.FC<MsgProps> = ({ msg, summary, busy, readOnly, onPatch, children }) => {
   // Основание задаётся переключателем: по нему и показываем, и разбираем поля
   const [base, setBase] = useState<'hex' | 'dec'>('hex');
   const [priority, setPriority] = useState('');
@@ -448,7 +452,7 @@ const MessageBlock: React.FC<MsgProps> = ({ msg, summary, busy, onPatch, childre
     // Тумблер живёт в строке-заголовке: клик не должен разворачивать блок
     e.preventDefault();
     e.stopPropagation();
-    if (busy) return;
+    if (busy || readOnly) return;
     onPatch({ [msg.key]: { enabled: !msg.enabled } } as GwCanConfigPatch);
   };
 
@@ -472,6 +476,7 @@ const MessageBlock: React.FC<MsgProps> = ({ msg, summary, busy, onPatch, childre
           aria-label={msg.dir === 'rx' ? 'Разбирать сообщение' : 'Отправлять сообщение'}
           className={`sw${msg.enabled ? ' is-on' : ''}`}
           style={summary ? undefined : { marginLeft: 'auto' }}
+          disabled={readOnly}
           onClick={toggle}
         >
           <i />
@@ -481,40 +486,42 @@ const MessageBlock: React.FC<MsgProps> = ({ msg, summary, busy, onPatch, childre
       <div className="msg-b">
         <div>
           <span className="sub-h">Заголовок J1939</span>
-          <div className="hf">
-            <div className="fc">
-              <span className="cap">Приоритет</span>
-              <input
-                className="inp"
-                value={priority}
-                inputMode="numeric"
-                onChange={(e) => setPriority(e.target.value.replace(/[^0-9]/g, ''))}
-                onBlur={commit}
-                onKeyDown={blurOnEnter}
-              />
+          <Settings readOnly={readOnly}>
+            <div className="hf">
+              <div className="fc">
+                <span className="cap">Приоритет</span>
+                <input
+                  className="inp"
+                  value={priority}
+                  inputMode="numeric"
+                  onChange={(e) => setPriority(e.target.value.replace(/[^0-9]/g, ''))}
+                  onBlur={commit}
+                  onKeyDown={blurOnEnter}
+                />
+              </div>
+              <div className="fc auto">
+                <span className="cap">Система счисления</span>
+                <Seg>
+                  <button type="button" className={`seps${base === 'hex' ? ' is-on' : ''}`} onClick={() => switchBase('hex')}>
+                    <span>16</span>
+                    <span>HEX</span>
+                  </button>
+                  <button type="button" className={`seps${base === 'dec' ? ' is-on' : ''}`} onClick={() => switchBase('dec')}>
+                    <span>10</span>
+                    <span>DEC</span>
+                  </button>
+                </Seg>
+              </div>
+              <div className="fc">
+                <span className="cap">PGN</span>
+                <input className="inp" value={pgn} spellCheck={false} onChange={(e) => setPgn(clean(e.target.value))} onBlur={commit} onKeyDown={blurOnEnter} />
+              </div>
+              <div className="fc">
+                <span className="cap">{msg.dir === 'tx' ? 'Наш адрес' : 'Адрес источника'}</span>
+                <input className="inp" value={addr} spellCheck={false} onChange={(e) => setAddr(clean(e.target.value))} onBlur={commit} onKeyDown={blurOnEnter} />
+              </div>
             </div>
-            <div className="fc auto">
-              <span className="cap">Система счисления</span>
-              <Seg>
-                <button type="button" className={`seps${base === 'hex' ? ' is-on' : ''}`} onClick={() => switchBase('hex')}>
-                  <span>16</span>
-                  <span>HEX</span>
-                </button>
-                <button type="button" className={`seps${base === 'dec' ? ' is-on' : ''}`} onClick={() => switchBase('dec')}>
-                  <span>10</span>
-                  <span>DEC</span>
-                </button>
-              </Seg>
-            </div>
-            <div className="fc">
-              <span className="cap">PGN</span>
-              <input className="inp" value={pgn} spellCheck={false} onChange={(e) => setPgn(clean(e.target.value))} onBlur={commit} onKeyDown={blurOnEnter} />
-            </div>
-            <div className="fc">
-              <span className="cap">{msg.dir === 'tx' ? 'Наш адрес' : 'Адрес источника'}</span>
-              <input className="inp" value={addr} spellCheck={false} onChange={(e) => setAddr(clean(e.target.value))} onBlur={commit} onKeyDown={blurOnEnter} />
-            </div>
-          </div>
+          </Settings>
           {error && <p className="hint is-err">{error}</p>}
         </div>
 
@@ -539,7 +546,7 @@ const MessageBlock: React.FC<MsgProps> = ({ msg, summary, busy, onPatch, childre
   );
 };
 
-const CanModulePanel: React.FC<Props> = ({ module, title, devices, dicts, busy, onSave, onConnect, onDisconnect }) => {
+const CanModulePanel: React.FC<Props> = ({ module, title, devices, dicts, busy, readOnly, onSave, onConnect, onDisconnect }) => {
   const conn = module.connection;
   const tx = module.tx;
   const messages = module.messages ?? [];
@@ -618,62 +625,61 @@ const CanModulePanel: React.FC<Props> = ({ module, title, devices, dicts, busy, 
             <span>{conn.mode === 'slcan' ? conn.device ?? '—' : conn.iface ?? '—'}</span>
           </span>
         </span>
-        <button type="button" className="btn btn--ghost spacer" onClick={onDisconnect} disabled={busy}>Отключить</button>
-        <button type="button" className="btn" onClick={onConnect} disabled={busy}>
-          <Icon name="refresh" size={16} />Переподключить
-        </button>
+        <TitleActions readOnly={readOnly} busy={busy} onConnect={onConnect} onDisconnect={onDisconnect} />
       </div>
 
       <div className="mod-rows">
         <div className="card">
           <div className="card-b">
-            <div className="form">
-              <div className="fc">
-                <span className="cap">Режим</span>
-                <Seg>
-                  <button type="button" className={mode === 'socketcan' ? 'is-on' : ''} disabled={busy} onClick={() => mode !== 'socketcan' && patchConnection({ mode: 'socketcan' })}>SocketCAN</button>
-                  <button type="button" className={mode === 'slcan' ? 'is-on' : ''} disabled={busy} onClick={() => mode !== 'slcan' && patchConnection({ mode: 'slcan' })}>slcan (serial)</button>
-                </Seg>
-              </div>
-              {mode === 'socketcan' ? (
-                <div className="fc" style={{ flex: '0 1 220px' }}>
-                  <span className="cap">Интерфейс CAN</span>
-                  <DeviceSelect
-                    value={iface}
-                    options={canOptions}
-                    emptyText="CAN-интерфейсов не найдено"
-                    onChange={(v) => patchConnection({ iface: v })}
-                  />
+            <Settings readOnly={readOnly}>
+              <div className="form">
+                <div className="fc">
+                  <span className="cap">Режим</span>
+                  <Seg>
+                    <button type="button" className={mode === 'socketcan' ? 'is-on' : ''} disabled={busy} onClick={() => mode !== 'socketcan' && patchConnection({ mode: 'socketcan' })}>SocketCAN</button>
+                    <button type="button" className={mode === 'slcan' ? 'is-on' : ''} disabled={busy} onClick={() => mode !== 'slcan' && patchConnection({ mode: 'slcan' })}>slcan (serial)</button>
+                  </Seg>
                 </div>
-              ) : (
-                <>
+                {mode === 'socketcan' ? (
                   <div className="fc" style={{ flex: '0 1 220px' }}>
-                    <span className="cap">Serial-порт</span>
+                    <span className="cap">Интерфейс CAN</span>
                     <DeviceSelect
-                      value={device}
-                      options={serialOptions}
-                      emptyText="Serial-портов не найдено"
-                      onChange={(v) => patchConnection({ device: v })}
+                      value={iface}
+                      options={canOptions}
+                      emptyText="CAN-интерфейсов не найдено"
+                      onChange={(v) => patchConnection({ iface: v })}
                     />
                   </div>
-                  <div className="fc" style={{ flex: '0 1 180px' }}>
-                    <span className="cap">Скорость шины</span>
-                    <Select
-                      value={bitrate}
-                      options={BITRATES.map((b) => ({ value: String(b), label: `${formatInt(b)} бит/с` }))}
-                      onChange={(v) => patchConnection({ bitrate: parseNum(v) ?? 250000 })}
-                    />
+                ) : (
+                  <>
+                    <div className="fc" style={{ flex: '0 1 220px' }}>
+                      <span className="cap">Serial-порт</span>
+                      <DeviceSelect
+                        value={device}
+                        options={serialOptions}
+                        emptyText="Serial-портов не найдено"
+                        onChange={(v) => patchConnection({ device: v })}
+                      />
+                    </div>
+                    <div className="fc" style={{ flex: '0 1 180px' }}>
+                      <span className="cap">Скорость шины</span>
+                      <Select
+                        value={bitrate}
+                        options={BITRATES.map((b) => ({ value: String(b), label: `${formatInt(b)} бит/с` }))}
+                        onChange={(v) => patchConnection({ bitrate: parseNum(v) ?? 250000 })}
+                      />
+                    </div>
+                  </>
+                )}
+                <span className="vsep" />
+                <div className="fc">
+                  <span className="cap">Обмен по шине</span>
+                  <div className="row">
+                    <Switch on={enabled} disabled={busy} onToggle={(v) => patchConnection({ enabled: v })}>{enabled ? 'включён' : 'выключен'}</Switch>
                   </div>
-                </>
-              )}
-              <span className="vsep" />
-              <div className="fc">
-                <span className="cap">Обмен по шине</span>
-                <div className="row">
-                  <Switch on={enabled} disabled={busy} onToggle={(v) => patchConnection({ enabled: v })}>{enabled ? 'включён' : 'выключен'}</Switch>
                 </div>
               </div>
-            </div>
+            </Settings>
             {conn.error && (
               <div className="banner is-err" style={{ marginTop: 14 }}>
                 <Icon name="warn" size={15} />
@@ -702,6 +708,7 @@ const CanModulePanel: React.FC<Props> = ({ module, title, devices, dicts, busy, 
                 dlc={tx?.dlc ?? 8}
                 ttlMs={tx && tx.ttl_enabled !== false ? tx.payload_ttl_ms : null}
                 dicts={dicts}
+                readOnly={readOnly}
               />
             )}
 
@@ -773,64 +780,66 @@ const CanModulePanel: React.FC<Props> = ({ module, title, devices, dicts, busy, 
               </div>
               <div className="card-b">
                 {txMessages.map((m) => (
-                  <MessageBlock key={m.key} msg={m} summary={sumOf(m.key)} busy={busy} onPatch={onSave}>
+                  <MessageBlock key={m.key} msg={m} summary={sumOf(m.key)} busy={busy} readOnly={readOnly} onPatch={onSave}>
                     <div>
                       <span className="sub-h">Постоянная передача</span>
-                      <div className="hf">
-                        <div className="fc">
-                          <span className="cap">Слать постоянно</span>
-                          <div className="row">
-                            <Switch
-                              on={!!tx?.continuous}
-                              disabled={busy}
-                              onToggle={(v) => onSave({ tx_continuous: v })}
-                            >
-                              {tx?.continuous ? 'включено' : 'выключено'}
-                            </Switch>
+                      <Settings readOnly={readOnly}>
+                        <div className="hf">
+                          <div className="fc">
+                            <span className="cap">Слать постоянно</span>
+                            <div className="row">
+                              <Switch
+                                on={!!tx?.continuous}
+                                disabled={busy}
+                                onToggle={(v) => onSave({ tx_continuous: v })}
+                              >
+                                {tx?.continuous ? 'включено' : 'выключено'}
+                              </Switch>
+                            </div>
                           </div>
-                        </div>
-                        {/* Период имеет смысл только у постоянной выдачи */}
-                        <div className="fc">
-                          <span className="cap">Период, мс</span>
-                          <input
-                            className="inp"
-                            value={period}
-                            inputMode="numeric"
-                            disabled={!tx?.continuous}
-                            onChange={(e) => setPeriod(e.target.value.replace(/[^\d]/g, ''))}
-                            onBlur={commitPeriod}
-                            onKeyDown={blurOnEnter}
-                          />
-                        </div>
-                        {/* Флаг ограничения по времени и само значение — один элемент */}
-                        <div className="fc">
-                          <span className="cap">{ttlOn ? 'Жизнь нагрузки, мс' : 'Жизнь нагрузки'}</span>
-                          <div className="row">
-                            <Switch
-                              on={ttlOn}
-                              disabled={busy}
-                              onToggle={(v) => onSave({ payload_ttl_enabled: v, payload_ttl_ms: parseNum(ttl) ?? tx?.payload_ttl_ms })}
-                            >
-                              {''}
-                            </Switch>
+                          {/* Период имеет смысл только у постоянной выдачи */}
+                          <div className="fc">
+                            <span className="cap">Период, мс</span>
                             <input
                               className="inp"
-                              value={ttl}
+                              value={period}
                               inputMode="numeric"
-                              disabled={busy || !ttlOn}
-                              onChange={(e) => setTtl(e.target.value.replace(/[^\d]/g, ''))}
-                              onBlur={commitTtl}
+                              disabled={!tx?.continuous}
+                              onChange={(e) => setPeriod(e.target.value.replace(/[^\d]/g, ''))}
+                              onBlur={commitPeriod}
                               onKeyDown={blurOnEnter}
                             />
                           </div>
+                          {/* Флаг ограничения по времени и само значение — один элемент */}
+                          <div className="fc">
+                            <span className="cap">{ttlOn ? 'Жизнь нагрузки, мс' : 'Жизнь нагрузки'}</span>
+                            <div className="row">
+                              <Switch
+                                on={ttlOn}
+                                disabled={busy}
+                                onToggle={(v) => onSave({ payload_ttl_enabled: v, payload_ttl_ms: parseNum(ttl) ?? tx?.payload_ttl_ms })}
+                              >
+                                {''}
+                              </Switch>
+                              <input
+                                className="inp"
+                                value={ttl}
+                                inputMode="numeric"
+                                disabled={busy || !ttlOn}
+                                onChange={(e) => setTtl(e.target.value.replace(/[^\d]/g, ''))}
+                                onBlur={commitTtl}
+                                onKeyDown={blurOnEnter}
+                              />
+                            </div>
+                          </div>
                         </div>
-                      </div>
+                      </Settings>
                       {txError && <p className="hint is-err">{txError}</p>}
                     </div>
                   </MessageBlock>
                 ))}
                 {rxMessages.map((m) => (
-                  <MessageBlock key={m.key} msg={m} summary={sumOf(m.key)} busy={busy} onPatch={onSave} />
+                  <MessageBlock key={m.key} msg={m} summary={sumOf(m.key)} busy={busy} readOnly={readOnly} onPatch={onSave} />
                 ))}
                 {messages.length === 0 && <div className="empty"><b>Сообщений нет</b></div>}
               </div>

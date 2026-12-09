@@ -12,6 +12,8 @@ interface Props {
   synced: boolean;
   // Смена пояса отвечает свежим снимком — часы обновляются сразу
   onTimeUpdate: (t: GwTime) => void;
+  // Наблюдатель: пояс показывается значением, без выбора
+  readOnly?: boolean;
 }
 
 // Пояса РФ: от калининградского до камчатского
@@ -50,7 +52,7 @@ function sourceNote(kind?: string): string {
   return kind ? SOURCE_NOTE[kind] ?? kind : '—';
 }
 
-const TimeGpsPanel: React.FC<Props> = ({ time, offsetMs, synced, onTimeUpdate }) => {
+const TimeGpsPanel: React.FC<Props> = ({ time, offsetMs, synced, onTimeUpdate, readOnly }) => {
   const [nowMs, setNowMs] = useState(() => Date.now() + offsetMs);
   const offsetRef = useRef(offsetMs);
   offsetRef.current = offsetMs;
@@ -87,6 +89,7 @@ const TimeGpsPanel: React.FC<Props> = ({ time, offsetMs, synced, onTimeUpdate })
   const dateStr = `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`;
   const unixS = Math.floor(nowMs / 1000);
 
+  const tzMinutes = time?.configured_tz_offset_min ?? time?.tz_offset_min ?? 180;
   const gps = time?.gps;
   const fromCan = time?.source.time === 'can';
   const fromModbus = time?.source.time === 'modbus';
@@ -109,12 +112,16 @@ const TimeGpsPanel: React.FC<Props> = ({ time, offsetMs, synced, onTimeUpdate })
         <span className={`pill ${syncTone}`}><span className="dot" />{syncLabel}</span>
         <div className="title-sel spacer">
           <span className="cap">Часовой пояс</span>
-          <Select
-            value={String(time?.configured_tz_offset_min ?? time?.tz_offset_min ?? 180)}
-            disabled={tzBusy || !synced || !time?.profile_id || !['complete', 'repairing'].includes(time.profile_phase ?? '')}
-            options={TZ_OPTIONS.map((o) => ({ value: String(o.minutes), label: o.label }))}
-            onChange={(v) => void handleTzChange(Number(v))}
-          />
+          {readOnly ? (
+            <span className="mb-ro">{TZ_OPTIONS.find((o) => o.minutes === tzMinutes)?.label ?? tzLabel(tzMinutes)}</span>
+          ) : (
+            <Select
+              value={String(tzMinutes)}
+              disabled={tzBusy || !synced || !time?.profile_id || !['complete', 'repairing'].includes(time.profile_phase ?? '')}
+              options={TZ_OPTIONS.map((o) => ({ value: String(o.minutes), label: o.label }))}
+              onChange={(v) => void handleTzChange(Number(v))}
+            />
+          )}
         </div>
       </div>
 

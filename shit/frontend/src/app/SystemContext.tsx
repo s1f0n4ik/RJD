@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { wsService } from '../services/websocket';
 import { applyDevices, getDevices, getProfileDevices, loadDevices, type Device, type ProfileDevice } from '../services/devices';
 import type { GatewaySummary, NeuralSummary } from '../screens/home/useHomeData';
-import type { CPPCamera, LinkerSnapshot, SystemState } from '../types';
+import type { ActiveProfile, CPPCamera, LinkerSnapshot, SystemState } from '../types';
 
 /**
  * Живое состояние системы для новой оболочки: камеры, устройства и сводки
@@ -22,7 +22,7 @@ interface SystemContextValue {
     // Модули устройств по действующему профилю; null/undefined — профиля нет либо бэкенд старый
     activeModules: Record<string, string[]> | null | undefined;
     // Действующий профиль; null — профиль не выбран, undefined — неизвестно
-    activeProfile: { id: string; name: string } | null | undefined;
+    activeProfile: ActiveProfile | null | undefined;
     // Устройства действующего профиля: id → имя и отсутствие в машине; null — профиля нет, undefined — неизвестно
     profileDevices: Record<string, ProfileDevice> | null | undefined;
     // Внеочередное чтение реестра: после правки устройства ждать следующего сообщения незачем

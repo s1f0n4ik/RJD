@@ -3,13 +3,15 @@ import { Icon } from '../../../app/Icons';
 import { Switch } from '../../../app/Modal';
 import type { GwModule, GwWsConfigPatch } from '../types';
 import { formatInt, formatBytes } from '../utils/format';
-import { Kpi, Pill, RecordRow } from './ModuleBits';
+import { Kpi, Pill, RecordRow, Settings, TitleActions } from './ModuleBits';
 import { humanizeError } from '../utils/errors';
 
 interface Props {
   module: GwModule;
   title: string;
   busy: boolean;
+  // Наблюдатель: настройки только показываются
+  readOnly?: boolean;
   onSave: (patch: GwWsConfigPatch) => void;
   onConnect: () => void;
   onDisconnect: () => void;
@@ -32,7 +34,7 @@ function parseWsUrl(raw: string): { host: string; port: string; target: string }
 }
 
 // Тумблеры и период уходят запросом сразу; адрес — только кнопкой, он переподключает канал
-const WebSocketModulePanel: React.FC<Props> = ({ module, title, busy, onSave, onConnect, onDisconnect }) => {
+const WebSocketModulePanel: React.FC<Props> = ({ module, title, busy, readOnly, onSave, onConnect, onDisconnect }) => {
   const savedUrl = module.connection.url;
   // Начальные значения из статуса: иначе первый кадр считает адрес изменённым
   const [url, setUrl] = useState(savedUrl);
@@ -87,72 +89,71 @@ const WebSocketModulePanel: React.FC<Props> = ({ module, title, busy, onSave, on
             {versions ? <span>{versions}</span> : null}
           </span>
         </span>
-        <button type="button" className="btn btn--ghost spacer" onClick={onDisconnect} disabled={busy}>Отключить</button>
-        <button type="button" className="btn" onClick={onConnect} disabled={busy}>
-          <Icon name="refresh" size={16} />Переподключить
-        </button>
+        <TitleActions readOnly={readOnly} busy={busy} onConnect={onConnect} onDisconnect={onDisconnect} />
       </div>
 
       <div className="mod-rows">
         <div className="card">
           <div className="card-b">
-            <div className="g-addr">
-              <label className="cap" htmlFor="krsps-ws-url">Адрес WebSocket (БИУС)</label>
-              <div className="line">
-                <input
-                  id="krsps-ws-url"
-                  className={`inp inp--text${urlError ? ' is-err' : dirty ? ' is-dirty' : ''}`}
-                  value={url}
-                  spellCheck={false}
-                  placeholder="ws://192.168.1.50:8080"
-                  onChange={(e) => setUrl(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && dirty) applyUrl();
-                  }}
-                />
-                <button
-                  type="button"
-                  className={`icon-btn${dirty ? ' is-acc' : ''}`}
-                  data-tip="Подключиться по этому адресу"
-                  aria-label="Подключиться по этому адресу"
-                  disabled={busy || !dirty}
-                  onClick={applyUrl}
-                >
-                  <Icon name="swap" size={18} />
-                </button>
-              </div>
-              {urlError && <p className="hint is-err">{urlError}</p>}
-            </div>
-            <div className="g-row">
-              <div className="fc">
-                <span className="cap">Сообщение heartbeat</span>
-                <div className="g-hb">
-                  <Switch on={heartbeatOn} disabled={busy} onToggle={(v) => onSave({ heartbeat_enabled: v })}>{''}</Switch>
-                  <span className="sep" />
-                  <span className={heartbeatOn ? '' : 'off'}>каждые</span>
+            <Settings readOnly={readOnly}>
+              <div className="g-addr">
+                <label className="cap" htmlFor="krsps-ws-url">Адрес WebSocket (БИУС)</label>
+                <div className="line">
                   <input
-                    id="krsps-ws-hb"
-                    className="inp"
-                    value={heartbeat}
-                    inputMode="numeric"
-                    disabled={!heartbeatOn || busy}
-                    onChange={(e) => setHeartbeat(e.target.value.replace(/[^\d]/g, ''))}
-                    onBlur={commitHeartbeat}
+                    id="krsps-ws-url"
+                    className={`inp inp--text${urlError ? ' is-err' : dirty ? ' is-dirty' : ''}`}
+                    value={url}
+                    spellCheck={false}
+                    placeholder="ws://192.168.1.50:8080"
+                    onChange={(e) => setUrl(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') e.currentTarget.blur();
+                      if (e.key === 'Enter' && dirty) applyUrl();
                     }}
                   />
-                  <span className={`unit${heartbeatOn ? '' : ' off'}`}>с при простое</span>
+                  <button
+                    type="button"
+                    className={`icon-btn${dirty ? ' is-acc' : ''}`}
+                    data-tip="Подключиться по этому адресу"
+                    aria-label="Подключиться по этому адресу"
+                    disabled={busy || !dirty}
+                    onClick={applyUrl}
+                  >
+                    <Icon name="swap" size={18} />
+                  </button>
+                </div>
+                {urlError && <p className="hint is-err">{urlError}</p>}
+              </div>
+              <div className="g-row">
+                <div className="fc">
+                  <span className="cap">Сообщение heartbeat</span>
+                  <div className="g-hb">
+                    <Switch on={heartbeatOn} disabled={busy} onToggle={(v) => onSave({ heartbeat_enabled: v })}>{''}</Switch>
+                    <span className="sep" />
+                    <span className={heartbeatOn ? '' : 'off'}>каждые</span>
+                    <input
+                      id="krsps-ws-hb"
+                      className="inp"
+                      value={heartbeat}
+                      inputMode="numeric"
+                      disabled={!heartbeatOn || busy}
+                      onChange={(e) => setHeartbeat(e.target.value.replace(/[^\d]/g, ''))}
+                      onBlur={commitHeartbeat}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                    />
+                    <span className={`unit${heartbeatOn ? '' : ' off'}`}>с при простое</span>
+                  </div>
+                </div>
+                <span className="vsep" />
+                <div className="fc">
+                  <span className="cap">Передача обнаружений</span>
+                  <div className="g-hb">
+                    <Switch on={enabled} disabled={busy} onToggle={(v) => onSave({ enabled: v })}>{enabled ? 'включена' : 'выключена'}</Switch>
+                  </div>
                 </div>
               </div>
-              <span className="vsep" />
-              <div className="fc">
-                <span className="cap">Передача обнаружений</span>
-                <div className="g-hb">
-                  <Switch on={enabled} disabled={busy} onToggle={(v) => onSave({ enabled: v })}>{enabled ? 'включена' : 'выключена'}</Switch>
-                </div>
-              </div>
-            </div>
+            </Settings>
             {module.connection.error && (
               <div className="banner is-err" style={{ marginTop: 14 }}>
                 <Icon name="warn" size={15} />

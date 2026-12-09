@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Icon } from '../../../app/Icons';
 import { Select, type SelectOption } from '../../../app/Select';
 import type { GwMessageRecord, GwModule } from '../types';
 import { formatBytes, formatClock } from '../utils/format';
@@ -26,6 +27,26 @@ export const PILL_LABEL: Record<PillState, string> = {
 };
 
 export const PILL_TONE: Record<PillState, string> = { ok: 'ok', wait: 'warn', err: 'err', off: '' };
+
+// Настройки модуля. У наблюдателя fieldset выключает все поля разом, а .ro-fs (krsps.css)
+// показывает их значением в пунктирной рамке; фильтры лент и переходы стоят вне обёртки и работают
+export const Settings: React.FC<{ readOnly?: boolean; children: React.ReactNode }> = ({ readOnly, children }) => (
+  <fieldset className="ro-fs" disabled={readOnly}>{children}</fieldset>
+);
+
+// Правый край строки заголовка: администратору — управление каналом, наблюдателю — пометка
+export const TitleActions: React.FC<{ readOnly?: boolean; busy: boolean; onConnect: () => void; onDisconnect: () => void }> = ({
+  readOnly, busy, onConnect, onDisconnect,
+}) => (readOnly ? (
+  <span className="mod-ro spacer">Только просмотр</span>
+) : (
+  <>
+    <button type="button" className="btn btn--ghost spacer" onClick={onDisconnect} disabled={busy}>Отключить</button>
+    <button type="button" className="btn" onClick={onConnect} disabled={busy}>
+      <Icon name="refresh" size={16} />Переподключить
+    </button>
+  </>
+));
 
 // Сохранённое значение остаётся в списке, даже если сейчас устройство не найдено
 export const DeviceSelect: React.FC<{

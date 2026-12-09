@@ -255,31 +255,37 @@ class ConfigStore:
 
     # ── Профили и версии ──
 
+    def _summary(self, p: sqlite3.Row, active: Optional[str]) -> dict:
+        versions = [
+            {"id": v["id"], "number": v["number"], "hash": v["hash"], "label": v["label"], "created": v["created"]}
+            for v in self._db.execute(
+                "SELECT * FROM versions WHERE profile_id=? ORDER BY number", (p["id"],)
+            ).fetchall()
+        ]
+        changes = self._db.execute("SELECT COUNT(*) FROM changes WHERE profile_id=?", (p["id"],)).fetchone()[0]
+        # Ядро профиля — интеграция рабочего состояния: по ней интерфейс узнаёт тип машины
+        settings = self._db.execute(
+            "SELECT body FROM changes WHERE profile_id=? AND kind='machine' AND key='settings' AND op!='remove'", (p["id"],)
+        ).fetchone() or self._db.execute(
+            "SELECT body FROM entities WHERE version_id=? AND kind='machine' AND key='settings'", (p["version_id"],)
+        ).fetchone()
+        integration = (json.loads(settings["body"]) or {}).get("active_integration") or "" if settings else ""
+        return {
+            "id": p["id"], "name": p["name"], "version_id": p["version_id"],
+            "active": p["id"] == active, "versions": versions, "changes": changes,
+            "integration": integration,
+        }
+
     def profiles(self) -> list[dict]:
         with self._lock:
             active = self.active_profile()
-            out = []
-            for p in self._db.execute("SELECT * FROM profiles ORDER BY created").fetchall():
-                versions = [
-                    {"id": v["id"], "number": v["number"], "hash": v["hash"], "label": v["label"], "created": v["created"]}
-                    for v in self._db.execute(
-                        "SELECT * FROM versions WHERE profile_id=? ORDER BY number", (p["id"],)
-                    ).fetchall()
-                ]
-                changes = self._db.execute("SELECT COUNT(*) FROM changes WHERE profile_id=?", (p["id"],)).fetchone()[0]
-                # Ядро профиля — интеграция рабочего состояния: по ней интерфейс узнаёт тип машины
-                settings = self._db.execute(
-                    "SELECT body FROM changes WHERE profile_id=? AND kind='machine' AND key='settings' AND op!='remove'", (p["id"],)
-                ).fetchone() or self._db.execute(
-                    "SELECT body FROM entities WHERE version_id=? AND kind='machine' AND key='settings'", (p["version_id"],)
-                ).fetchone()
-                integration = (json.loads(settings["body"]) or {}).get("active_integration") or "" if settings else ""
-                out.append({
-                    "id": p["id"], "name": p["name"], "version_id": p["version_id"],
-                    "active": p["id"] == active, "versions": versions, "changes": changes,
-                    "integration": integration,
-                })
-        return out
+            return [self._summary(p, active) for p in self._db.execute("SELECT * FROM profiles ORDER BY created").fetchall()]
+
+    # Строка списка профилей для одного профиля: общее состояние читает её каждый такт, перебирать все незачем
+    def profile_summary(self, profile_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM profiles WHERE id=?", (profile_id,)).fetchone()
+            return self._summary(row, self.active_profile()) if row else None
 
     def profile(self, profile_id: str) -> dict:
         with self._lock:

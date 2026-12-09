@@ -66,7 +66,8 @@ export const NAV: NavItem[] = [
         to: '/surround', label: 'Система 360', icon: '360', group: 'Модули', module: 'birdview', desc: 'Калибровка, сборка, конфигуратор', admin: true, profile: true,
         sub: SURROUND_SECTIONS.map((s, i) => ({ to: `/surround/${s.id}`, label: s.label, n: String(i + 1).padStart(2, '0') })),
     },
-    { to: '/krsps',    label: 'АС КРСПС',            icon: 'gate',  group: 'Модули', module: 'krsps', desc: 'Шлюз сообщений: модули доставки, время и GPS', admin: true, profile: true },
+    // Наблюдатель видит раздел целиком, но без правки: KrspsScreen выключает поля и кнопки не администратору
+    { to: '/krsps',    label: 'АС КРСПС',            icon: 'gate',  group: 'Модули', module: 'krsps', desc: 'Шлюз сообщений: модули доставки, время и GPS', profile: true },
 ];
 
 // Крошки верхней планки: раздел и, при необходимости, шаг внутри него

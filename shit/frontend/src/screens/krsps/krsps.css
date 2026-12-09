@@ -347,3 +347,14 @@
 
 /* Подтверждение смены конфигурации */
 .krsps-confirm{--modal-w:440px}
+
+/* Только просмотр (наблюдатель): fieldset выключает поля настроек, они показываются значением
+   в пунктирной рамке, как «Версия»; у сегментов остаётся выбранный, тумблеры показывают состояние */
+.ro-fs{border:0;padding:0;margin:0;min-width:0}
+.ro-fs:disabled :is(.inp,.uisel-btn,.mb-lim){border-style:dashed;border-color:var(--line-hi);background:transparent;color:var(--fg-2);opacity:1;cursor:default;box-shadow:none}
+.ro-fs:disabled :is(.uisel-car,.icon-btn,.seg-pill){display:none}
+.ro-fs:disabled .seg{background:transparent;border-style:dashed;border-color:var(--line-hi)}
+.ro-fs:disabled .seg>button:not(.is-on){display:none}
+.ro-fs:disabled .seg>button.is-on{background:transparent;color:var(--fg-2);font-weight:500;cursor:default}
+.ro-fs:disabled .sw,.msg summary .sw:disabled{opacity:1;cursor:default}
+.mod-ro{font-size:12.5px;color:var(--fg-3);white-space:nowrap}

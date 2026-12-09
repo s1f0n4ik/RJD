@@ -185,9 +185,24 @@ export interface SystemState {
   // Модули устройств по действующему профилю: id устройства → модули; null — профиля нет, поля нет у старого бэкенда
   active_modules?: Record<string, string[]> | null;
   // Действующий профиль; null — профиль не выбран, поля нет у старого бэкенда
-  active_profile?: { id: string; name: string } | null;
+  active_profile?: ActiveProfile | null;
   // Устройства действующего профиля: id → имя и отсутствие в машине; null — профиля нет
   profile_devices?: Record<string, ProfileDevice> | null;
+}
+
+// Действующий профиль для всех ролей. Поля после name — для блока «Профиль» главной, у бэкенда до 1.0.5 их нет
+export interface ActiveProfile {
+  id: string;
+  name: string;
+  // Интеграция рабочего состояния: по ней узнаётся тип машины
+  integration?: string;
+  version?: number | null;
+  // unix-секунды сохранения выбранной версии
+  saved_at?: number | null;
+  // Правок рабочего состояния после выбранной версии
+  changes?: number;
+  // Серия и номер из карточки машины
+  machine?: { series: string; serial: string };
 }
 
 // Сводка вывода 360 как её шлёт бэкенд

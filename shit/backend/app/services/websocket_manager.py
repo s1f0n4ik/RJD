@@ -103,7 +103,8 @@ def _active_modules() -> Optional[Dict[str, List[str]]]:
         return None
 
 
-# Действующий профиль: id и имя; None — профиль не выбран
+# Действующий профиль для блока главной; None — профиль не выбран. Состояние видят все роли,
+# поэтому из карточки машины уходят только серия и номер, без IMEI
 def _active_profile() -> Optional[dict]:
     from app.services.config_store import get_store
 
@@ -111,7 +112,22 @@ def _active_profile() -> Optional[dict]:
     profile_id = store.active_profile()
     if not profile_id:
         return None
-    return {"id": profile_id, "name": store.profile(profile_id)["name"]}
+    item = store.profile_summary(profile_id)
+    if not item:
+        return {"id": profile_id, "name": store.profile(profile_id)["name"]}
+    version = next((v for v in item["versions"] if v["id"] == item["version_id"]), None)
+    card = store.machine_card()
+    return {
+        "id": profile_id,
+        "name": item["name"],
+        # Тип машины интерфейс узнаёт по интеграции: картинка и подпись
+        "integration": item["integration"],
+        "version": version["number"] if version else None,
+        # unix-секунды сохранения выбранной версии
+        "saved_at": version["created"] if version else None,
+        "changes": item["changes"],
+        "machine": {"series": card["series"], "serial": card["serial"]},
+    }
 
 
 async def _linker_summary() -> Optional[dict]:

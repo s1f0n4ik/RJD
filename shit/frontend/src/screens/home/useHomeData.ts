@@ -3,6 +3,10 @@ import { useSystem } from '../../app/SystemContext';
 import { storagePath, type Device } from '../../services/devices';
 import { journalApi } from '../../features/neural/api/journal';
 import type { JournalDetection } from '../../features/neural/api/journal-types';
+import { wallNow } from '../../features/neural/components/journal/format';
+import { krspsApi } from '../../features/krsps/api/client';
+import type { GwStatus } from '../../features/krsps/types';
+import { sameJson } from '../../utils/same-json';
 
 /** Диск устройства как его отдаёт storage-service; null — служба не ответила. */
 export interface DiskState {
@@ -81,6 +85,64 @@ export function useLastDetections(limit = 4) {
     }, [limit]);
 
     return { items, available, loaded };
+}
+
+const KRSPS_POLL_MS = 3000;
+const HOUR_MS = 3_600_000;
+
+/** Модули шлюза АС КРСПС для блока главной: undefined — ответа ещё не было, null — шлюз не ответил.
+ *  Опрос идёт, только пока enabled: без АС КРСПС в системе спрашивать некого. */
+export function useKrspsStatus(enabled: boolean): GwStatus | null | undefined {
+    const [status, setStatus] = useState<GwStatus | null | undefined>(undefined);
+
+    useEffect(() => {
+        if (!enabled) {
+            setStatus(undefined);
+            return undefined;
+        }
+        let alive = true;
+        const load = async () => {
+            const next = await krspsApi.getStatus().catch(() => null);
+            if (alive) setStatus(previous => (sameJson(previous, next) ? previous : next));
+        };
+        void load();
+        const timer = window.setInterval(() => void load(), KRSPS_POLL_MS);
+        return () => { alive = false; window.clearInterval(timer); };
+    }, [enabled]);
+
+    return status;
+}
+
+/** Обнаружений за последний час по журналу; null — журнал не ответил. Время журнала настенное: граница — wallNow() */
+export function useHourDetections(): number | null | undefined {
+    const [count, setCount] = useState<number | null | undefined>(undefined);
+
+    useEffect(() => {
+        let alive = true;
+        const load = async () => {
+            try {
+                const res = await journalApi.list({ tFrom: wallNow() - HOUR_MS }, { limit: 1 });
+                if (alive) setCount(res.total);
+            } catch {
+                if (alive) setCount(null);
+            }
+        };
+        void load();
+        const timer = window.setInterval(() => void load(), JOURNAL_POLL_MS);
+        return () => { alive = false; window.clearInterval(timer); };
+    }, []);
+
+    return count;
+}
+
+/** Текущее время с шагом ms: давность в строках обновляется и без новых данных */
+export function useNow(ms: number): number {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), ms);
+        return () => window.clearInterval(timer);
+    }, [ms]);
+    return now;
 }
 
 /** Сводка шлюза КРСПС для плитки: null — шлюз не ответил. */

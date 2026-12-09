@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '../../app/Toast';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Icon } from '../../app/Icons';
+import { isAdmin, useRole } from '../../app/role';
 import { krspsApi } from '../../features/krsps/api/client';
 import type {
     GwCanConfigPatch,
@@ -34,6 +35,8 @@ const DOT_TONE: Record<string, string> = { ok: 'ok', wait: 'warn', err: 'err', o
 export default function KrspsScreen() {
     const { section = '' } = useParams();
     const navigate = useNavigate();
+    // Наблюдатель видит раздел без правки; списки интеграций и устройств шлюза ему закрыты (403), их не просим
+    const readOnly = !isAdmin(useRole());
 
     const [status, setStatus] = useState<GwStatus | null>(null);
     const [failed, setFailed] = useState(false);
@@ -129,11 +132,12 @@ export default function KrspsScreen() {
     }, []);
 
     useEffect(() => {
+        if (readOnly) return undefined;
         refreshIntegrations();
         refreshDevices();
         const t = setInterval(refreshDevices, DEVICES_POLL_MS);
         return () => clearInterval(t);
-    }, [refreshIntegrations, refreshDevices]);
+    }, [readOnly, refreshIntegrations, refreshDevices]);
 
     // Словари мастера для активной конфигурации: числа модулей расшифровываются по ним
     const ruleId = status?.id ?? integrations?.active ?? '';
@@ -208,7 +212,7 @@ export default function KrspsScreen() {
     return (
         <section className="screen mod-screen">
             {failed && <div className="banner is-err" role="status"><Icon name="warn" size={15} />Не удалось обновить состояние шлюза. Показаны последние данные.</div>}
-            {status.repairing && <div className="notice" role="status"><p>Модули остановлены. Изменения сохраняются в паспорт без применения.</p><button className="btn" onClick={() => navigate('/profiles/link')}>К восстановлению</button></div>}
+            {status.repairing && <div className="notice" role="status"><p>Модули остановлены. Изменения сохраняются в паспорт без применения.</p>{!readOnly && <button className="btn" onClick={() => navigate('/profiles/link')}>К восстановлению</button>}</div>}
             <div className="mod">
                 <div className="mod-body">
                     <PanelBoundary resetKey={section}>
@@ -222,6 +226,7 @@ export default function KrspsScreen() {
                                     setOffsetMs(t.unix_ms - Date.now());
                                     setSynced(true);
                                 }}
+                                readOnly={readOnly}
                             />
                         ) : selectedModule?.transport === 'can' ? (
                             <CanModulePanel
@@ -230,6 +235,7 @@ export default function KrspsScreen() {
                                 devices={devices}
                                 dicts={dicts}
                                 busy={busy || failed}
+                                readOnly={readOnly}
                                 onSave={handleSaveCan}
                                 onConnect={handleConnect}
                                 onDisconnect={handleDisconnect}
@@ -242,6 +248,7 @@ export default function KrspsScreen() {
                                 tzMin={time?.tz_offset_min ?? 180}
                                 dicts={dicts}
                                 busy={busy || failed}
+                                readOnly={readOnly}
                                 onSave={handleSaveModbus}
                                 onConnect={handleConnect}
                                 onDisconnect={handleDisconnect}
@@ -251,6 +258,7 @@ export default function KrspsScreen() {
                                 module={selectedModule}
                                 title={MODULE_LABEL[selectedModule.id] ?? selectedModule.title}
                                 busy={busy || failed}
+                                readOnly={readOnly}
                                 onSave={handleSaveWs}
                                 onConnect={handleConnect}
                                 onDisconnect={handleDisconnect}
@@ -263,7 +271,7 @@ export default function KrspsScreen() {
                     <div className="blk-h"><h3>Конфигурация</h3></div>
                     <div className="kr-now">
                         <span className="dot acc" />
-                        <b>{activeItem?.title ?? activeId}</b>
+                        <b>{activeItem?.title || status.title || activeId}</b>
                         <span className="id">{activeId}</span>
                     </div>
 

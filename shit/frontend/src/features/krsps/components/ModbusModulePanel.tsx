@@ -13,7 +13,7 @@ import type {
 } from '../types';
 import { formatInt } from '../utils/format';
 import { humanizeError } from '../utils/errors';
-import { blurOnEnter, connState, DeviceSelect, PILL_LABEL, PILL_TONE, Pill } from './ModuleBits';
+import { blurOnEnter, connState, DeviceSelect, PILL_LABEL, PILL_TONE, Pill, Settings, TitleActions } from './ModuleBits';
 import { fieldText, type Dictionaries } from '../utils/dictionaries';
 import { FitText } from '../../../app/FitText';
 
@@ -26,6 +26,8 @@ interface Props {
   // Словари мастера: code, zone, cameras
   dicts: Dictionaries;
   busy: boolean;
+  // Наблюдатель: настройки только показываются
+  readOnly?: boolean;
   onSave: (patch: GwModbusConfigPatch) => void;
   onConnect: () => void;
   onDisconnect: () => void;
@@ -380,7 +382,7 @@ function decoded<T extends GwModbusRecord>(r: T, dicts: Dictionaries): T {
   return { ...r, fields: r.fields.map((f) => (f.dict ? { ...f, text: fieldText(dicts, f.dict, f.value) } : f)) };
 }
 
-const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dicts, busy, onSave, onConnect, onDisconnect }) => {
+const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dicts, busy, readOnly, onSave, onConnect, onDisconnect }) => {
   const [filter, setFilter] = useState<Filter>('all');
   const [formError, setFormError] = useState('');
   const seen = useRef({ module, at: performance.now() });
@@ -430,10 +432,7 @@ const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dic
         <span className="pill">
           <Seps parts={summary} />
         </span>
-        <button type="button" className="btn btn--ghost spacer" onClick={onDisconnect} disabled={busy}>Отключить</button>
-        <button type="button" className="btn" onClick={onConnect} disabled={busy}>
-          <Icon name="refresh" size={16} />Переподключить
-        </button>
+        <TitleActions readOnly={readOnly} busy={busy} onConnect={onConnect} onDisconnect={onDisconnect} />
       </div>
 
       <div className="mod-rows">
@@ -452,7 +451,7 @@ const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dic
 
           <div className={`mb-tile${master.online ? ' is-ok' : master.age_ms >= 0 ? ' is-err' : ''}`}>
             <span className="c"><span className={`dot ${master.online ? 'ok' : master.age_ms >= 0 ? 'err' : ''}`} />АС КРСПС</span>
-            <b>{master.online ? 'На связи' : master.age_ms >= 0 ? 'Молчит' : 'Не опрашивала'}</b>
+            <b>{master.online ? 'На связи' : master.age_ms >= 0 ? 'Не в сети' : 'Не опрашивала'}</b>
             <span className="s">
               {master.age_ms >= 0 && (
                 <Since ms={master.age_ms} at={at}>{(v) => (master.online ? `запрос ${ago(v)} назад` : ago(v))}</Since>
@@ -489,60 +488,62 @@ const ModbusModulePanel: React.FC<Props> = ({ module, title, devices, tzMin, dic
           </summary>
           <div className="msg-b">
             <div>
-              <div className="form">
-                <div className="fc" style={{ flex: '0 1 210px' }}>
-                  <span className="cap">Порт</span>
-                  <DeviceSelect value={device} options={serialOptions} emptyText="Serial-портов не найдено" onChange={(v) => onSave({ device: v })} />
-                </div>
-                <div className="fc" style={{ flex: '0 1 150px' }}>
-                  <span className="cap">Скорость</span>
-                  <Select
-                    value={String(baud)}
-                    disabled={busy}
-                    options={BAUDS.map((b) => ({ value: String(b), label: `${formatInt(b)} бит/с` }))}
-                    onChange={(v) => onSave({ baud: Number(v) })}
-                  />
-                </div>
-                <div className="fc">
-                  <span className="cap">Чётность</span>
-                  <SegPick value={parity} options={PARITY} disabled={busy} onPick={(v) => onSave({ parity: v })} />
-                </div>
-                <div className="fc">
-                  <span className="cap">Биты данных</span>
-                  <SegPick value={dataBits} options={[[7, '7'], [8, '8']]} disabled={busy} onPick={(v) => onSave({ data_bits: v })} />
-                </div>
-                <div className="fc">
-                  <span className="cap">Стоп-биты</span>
-                  <SegPick value={stopBits} options={[[1, '1'], [2, '2']]} disabled={busy} onPick={(v) => onSave({ stop_bits: v })} />
-                </div>
-                <span className="vsep" />
-                <div className="fc">
-                  <span className="cap">Обмен</span>
-                  <div className="row">
-                    <Switch on={c.enabled} disabled={busy} onToggle={(v) => onSave({ enabled: v })}>{c.enabled ? 'включён' : 'выключен'}</Switch>
+              <Settings readOnly={readOnly}>
+                <div className="form">
+                  <div className="fc" style={{ flex: '0 1 210px' }}>
+                    <span className="cap">Порт</span>
+                    <DeviceSelect value={device} options={serialOptions} emptyText="Serial-портов не найдено" onChange={(v) => onSave({ device: v })} />
+                  </div>
+                  <div className="fc" style={{ flex: '0 1 150px' }}>
+                    <span className="cap">Скорость</span>
+                    <Select
+                      value={String(baud)}
+                      disabled={busy}
+                      options={BAUDS.map((b) => ({ value: String(b), label: `${formatInt(b)} бит/с` }))}
+                      onChange={(v) => onSave({ baud: Number(v) })}
+                    />
+                  </div>
+                  <div className="fc">
+                    <span className="cap">Чётность</span>
+                    <SegPick value={parity} options={PARITY} disabled={busy} onPick={(v) => onSave({ parity: v })} />
+                  </div>
+                  <div className="fc">
+                    <span className="cap">Биты данных</span>
+                    <SegPick value={dataBits} options={[[7, '7'], [8, '8']]} disabled={busy} onPick={(v) => onSave({ data_bits: v })} />
+                  </div>
+                  <div className="fc">
+                    <span className="cap">Стоп-биты</span>
+                    <SegPick value={stopBits} options={[[1, '1'], [2, '2']]} disabled={busy} onPick={(v) => onSave({ stop_bits: v })} />
+                  </div>
+                  <span className="vsep" />
+                  <div className="fc">
+                    <span className="cap">Обмен</span>
+                    <div className="row">
+                      <Switch on={c.enabled} disabled={busy} onToggle={(v) => onSave({ enabled: v })}>{c.enabled ? 'включён' : 'выключен'}</Switch>
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="form mb-lim-row" style={{ marginTop: 14 }}>
-                <NumField cap="Адрес" value={slave.address} min={1} max={247} width={76} disabled={busy} onCommit={(v) => onSave({ slave: v })} onError={setFormError} />
-                <NumField cap="Идентификатор" value={slave.device_id} min={0} max={65535} width={108} disabled={busy} onCommit={(v) => onSave({ device_id: v })} onError={setFormError} />
-                <div className="fc" style={{ flex: '0 0 96px' }} data-tip={`Номер выпуска системы, задаётся при сборке. В регистре 0x1001 — ${slave.version}`}>
-                  <span className="cap">Версия</span>
-                  <span className="mb-ro">{slave.release || '—'}</span>
+                <div className="form mb-lim-row" style={{ marginTop: 14 }}>
+                  <NumField cap="Адрес" value={slave.address} min={1} max={247} width={76} disabled={busy} onCommit={(v) => onSave({ slave: v })} onError={setFormError} />
+                  <NumField cap="Идентификатор" value={slave.device_id} min={0} max={65535} width={108} disabled={busy} onCommit={(v) => onSave({ device_id: v })} onError={setFormError} />
+                  <div className="fc" style={{ flex: '0 0 96px' }} data-tip={`Номер выпуска системы, задаётся при сборке. В регистре 0x1001 — ${slave.version}`}>
+                    <span className="cap">Версия</span>
+                    <span className="mb-ro">{slave.release || '—'}</span>
+                  </div>
+                  {slave.max_records != null && (
+                    <>
+                      <span className="vsep" />
+                      <LimitField
+                        on={!!slave.limit_records}
+                        value={slave.max_records}
+                        trim={queue.visible > slave.max_records}
+                        disabled={busy}
+                        onSave={onSave}
+                      />
+                    </>
+                  )}
                 </div>
-                {slave.max_records != null && (
-                  <>
-                    <span className="vsep" />
-                    <LimitField
-                      on={!!slave.limit_records}
-                      value={slave.max_records}
-                      trim={queue.visible > slave.max_records}
-                      disabled={busy}
-                      onSave={onSave}
-                    />
-                  </>
-                )}
-              </div>
+              </Settings>
               {formError && <p className="hint is-err">{formError}</p>}
               {c.error && (
                 <div className="banner is-err" style={{ marginTop: 14 }}>
