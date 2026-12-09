@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from app import web
+from app.clock import MasterClock
 from app.common import Config, board_id, read_text
 from app.master import Master
 from app.minion import Minion
@@ -33,6 +34,8 @@ def main() -> None:
     else:
         service, host, port = Minion(cfg), "0.0.0.0", args.port or cfg.minion_port
         guard = web.owner_guard(cfg.owner_file)
+        # Часы исполнителя идут за мастером: та же служба на мастере отдаёт его время
+        MasterClock(service.clock_master, cfg.minion_port).start()
     server = serve(service.routes(), host, port, guard)
     logger.info(f"update-{args.mode} {version} listening on {host}:{port}")
     server.serve_forever()

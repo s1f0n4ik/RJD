@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
-from app import package
+from app import clock, package
 from app.common import ROLES, Config, OpLog, Runner, StepError, fmt_size, read_env, read_json, read_text, release_label, write_json
 from app.hardware import Hardware
 from app.web import CHUNK, HttpError, Request, Routes, read_owner
@@ -45,6 +45,8 @@ class Minion:
     def routes(self) -> Routes:
         return {
             ("GET", "/status"): self.status,
+            # Часы платы: по ним исполнители сверяют свои с мастером
+            ("GET", "/time"): lambda request: clock.snapshot(),
             ("GET", "/log"): lambda request: {"lines": self.log.lines()},
             ("POST", "/layers"): self.layers,
             ("PUT", "/package"): self.begin,
@@ -85,6 +87,13 @@ class Minion:
         # Адрес мастера уже записан во флагах ядра: туда плата шлёт обнаружения
         match = re.search(r"--detection-ip[= ]([^\s'\"]+)", read_text(self.cfg.mc_defaults))
         return match.group(1) if match else None
+
+    def clock_master(self) -> Optional[str]:
+        # С кем сверять часы: плата с ролью мастера и плата без мастера живут по своим
+        ip = self.master_ip()
+        if "master" in self.roles() or ip in (None, "", "127.0.0.1", "localhost", "::1"):
+            return None
+        return ip
 
     def _allow(self, request: Request) -> None:
         # Владелец платы по id проходит с любого адреса: после «Забрать плату» адрес мастера во флагах ядра прежний
