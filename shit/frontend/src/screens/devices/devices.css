@@ -184,5 +184,12 @@
 .use-box .seg{align-self:flex-start;flex-wrap:wrap}
 .use-note{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.45;color:var(--fg-3)}
 .use-note svg{flex:none;margin-top:1px}
-.dev.is-missing{border-style:dashed;box-shadow:none}
-.dev.is-missing .dev-b .btn{align-self:flex-start}
+/* Отсутствующее устройство: та же шапка, вместо телеметрии пустое место платы, действия внизу */
+.dev.is-missing{display:flex;flex-direction:column;border-style:dashed;border-color:var(--line-hi);background:var(--surface);box-shadow:none}
+.dev.is-missing .dev-h b{color:var(--fg-2)}
+.dot.is-hollow{background:transparent;box-shadow:inset 0 0 0 1.5px var(--err)}
+.dev-slot{flex:1;min-height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:18px 24px;text-align:center}
+.dev-slot-ico{width:44px;height:44px;display:grid;place-items:center;margin-bottom:6px;border:1px dashed var(--err-edge);border-radius:50%;color:var(--err)}
+.dev-slot b{font-size:13.5px;font-weight:600;color:var(--fg)}
+.dev-slot span:last-child{max-width:270px;font-size:12px;line-height:1.5;color:var(--fg-3)}
+.dev.is-missing>.mods{padding:11px 16px 14px}

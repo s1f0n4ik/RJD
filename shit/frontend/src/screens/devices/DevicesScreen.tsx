@@ -443,31 +443,38 @@ export function DevicesScreen() {
                                     </article>
                                 );
                             })}
-                            {missing.map(item => (
-                                <article key={item.id} className="dev is-missing">
-                                    <div className="dev-h">
-                                        <span className="dot err" />
-                                        <div className="dev-name">
-                                            <b>{item.name}</b>
-                                            <div className="host">нет в машине</div>
+                            {missing.map(item => {
+                                const count = counts[item.id]?.total ?? 0;
+                                return (
+                                    <article key={item.id} className="dev is-missing">
+                                        <div className="dev-h">
+                                            <span className="dot is-hollow" />
+                                            <div className="dev-name">
+                                                <b>{item.name}</b>
+                                                <div className="host">в профиле «{activeProfile?.name}»</div>
+                                            </div>
+                                            <span className="tag is-err spacer">нет в машине</span>
                                         </div>
-                                    </div>
-                                    <div className="dev-b">
-                                        <div className="banner is-err">
-                                            <Icon name="warn" size={15} />
-                                            <span>Профиль «{activeProfile?.name}» помнит это устройство, но его нет в машине: его камеры не работают</span>
+                                        <div className="dev-slot">
+                                            <span className="dev-slot-ico"><Icon name="unlink" size={20} /></span>
+                                            <b>Место платы пустует</b>
+                                            <span>
+                                                {count
+                                                    ? `Камеры на нём (${count}) не работают. Поставьте другую плату или уберите устройство из профиля`
+                                                    : 'Поставьте другую плату или уберите устройство из профиля'}
+                                            </span>
                                         </div>
-                                        <div className="mods-line">
-                                            <button className="btn btn--sm" onClick={() => setReplacing(item)}>
-                                                <Icon name="swap" size={15} />Заменить…
+                                        <div className="mods">
+                                            <button className="btn btn--sm btn--acc" onClick={() => setReplacing(item)}>
+                                                <Icon name="swap" size={15} />Заменить платой…
                                             </button>
                                             <button className="btn btn--sm btn--ghost" onClick={() => setConfirmMissing(item)}>
-                                                Удалить
+                                                Удалить из профиля
                                             </button>
                                         </div>
-                                    </div>
-                                </article>
-                            ))}
+                                    </article>
+                                );
+                            })}
                         </div>
                     )}
                 </div>
