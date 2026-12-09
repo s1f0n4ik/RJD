@@ -13,6 +13,7 @@ export const PORTAL_NAV: PortalNavItem[] = [
     { to: '/detections', label: 'Обнаружения', icon: 'eye' },
     { to: '/requests', label: 'Заявки', icon: 'link' },
     { to: '/updates', label: 'Обновления', icon: 'up', group: 'Сервер' },
+    { to: '/network', label: 'Сеть', icon: 'swap', group: 'Сервер' },
     { to: '/admins', label: 'Администраторы', icon: 'lock', group: 'Сервер' },
 ];
 

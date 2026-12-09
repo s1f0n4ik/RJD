@@ -670,3 +670,21 @@ button.sm-thumb:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
   background:none;font:inherit;font-size:12.5px;color:var(--fg);text-align:left;cursor:pointer}
 .sm-disk:hover{background:var(--panel-2)}
 .sm-disk.is-on{border-color:var(--acc)}
+
+/* ── Сеть: адреса сервера для машин и coturn ── */
+.sm-net-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sm-net-bar .sm-h2{margin-top:0}
+.sm-net-bar .spacer{flex:1}
+.sm-net-problem{font-size:12.5px}
+.sm-net{table-layout:fixed}
+.sm-net tr.is-off td{color:var(--fg-3)}
+.sm-net tr.is-off .mono{text-decoration:line-through}
+.sm-net-in{width:100%;text-align:left}
+.sm-net-up{transform:rotate(-90deg)}
+.sm-net-down{transform:rotate(90deg)}
+.sm-net-acts{display:flex;justify-content:flex-end;gap:2px}
+.sm-net-acts .icon-btn:disabled{opacity:.3;cursor:default}
+.sm-net-gap{width:32px}
+.sm-attn-toggle{display:flex;align-items:center;gap:8px;width:100%;text-align:left}
+.sm-attn-toggle .chev{margin-left:auto;transition:transform var(--t-mid) var(--ease-out)}
+.sm-attn-toggle[aria-expanded="true"] .chev{transform:rotate(90deg)}

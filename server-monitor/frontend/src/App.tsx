@@ -10,6 +10,7 @@ import { PortalProvider } from './portal-state';
 import { Admins } from './screens/Admins';
 import { Card } from './screens/Card';
 import { Machines } from './screens/Machines';
+import { Network } from './screens/Network';
 import { Requests } from './screens/Requests';
 import { Detections } from './screens/Detections';
 import { Updates } from './screens/Updates';
@@ -92,6 +93,7 @@ export function App() {
                         <Route path="/detections" element={<Detections />} />
                         <Route path="/requests" element={<Requests />} />
                         <Route path="/updates" element={<Updates />} />
+                        <Route path="/network" element={<Network />} />
                         <Route path="/admins" element={<Admins me={me.admin} />} />
                         <Route path="/login" element={<Navigate to="/machines" replace />} />
                         <Route path="*" element={<Navigate to="/machines" replace />} />

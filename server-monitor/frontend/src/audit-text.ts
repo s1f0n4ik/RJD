@@ -24,6 +24,10 @@ export function auditText(a: AuditItem): string {
         case 'request_restore': return 'заявка возвращена';
         case 'request_delete': return 'заявка удалена';
         case 'key_duplicate': return `второе соединение ключа отклонено${d.ip ? `, с ${str(d.ip)}` : ''}`;
+        case 'network': {
+            const addresses = (v: unknown) => (Array.isArray(v) ? v.map(String).join(', ') : '') || 'нет';
+            return `изменены адреса сервера: для машин — ${addresses(d.agents)}; TURN — ${addresses(d.turn)}`;
+        }
         case 'machine_create': return 'карточка заведена по заявке';
         case 'machine_bind': return 'к карточке привязан новый ключ';
         case 'machine_change': return `изменена карточка${list(d.fields).length ? `: ${list(d.fields).join(', ')}` : ''}`;

@@ -473,6 +473,17 @@ class Fleet:
                     name=display_name(machine_identity(row)) if row else "")
         self.publish("machines")
 
+    def announce(self, addresses: list[str]) -> None:
+        # Новый пул адресов сервера (экран «Сеть»): машинам на связи — сразу, остальным — при подключении
+        self.advertised = list(addresses)
+        for conn in list(self.live.values()):
+            conn.send({"t": "servers", "addresses": list(self.advertised)}, key="servers")
+
+    def reissue_ice(self) -> None:
+        # Новые адреса coturn: список ICE машинам на связи уйдёт на ближайшей плановой проверке
+        for conn in self.live.values():
+            conn.ice_machine = None
+
     def _save_seen(self, tx, conn: Conn, at: int) -> None:
         if conn.machine_id:
             tx.execute("UPDATE machines SET last_seen_at=? WHERE id=? AND key_fp=?", (at, conn.machine_id, conn.fp))

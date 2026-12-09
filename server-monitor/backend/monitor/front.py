@@ -293,9 +293,12 @@ def machine_set_cookie(value: bytes, prefix: Optional[str]) -> Optional[bytes]:
 
 class Front:
     def __init__(self, settings: Settings, db: Database, lookup: Optional[MachineLookup] = None,
-                 opener: Optional[MachineOpener] = None, on_open: Optional[OpenHook] = None, ssh_check: Optional[PassCheck] = None):
+                 opener: Optional[MachineOpener] = None, on_open: Optional[OpenHook] = None, ssh_check: Optional[PassCheck] = None,
+                 turn_hosts: Optional[Callable[[], list]] = None):
         self.settings = settings
         self.db = db
+        # Адреса coturn с экрана «Сеть» для списка ICE браузера; без них — найденные сервером
+        self.turn_hosts = turn_hosts
         self.lookup = lookup
         self.opener = opener
         self.on_open = on_open
@@ -408,7 +411,7 @@ class Front:
             return Route("reply", status=409, text="Another machine is selected in this browser", selected=machine["id"])
         if canonical_path(path) == ICE_PATH and request.method in (b"GET", b"HEAD"):
             # Браузер вне ЛВС машины достаёт только coturn сервера: учётные данные на 12 ч выдаёт сервер, машина не спрашивается
-            answer = ice.browser_answer(self.settings, machine["id"])
+            answer = ice.browser_answer(self.settings, machine["id"], self.turn_hosts() if self.turn_hosts else None)
             return Route("reply", status=200, text=json.dumps(answer), content_type=b"application/json", selected=machine["id"])
         if canonical_path(path) == ENTRANCE_PATH and request.method in (b"GET", b"HEAD"):
             answer = {"machine": {"id": machine["id"], "name": machine["name"]}, "portal": portal("/machines")}

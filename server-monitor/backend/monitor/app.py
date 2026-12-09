@@ -17,6 +17,7 @@ from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settin
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
 from monitor.frames import FramesError, thumb_path
+from monitor.network import Network, NetworkError
 from monitor.releases import Catalog, CatalogError
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,18 @@ class FramesBody(BaseModel):
     # Картинки журнала (C6): папка на сервере и предел объёма, ГБ (0 — без предела)
     dir: str = Field(max_length=500)
     limit_gb: int
+
+
+class NetworkRow(BaseModel):
+    address: str = Field(max_length=260)
+    source: Literal["auto", "manual"]
+    excluded: StrictBool = False
+
+
+class NetworkBody(BaseModel):
+    # Экран «Сеть»: адреса для машин и адреса coturn в порядке приоритета
+    agents: list[NetworkRow] = Field(max_length=32)
+    turn: list[NetworkRow] = Field(max_length=32)
 
 
 class RequestBody(BaseModel):
@@ -210,7 +223,7 @@ async def event_stream(listener, disconnected: Callable[[], Awaitable[bool]], se
 
 
 def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, own_ca: Optional[Callable[[], bool]] = None,
-               catalog: Optional[Catalog] = None) -> FastAPI:
+               catalog: Optional[Catalog] = None, network: Optional[Network] = None) -> FastAPI:
     # own_ca — слушатель портала сейчас отдаёт сертификат собственного УЦ (без него — по выбранному на диске файлу)
     # Без входа сервер не отдаёт ничего, кроме формы входа: /docs и схема API выключены
     app = FastAPI(title="RJD fleet server", docs_url=None, openapi_url=None, redoc_url=None)
@@ -368,6 +381,28 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
             return fleet.frames.configure(admin, body.dir, body.limit_gb)
         except FramesError as error:
             raise HTTPException(400, str(error))
+
+    # Экран «Сеть»: пул адресов агентам и адреса coturn; сохранённое сразу уходит машинам на связи
+    def network_or_404() -> Network:
+        if network is None:
+            raise HTTPException(404, "Network settings are not available")
+        return network
+
+    @router.get("/network")
+    async def network_view(admin: dict = Depends(current_admin)) -> dict:
+        return network_or_404().view()
+
+    @router.put("/network")
+    async def put_network(body: NetworkBody, admin: dict = Depends(current_admin)) -> dict:
+        net = network_or_404()
+        try:
+            view = net.configure(admin, body.model_dump())
+        except NetworkError as error:
+            raise HTTPException(400, str(error))
+        if fleet is not None:
+            fleet.announce(net.addresses())
+            fleet.reissue_ice()
+        return view
 
     @router.put("/machines/{machine_id}/auto-update")
     async def put_auto_update(machine_id: int, body: AutoUpdateBody, admin: dict = Depends(current_admin)) -> dict:

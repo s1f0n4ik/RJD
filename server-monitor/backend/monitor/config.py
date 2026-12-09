@@ -25,6 +25,8 @@ class Settings:
     # Порты портала и машин, которые видит браузер (за NAT могут отличаться от тех, что слушает сервер)
     public_portal_port: int = 8443
     public_machines_port: int = 8445
+    # Порт агентов, который видят машины; 0 — тот, что слушает сервер
+    public_agents_port: int = 0
     domain: str = ""
     ips: list[str] = field(default_factory=list)
     # Адреса «host:port», которые сервер сообщает агентам в их пул адресов
@@ -134,11 +136,11 @@ def load() -> Settings:
     settings.domain = str(server.get("domain") or "").strip().lower().rstrip(".")
     settings.ips = [str(ip) for ip in server.get("ips") or []]
     explicit = [a.strip() for a in os.environ.get("MONITOR_ADVERTISE", "").split(",") if a.strip()]
+    port = settings.public_agents_port = _int("MONITOR_PUBLIC_AGENTS_PORT", settings.agents_port)
     if explicit:
         settings.advertise = explicit
     else:
         # По умолчанию — домен или IP сервера (кроме loopback) с портом агентов, который видят машины
-        port = _int("MONITOR_PUBLIC_AGENTS_PORT", settings.agents_port)
         suffix = "" if port == 443 else f":{port}"
         hosts = [settings.domain] if settings.domain else [ip for ip in settings.ips if not ip.startswith("127.") and ip != "::1"]
         settings.advertise = [(f"[{h}]" if ":" in h else h) + suffix for h in hosts]

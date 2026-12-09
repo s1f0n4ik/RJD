@@ -130,11 +130,11 @@ def check_renew_isolated(root: Path) -> None:
     real = ice_module.machine_message
     attempts = []
 
-    def broken(settings, machine_id, key_fp, now=None):
+    def broken(settings, machine_id, key_fp, now=None, hosts=None):
         attempts.append(machine_id)
         if machine_id == 1:
             raise OSError("turn-secret is unreadable")
-        return real(settings, machine_id, key_fp, now)
+        return real(settings, machine_id, key_fp, now, hosts)
     ice_module.machine_message = broken
     try:
         agents.renew_ice()

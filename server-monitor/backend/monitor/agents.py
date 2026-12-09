@@ -38,9 +38,12 @@ def fingerprint(public_raw: bytes) -> str:
 
 class Agents:
     def __init__(self, settings: Settings, fleet: Optional[Fleet] = None, server_fp: Callable[[object], str] = lambda ws: "",
-                 on_ctl: Optional[Callable[[Conn, dict], None]] = None, catalog=None):
+                 on_ctl: Optional[Callable[[Conn, dict], None]] = None, catalog=None,
+                 turn_hosts: Optional[Callable[[], list]] = None):
         self.settings = settings
         self.fleet = fleet
+        # Адреса coturn с экрана «Сеть»; без них — найденные сервером
+        self.turn_hosts = turn_hosts
         # Отпечаток сертификата, отданного в TLS этого соединения
         self.server_fp = server_fp
         # Релизы и профили (B6): предложения машинам, файлы, ход доставки
@@ -209,8 +212,10 @@ class Agents:
             return None
 
     def send_ice(self, conn: Conn) -> None:
-        # Учётные данные coturn для плат машины; новые — когда карточка стала другой или срок подходит к концу
-        message, renew_at = ice.machine_message(self.settings, conn.machine_id, conn.fp)
+        # Учётные данные coturn для плат машины; новые — когда карточка стала другой, срок подходит к концу или
+        # администратор сменил адреса coturn
+        hosts = self.turn_hosts() if self.turn_hosts else None
+        message, renew_at = ice.machine_message(self.settings, conn.machine_id, conn.fp, hosts=hosts)
         conn.send(message, key="ice")
         conn.ice_machine, conn.ice_renew_at = conn.machine_id, renew_at
 
