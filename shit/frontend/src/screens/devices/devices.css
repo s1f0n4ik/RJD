@@ -3,6 +3,13 @@
 .dev-screen .fld .v.st-acc{color:var(--acc)}
 .dev-screen .fld .v.st-ok{color:var(--ok)}
 .dev-screen .fld .v.st-warn{color:var(--warn)}
+/* Число камер не обновилось: счётчик приглушён, справа выезжает метка с вращающимся значком */
+.dev-screen .fld.is-stale{border-color:var(--warn-edge);transition:border-color var(--t-slow) var(--ease-out)}
+.dev-screen .fld.is-stale .v{color:var(--fg-3)}
+.dev-stale{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--warn);white-space:nowrap;animation:dev-stale-in var(--t-slow) var(--ease-out)}
+.dev-screen .fld .dev-stale .ico{width:13px;height:13px;color:inherit;animation:dev-spin 1.1s linear infinite}
+@keyframes dev-stale-in{from{opacity:0;transform:translateX(-6px)}}
+@keyframes dev-spin{to{transform:rotate(360deg)}}
 .dev-screen .fcell{min-width:0;display:flex;flex-direction:column;gap:5px}
 .dev-screen .fcap{font-size:11px;color:var(--fg-3)}
 .dev-screen .fcell .inp{width:100%;text-align:left}

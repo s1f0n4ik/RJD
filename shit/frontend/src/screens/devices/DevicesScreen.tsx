@@ -37,6 +37,10 @@ import { useFlash, useTweenText } from '../../app/motion';
 import { sameJson } from '../../utils/same-json';
 
 const CAMERAS_POLL_MS = 15_000;
+// После неудачи список камер запрашивается снова быстрее
+const CAMERAS_RETRY_MS = 3_000;
+// Неудач подряд до метки на счётчике: единичный сбой связи её не зажигает
+const CAMERAS_MISSES = 2;
 const SIDE_WIDTH = 340;
 
 interface CameraCount {
@@ -50,7 +54,7 @@ function Tween({ text }: { text: string }) {
 }
 
 export function DevicesScreen() {
-    const { devices, refreshDevices, profileDevices, activeProfile } = useSystem();
+    const { devices, refreshDevices, profileDevices, activeProfile, lost } = useSystem();
     const missing = useMissing();
     const navigate = useNavigate();
     // «Заменить…» отсутствующее устройство: окно добавления сразу ставит плату вместо него
@@ -63,7 +67,7 @@ export function DevicesScreen() {
     const [dirty, setDirty] = useState(false);
     const [saving, setSaving] = useState(false);
     const [counts, setCounts] = useState<Record<string, CameraCount>>({});
-    const [countsError, setCountsError] = useState(false);
+    const [countsStale, setCountsStale] = useState(false);
     const [addOpen, setAddOpen] = useState(false);
     const [menu, setMenu] = useState<{ device: Device; anchor: Anchor } | null>(null);
     const [renaming, setRenaming] = useState<Device | null>(null);
@@ -84,11 +88,10 @@ export function DevicesScreen() {
 
     useEffect(() => {
         let alive = true;
-        let running = false;
+        let timer = 0;
+        let misses = 0;
 
         const load = async () => {
-            if (running) return;
-            running = true;
             try {
                 const cameras = await api.getCameras();
                 if (!alive) return;
@@ -102,17 +105,17 @@ export function DevicesScreen() {
                     result[id] = entry;
                 }
                 setCounts(previous => sameJson(previous, result) ? previous : result);
-                setCountsError(false);
+                misses = 0;
+                setCountsStale(false);
             } catch {
-                if (alive) setCountsError(true);
-            } finally {
-                running = false;
+                misses += 1;
+                if (alive && misses >= CAMERAS_MISSES) setCountsStale(true);
             }
+            if (alive) timer = window.setTimeout(load, misses ? CAMERAS_RETRY_MS : CAMERAS_POLL_MS);
         };
 
-        load();
-        const timer = window.setInterval(load, CAMERAS_POLL_MS);
-        return () => { alive = false; window.clearInterval(timer); };
+        void load();
+        return () => { alive = false; window.clearTimeout(timer); };
     }, []);
 
     useEffect(() => {
@@ -279,7 +282,17 @@ export function DevicesScreen() {
                     <span className="k">В сети</span>
                     <span className={`v ${online === shown.length ? 'st-ok' : 'st-warn'}`}>{online}</span>
                 </span>
-                <span className="fld" ref={flashCameras}><span className="k">Камер</span><span className="v">{cameraTotal}</span></span>
+                <span
+                    className={`fld${countsStale && !lost ? ' is-stale' : ''}`}
+                    ref={flashCameras}
+                    data-tip={countsStale && !lost ? 'Список камер не пришёл. Показано последнее полученное число, запрашиваем снова' : undefined}
+                >
+                    <span className="k">Камер</span>
+                    <span className="v">{cameraTotal}</span>
+                    {countsStale && !lost && (
+                        <span className="dev-stale" role="status"><Icon name="refresh" size={13} />обновляем</span>
+                    )}
+                </span>
                 <span className="fld"><span className="k">Порт опроса</span><span className="v">7777</span></span>
 
                 <span className="spacer" />
@@ -290,12 +303,6 @@ export function DevicesScreen() {
 
             <div className="dev-body">
                 <div className="dev-list">
-                    {countsError && (
-                        <div className="banner is-err" role="status">
-                            <Icon name="warn" size={15} />
-                            Не удалось обновить число камер
-                        </div>
-                    )}
                     {shown.length === 0 && !missing.length ? (
                         <div className="dev-empty">
                             <Icon name="dev" size={34} />
