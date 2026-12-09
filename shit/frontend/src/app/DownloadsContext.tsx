@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
+import { isAdmin, useRole } from './role';
 import { useSystem } from './SystemContext';
 import type { JobProgress } from '../screens/archive/model';
 import {
@@ -60,6 +61,7 @@ function blank(id: string, root: string, title: string, subtitle: string): Downl
 
 export function DownloadsProvider({ children }: { children: React.ReactNode }) {
     const { devices } = useSystem();
+    const admin = isAdmin(useRole());
     const [items, setItems] = useState<Download[]>([]);
     const restored = useRef(false);
     const sockets = useRef(new Map<string, WebSocket>());
@@ -99,7 +101,8 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
 
         let alive = true;
 
-        const roots = [...devices.map(device => recordingJobs(device.id)), JOURNAL_JOBS];
+        // Задания склейки видео на устройствах открыты только администратору (access.py): наблюдателю — лишь выгрузки журнала
+        const roots = [...(admin ? devices.map(device => recordingJobs(device.id)) : []), JOURNAL_JOBS];
         Promise.all(roots.map(root =>
             fetchJobs(root)
                 .then(data => data.jobs.map(job => ({ root, job })))
@@ -123,7 +126,7 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
         });
 
         return () => { alive = false; };
-    }, [devices, listen]);
+    }, [admin, devices, listen]);
 
     useEffect(() => () => {
         sockets.current.forEach(socket => socket.close());
