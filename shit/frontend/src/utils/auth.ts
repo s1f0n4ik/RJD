@@ -1,19 +1,22 @@
 // Режим сборки: true — логин требуется на все маршруты, включая / и /kiosk.
 export const FULL_AUTH = import.meta.env.VITE_FULL_AUTH === 'true';
 
-// Проверка exp без верификации подписи — гейт фронтовый, подпись проверять нечем.
-export const isTokenExpired = (token: string | null): boolean => {
-    if (!token) return true;
+// Конец сессии ЛВС на часах браузера, мс; подпись не проверяется — гейт фронтовый, проверять нечем. exp машина пишет
+// по своим часам, а без интернета они отстают на годы (у платы нет батарейки часов, NTP недоступен): сравнение exp с
+// часами браузера молча отбрасывало свежий токен. Поэтому срок — от входа: сейчас + (exp − iat); токен без iat
+// (прежний бэкенд) — по exp; 0 — не токен
+export const tokenDeadline = (token: string): number => {
     const parts = token.split('.');
-    if (parts.length !== 3) return true;
+    if (parts.length !== 3) return 0;
     try {
         const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-        if (typeof payload.exp !== 'number') return true;
-        return payload.exp * 1000 <= Date.now();
+        if (typeof payload.exp !== 'number') return 0;
+        return typeof payload.iat === 'number' ? Date.now() + (payload.exp - payload.iat) * 1000 : payload.exp * 1000;
     } catch {
-        return true;
+        return 0;
     }
 };
+const EXPIRES = 'expires';
 
 export interface AuthPolicy {
     entrance: 'lan' | 'remote';
@@ -44,8 +47,9 @@ const isRemote = () => policy.entrance === 'remote';
 export const currentSession = (): Session | null => {
     if (isRemote()) return remote;
     const token = localStorage.getItem('token');
-    if (isTokenExpired(token)) return null;
-    return { token: token as string, role: localStorage.getItem('role') ?? 'viewer', username: localStorage.getItem('username') ?? '' };
+    // Сессия, сохранённая до появления срока на часах браузера, без него: вход заново
+    if (!token || Number(localStorage.getItem(EXPIRES)) <= Date.now()) return null;
+    return { token, role: localStorage.getItem('role') ?? 'viewer', username: localStorage.getItem('username') ?? '' };
 };
 
 // Метка сессии: в ЛВС — сам токен из общего для вкладок localStorage, на удалённом входе — номер в этой вкладке.
@@ -70,6 +74,7 @@ export const clearStoredSession = (mark?: string): boolean => {
     localStorage.removeItem('token');
     localStorage.removeItem('role');
     localStorage.removeItem('username');
+    localStorage.removeItem(EXPIRES);
     return true;
 };
 
@@ -82,6 +87,7 @@ export const storeSession = (token: string, role: string, username: string) => {
     localStorage.setItem('token', token);
     localStorage.setItem('role', role);
     localStorage.setItem('username', username);
+    localStorage.setItem(EXPIRES, String(tokenDeadline(token)));
 };
 
 // Вход и выход по очереди между вкладками этого адреса: ответ выхода, начатого до входа в другой вкладке, браузер применил
@@ -167,6 +173,7 @@ export async function loadAuthPolicy(): Promise<AuthPolicy | null> {
             localStorage.removeItem('token');
             localStorage.removeItem('role');
             localStorage.removeItem('username');
+            localStorage.removeItem(EXPIRES);
         }
         return policy;
     } catch {

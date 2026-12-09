@@ -45,7 +45,7 @@ include/gateway/
   modbus/krsps.h     AKrspsModule — протокол АС КРСПС v2.3
   modbus/packet.h    AModbusPacket — кодек пакета записи
   modbus/queue.h     UModbusQueue — очередь записей с файлом на диске
-  timesource.h       UTimeSource — время + GPS для остальных сервисов
+  timesource.h       UTimeSource — время + GPS для остальных сервисов; невыверенные по NTP часы платы ставит по шине
   http-server.h      URouter / UHttpSession / UListener (REST, из media-center)
   grpc-ingress.h     UGrpcIngress — gRPC-сервер приёма кадров
   gateway.h          UGateway — оркестратор

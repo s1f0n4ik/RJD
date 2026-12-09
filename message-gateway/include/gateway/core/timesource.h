@@ -1,18 +1,23 @@
 #pragma once
 
+#include <cerrno>
 #include <ctime>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <mutex>
 #include <cstdint>
 
 #if defined(__linux__)
 #include <sys/timex.h>
+#include <time.h>
 #endif
 
 #include <boost/json.hpp>
 
 #include "gateway/utility/clock.h"
+#include "gateway/utility/log.h"
 #include "gateway/core/message.h"
 
 namespace varan {
@@ -33,6 +38,13 @@ namespace varan {
         // время верное) и невыверенные (источник "server": после загрузки платы
         // без батарейки часов они идут от последнего сохранённого значения).
         //
+        // Невыверенные часы платы встают по шине: без интернета плата после
+        // включения отстаёт на дни (значение сохраняется только при штатном
+        // выключении, а в образе — момент его сборки), а по системным часам
+        // живут бэкенд, журналы и логи. Часы ядра общие для всех контейнеров,
+        // шлюз запущен привилегированным. Выверенные по NTP часы точнее шины
+        // (секунда) и не трогаются.
+        //
         // По шине время идёт в UTC; наружу снимок отдаётся уже сдвинутым на
         // настроенный пользователем пояс — потребители (media-center, панель)
         // используют его как есть и о поясах не думают.
@@ -47,6 +59,16 @@ namespace varan {
             static constexpr std::int64_t GPS_STALE_MS = 2000;
             // Расхождение нового времени с ожидаемым, выше которого модуль пишет прыжок в лог
             static constexpr std::int64_t TIME_JUMP_MS = 2000;
+            // Расхождение системных часов с шиной, выше которого невыверенные часы переводятся: время шины — до секунды
+            static constexpr std::int64_t SYSTEM_CLOCK_SLACK_MS = 2000;
+
+            // Системные часы для проверки: сейчас, выверены ли по NTP, перевод (nullptr — часы не переводятся)
+            void set_system_clock(std::int64_t (*now)(), bool (*synced)(), bool (*set)(std::int64_t unix_ms)) {
+                std::lock_guard<std::mutex> lock(m_system_mutex);
+                m_system_now = now;
+                m_system_synced = synced;
+                m_system_set = set;
+            }
 
             void set_tz_offset_min(int minutes) {
                 std::lock_guard<std::mutex> lock(m_mutex);
@@ -60,13 +82,17 @@ namespace varan {
 
             // source — подпись источника в /time: "can" | "modbus"; возвращает прыжок: новое минус ожидаемое, 0 — первое значение
             std::int64_t update_time(std::int64_t unix_ms, const char* source = "can") {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                const std::int64_t mono = mono_ms();
-                const std::int64_t jump = m_has_can_time ? unix_ms - (m_can_unix_ms + (mono - m_can_time_mono)) : 0;
-                m_can_unix_ms = unix_ms;
-                m_can_time_mono = mono;
-                m_has_can_time = true;
-                m_time_source = source;
+                std::int64_t jump = 0;
+                {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    const std::int64_t mono = mono_ms();
+                    jump = m_has_can_time ? unix_ms - (m_can_unix_ms + (mono - m_can_time_mono)) : 0;
+                    m_can_unix_ms = unix_ms;
+                    m_can_time_mono = mono;
+                    m_has_can_time = true;
+                    m_time_source = source;
+                }
+                align_system_clock(unix_ms, source);
                 return jump;
             }
 
@@ -164,6 +190,40 @@ namespace varan {
             }
 
         private:
+            // Невыверенные часы платы — на время шины, если разошлись больше SYSTEM_CLOCK_SLACK_MS. После перевода ядро
+            // ставит STA_UNSYNC: часы остаются невыверенными и дальше идут за шиной, пока их не выверит NTP
+            void align_system_clock(std::int64_t unix_ms, const char* source) {
+                std::lock_guard<std::mutex> lock(m_system_mutex);
+                if (!m_system_set) return;
+                const std::int64_t was = m_system_now();
+                const std::int64_t shift = unix_ms - was;
+                if (std::llabs(shift) <= SYSTEM_CLOCK_SLACK_MS || m_system_synced()) return;
+                char by[24];
+                std::snprintf(by, sizeof(by), "%+.1f s", shift / 1000.0);
+                if (!m_system_set(unix_ms)) {
+                    // Нет прав на часы — в лог один раз, попытки идут дальше
+                    if (!m_system_failed) {
+                        ULog::error("time", std::string("System clock not moved to ") + source + " time (" + by + "): " +
+                            std::strerror(errno));
+                    }
+                    m_system_failed = true;
+                    return;
+                }
+                m_system_failed = false;
+                ULog::warn("time", std::string("System clock moved to ") + source + " time: " + by + ", new " +
+                    iso_with_offset(unix_ms, 0) + ", was " + iso_with_offset(was, 0));
+            }
+
+#if defined(__linux__)
+            // Перевод часов ядра; нужен CAP_SYS_TIME
+            static bool set_system_ms(std::int64_t unix_ms) {
+                timespec ts{};
+                ts.tv_sec = static_cast<std::time_t>(unix_ms / 1000);
+                ts.tv_nsec = static_cast<long>(unix_ms % 1000) * 1000000L;
+                return clock_settime(CLOCK_REALTIME, &ts) == 0;
+            }
+#endif
+
             // Часы сервера выверены по NTP — тот же признак, что у timedatectl: ядро сняло STA_UNSYNC, ошибка меньше 16 с
             static bool ntp_synced() {
 #if defined(__linux__)
@@ -213,6 +273,17 @@ namespace varan {
             std::string m_time_source = "can";
             std::string m_gps_source = "can";
             std::int64_t m_gps_stale_ms = GPS_STALE_MS;
+
+            // Системные часы: подменяются проверкой; вне Linux не переводятся
+            std::mutex m_system_mutex;
+            std::int64_t (*m_system_now)() = now_ms;
+            bool (*m_system_synced)() = ntp_synced;
+#if defined(__linux__)
+            bool (*m_system_set)(std::int64_t) = set_system_ms;
+#else
+            bool (*m_system_set)(std::int64_t) = nullptr;
+#endif
+            bool m_system_failed = false;
         };
 
     } // namespace gateway
