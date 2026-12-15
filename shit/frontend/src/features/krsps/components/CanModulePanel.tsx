@@ -22,6 +22,7 @@ import type { JournalDetection } from '../../neural/api/journal-types';
 import { durationLabel, REASON_LABEL } from '../../neural/components/journal/format';
 import { useDeviceClock } from '../../../app/useDeviceClock';
 import { dictName, type Dictionaries } from '../utils/dictionaries';
+import { BITRATES } from '../utils/can';
 
 interface Props {
   module: GwModule;
@@ -44,8 +45,6 @@ function parseNum(raw: string): number | null {
   const n = /^0x/i.test(s) ? parseInt(s.slice(2), 16) : parseInt(s, 10);
   return Number.isFinite(n) ? n : null;
 }
-
-const BITRATES = [10000, 20000, 50000, 100000, 125000, 250000, 500000, 800000, 1000000];
 
 function age(ms: number): string {
   if (ms < 0) return 'кадров не было';

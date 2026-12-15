@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Icon, IconSprite, type IconName } from '../app/Icons';
 import { crumbsFor } from '../app/nav';
-import { isAdmin } from '../app/role';
+import { isAdmin, useNav } from '../app/role';
 import { useSystem } from '../app/SystemContext';
 import { formatDeviceTime, useDeviceClock } from '../app/useDeviceClock';
 import { reducedMotion } from '../app/motion';
@@ -13,24 +13,36 @@ interface Tab {
     label: string;
     icon: IconName;
     admin?: boolean;
+    // Только когда АС КРСПС есть в системе и выбран профиль, как пункт рельсы на рабочем месте
+    krsps?: boolean;
 }
 
-// Разделы мобильной оболочки: только наблюдение
+// Разделы мобильной оболочки: наблюдение, у администратора ещё устройства и параметры АС КРСПС
 export const TABS: Tab[] = [
     { to: '/', label: 'Главная', icon: 'home' },
     { to: '/cameras', label: 'Камеры', icon: 'cam' },
     { to: '/archive', label: 'Архив', icon: 'arch' },
     { to: '/neural/journal', label: 'Журнал', icon: 'eye' },
     { to: '/devices', label: 'Устройства', icon: 'dev', admin: true },
+    { to: '/krsps', label: 'АС КРСПС', icon: 'gate', krsps: true },
 ];
 
-export function tabsFor(role: string): Tab[] {
-    return TABS.filter(tab => !tab.admin || isAdmin(role));
+export function tabsFor(role: string, krsps: boolean): Tab[] {
+    return TABS.filter(tab => (!tab.admin || isAdmin(role)) && (!tab.krsps || krsps));
 }
 
-function canOpenMobile(pathname: string, role: string): boolean {
-    return tabsFor(role).some(tab => pathname === tab.to);
+// АС КРСПС открывается и с модулем в адресе (/krsps/modbus) — так на неё ведут ссылки рабочего места
+function canOpenMobile(pathname: string, tabs: Tab[]): boolean {
+    return tabs.some(tab => pathname === tab.to || (tab.krsps && pathname.startsWith(`${tab.to}/`)));
 }
+
+// Подсказка к часам шапки: время шины, АС КРСПС и выверенное по NTP — настоящее, как на рабочем месте
+const CLOCK_TIP: Record<string, string> = {
+    can: 'Время изделия',
+    modbus: 'Время изделия',
+    ntp: 'Время сервера, выверено по NTP',
+    server: 'Время сервера, шина молчит',
+};
 
 export interface ShellContext {
     username: string;
@@ -52,6 +64,9 @@ export function MobileShell(props: MobileShellProps) {
     const { connected, devices, gateway } = useSystem();
     const { unixMs, source } = useDeviceClock();
     const [slot, setSlot] = useState<HTMLElement | null>(null);
+    // Пока система не ответила, раздел считается доступным: прямой адрес не уводит на главную раньше времени
+    const krsps = useNav(role).some(item => item.to === '/krsps');
+    const tabs = tabsFor(role, krsps);
 
     const tabsRef = useRef<HTMLElement>(null);
     const indRef = useRef<HTMLElement>(null);
@@ -73,7 +88,7 @@ export function MobileShell(props: MobileShellProps) {
             ind.style.transition = '';
             indPlaced.current = true;
         }
-    }, [pathname, role]);
+    }, [pathname, role, tabs.length]);
 
     // Смена экрана: новый экран проявляется со сдвигом 4 px
     useLayoutEffect(() => {
@@ -90,14 +105,16 @@ export function MobileShell(props: MobileShellProps) {
     }, [pathname]);
 
     // Закрытый адрес уводит на главную, пояснение уезжает в state
-    if (!canOpenMobile(pathname, role)) {
+    if (!canOpenMobile(pathname, tabs)) {
         const closed = pathname === '/' ? '' : crumbsFor(pathname)[0];
         return <Navigate to="/" replace state={closed ? { closed } : undefined} />;
     }
 
     const offlineDevices = devices.filter(d => d.status !== 'online').length;
-    const title = crumbsFor(pathname).slice(-1)[0];
-    const screen = pathname === '/' ? 'home' : pathname.split('/').filter(Boolean).slice(-1)[0];
+    // Модули АС КРСПС переключаются внутри раздела: в заголовке — сам раздел
+    const krspsPath = pathname === '/krsps' || pathname.startsWith('/krsps/');
+    const title = krspsPath ? 'АС КРСПС' : crumbsFor(pathname).slice(-1)[0];
+    const screen = pathname === '/' ? 'home' : krspsPath ? 'krsps' : pathname.split('/').filter(Boolean).slice(-1)[0];
 
     return (
         <div className="m-shell" data-screen={screen}>
@@ -111,8 +128,8 @@ export function MobileShell(props: MobileShellProps) {
                     {connected ? 'связь' : 'нет связи'}
                 </span>
                 <span
-                    className={`pill num${source === 'can' ? '' : ' is-dim'}`}
-                    data-tip={source === 'can' ? 'Время изделия' : 'Время сервера, шина молчит'}
+                    className={`pill num${source && source !== 'server' ? '' : ' is-dim'}`}
+                    data-tip={CLOCK_TIP[source ?? 'server']}
                 >
                     {formatDeviceTime(unixMs)}
                 </span>
@@ -132,7 +149,7 @@ export function MobileShell(props: MobileShellProps) {
 
             <nav className="m-tabs" aria-label="Разделы" ref={tabsRef}>
                 <i className="m-tab-ind" ref={indRef} />
-                {tabsFor(role).map(tab => (
+                {tabs.map(tab => (
                     <NavLink
                         key={tab.to}
                         to={tab.to}

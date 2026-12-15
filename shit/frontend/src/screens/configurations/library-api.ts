@@ -284,6 +284,8 @@ export const libraryApi = {
             core,
             copy_from: copyFrom,
         }),
+    // Карточка без рабочего состояния профиля: телефону не нужен весь профиль
+    card: () => fetch('/api/config/machine-card').then(json<MachineCard>),
     saveCard: (card: MachineCard) =>
         fetch('/api/config/machine-card', {
             method: 'PUT',

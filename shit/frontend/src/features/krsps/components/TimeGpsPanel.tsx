@@ -4,6 +4,7 @@ import { krspsApi } from '../api/client';
 import type { GwTime } from '../types';
 import { formatInt } from '../utils/format';
 import { useToast } from '../../../app/Toast';
+import { sourceNote, tzLabel, TZ_OPTIONS } from '../utils/time';
 
 interface Props {
   time: GwTime | null;
@@ -16,21 +17,6 @@ interface Props {
   readOnly?: boolean;
 }
 
-// Пояса РФ: от калининградского до камчатского
-const TZ_OPTIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((h) => ({
-  minutes: h * 60,
-  label: `UTC+${h}${h === 3 ? ' (МСК)' : ''}`,
-}));
-
-function tzLabel(min?: number): string {
-  if (min == null) return 'UTC';
-  const sign = min < 0 ? '−' : '+';
-  const abs = Math.abs(min);
-  const h = Math.floor(abs / 60);
-  const m = abs % 60;
-  return `UTC${sign}${h}${m ? `:${String(m).padStart(2, '0')}` : ''}`;
-}
-
 function two(n: number): string {
   return n < 10 ? '0' + n : String(n);
 }
@@ -38,18 +24,6 @@ function two(n: number): string {
 // Координаты приходят со знаком: показываем полушарие, а не приклеенные N/E
 function coord(v: number, pos: string, neg: string): string {
   return `${Math.abs(v).toFixed(4)}° ${v < 0 ? neg : pos}`;
-}
-
-const SOURCE_NOTE: Record<string, string> = {
-  can: 'шина CAN',
-  modbus: 'АС КРСПС по Modbus',
-  ntp: 'часы сервиса, выверены по NTP',
-  server: 'часы сервиса, шина молчит',
-  none: 'нет данных, шина молчит',
-};
-
-function sourceNote(kind?: string): string {
-  return kind ? SOURCE_NOTE[kind] ?? kind : '—';
 }
 
 const TimeGpsPanel: React.FC<Props> = ({ time, offsetMs, synced, onTimeUpdate, readOnly }) => {

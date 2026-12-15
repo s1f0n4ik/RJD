@@ -26,6 +26,7 @@ import MobileCamerasScreen from '../mobile/CamerasScreen';
 import MobileArchiveScreen from '../mobile/ArchiveScreen';
 import MobileJournalScreen from '../mobile/JournalScreen';
 import MobileDevicesScreen from '../mobile/DevicesScreen';
+import MobileKrspsScreen from '../mobile/KrspsScreen';
 
 // Прежний адрес модуля 360: остался в закладках и в документации
 function BirdviewRedirect() {
@@ -94,6 +95,8 @@ export default function NewApp() {
                         <Route path="archive" element={<MobileArchiveScreen />} />
                         <Route path="neural/journal" element={<MobileJournalScreen />} />
                         <Route path="devices" element={<MobileDevicesScreen />} />
+                        <Route path="krsps" element={<MobileKrspsScreen />} />
+                        <Route path="krsps/:section" element={<MobileKrspsScreen />} />
                         <Route path="*" element={null} />
                     </Route>
                     ) : (

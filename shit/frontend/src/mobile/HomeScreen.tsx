@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation, useOutletContext } from 'react-router-dom';
 import { Icon } from '../app/Icons';
 import { isAdmin } from '../app/role';
@@ -15,8 +15,19 @@ import { useClassResolver } from '../features/neural/components/journal/useClass
 import { useCameraNames } from '../features/neural/components/journal/useCameraNames';
 import { durationLabel, fmtTime } from '../features/neural/components/journal/format';
 import type { ShellContext } from './MobileShell';
+import { MachineBlock, MachineCardScreen } from './MachineCard';
+import { useMachineCard } from './machine-card';
+import ObserverHome from './ObserverHome';
 
 const GB = 1024 ** 3;
+
+// Откуда время изделия: шина, АС КРСПС, NTP — время настоящее; часы сервера без шины — приглушённо
+const CLOCK_SOURCE: Record<string, string> = {
+    can: 'шина CAN',
+    modbus: 'АС КРСПС по Modbus',
+    ntp: 'время сервера, выверено по NTP',
+    server: 'время сервера, шина молчит',
+};
 const fmtGb = (bytes: number) => (bytes >= 1024 * GB
     ? `${(bytes / (1024 * GB)).toFixed(1).replace('.', ',')} ТБ`
     : `${Math.round(bytes / GB)} ГБ`);
@@ -51,8 +62,16 @@ const SkRow = () => (
     </div>
 );
 
+// Наблюдатель видит общее состояние, как на рабочем месте; администратор — сводку и карточку машины
 export default function HomeScreen() {
+    const { role } = useOutletContext<ShellContext>();
+    return isAdmin(role) ? <AdminHome /> : <ObserverHome />;
+}
+
+function AdminHome() {
     const { username, role, onLogout } = useOutletContext<ShellContext>();
+    const [cardOpen, setCardOpen] = useState(false);
+    const machine = useMachineCard();
     const { state } = useLocation();
     const { connected, cameras: allCameras, devices } = useSystem();
     const { unixMs, source } = useDeviceClock();
@@ -75,6 +94,10 @@ export default function HomeScreen() {
     const other = disk ? Math.max(0, disk.used_bytes - disk.records_bytes - disk.journal_bytes) : 0;
     const share = (bytes: number) => (disk?.total_bytes ? (bytes / disk.total_bytes) * 100 : 0);
 
+    if (cardOpen && machine.card) {
+        return <MachineCardScreen card={machine.card} save={machine.save} onClose={() => setCardOpen(false)} />;
+    }
+
     return (
         <section className="m-screen">
             <div className="m-scroll">
@@ -91,13 +114,15 @@ export default function HomeScreen() {
                     </div>
                 )}
 
+                <MachineBlock card={machine.card} onEdit={() => setCardOpen(true)} />
+
                 <div className="m-grp">Состояние</div>
 
                 <div className="m-stat">
                     <Icon name="clock" className="ico lead" />
-                    <div className="k">Время изделия<small>{unixMs === null ? <Sk w={90} h={10} /> : source === 'can' ? 'шина CAN' : 'время сервера, шина молчит'}</small></div>
+                    <div className="k">Время изделия<small>{unixMs === null ? <Sk w={90} h={10} /> : CLOCK_SOURCE[source ?? 'server']}</small></div>
                     <Value ready={unixMs !== null} big={formatDeviceTime(unixMs)} small={formatDeviceDate(unixMs)} />
-                    <span className={`dot ${unixMs === null ? '' : source === 'can' ? 'ok' : 'warn'}`} />
+                    <span className={`dot ${unixMs === null ? '' : source && source !== 'server' ? 'ok' : 'warn'}`} />
                 </div>
 
                 <div className="m-stat">

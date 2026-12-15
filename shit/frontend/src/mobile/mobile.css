@@ -482,3 +482,292 @@
   .m-car .m-car-track{flex:1}
   .m-car .m-car-slide{aspect-ratio:auto;height:100%}
 }
+
+/* Уведомление на телефоне: под шапкой во всю ширину — внизу вкладки и планка «Применить» */
+body:has(.m-shell) .toast{top:60px;bottom:auto;left:12px;right:12px;max-width:none}
+body:has(.m-shell .m-sub) .toast{top:112px}
+
+/* ── Главная наблюдателя: вердикт, «Требует внимания», подсистемы строками ── */
+
+.m-verdict{display:flex;align-items:center;gap:11px;padding:16px 16px 2px;animation:hm-swap .24s var(--ease-out)}
+.m-verdict .hm-dot{width:10px;height:10px;flex-basis:10px}
+.m-verdict b{display:block;font-size:15.5px;font-weight:600;letter-spacing:-.01em;color:var(--fg)}
+.m-verdict small{display:block;margin-top:1px;font-size:12px;color:var(--fg-3)}
+.m-verdict.is-ok b{color:var(--ok)}
+.m-verdict.is-warn b{color:var(--warn)}
+.m-verdict.is-err b{color:var(--err)}
+.m-verdict.is-off b,.m-verdict.is-wait b{color:var(--fg-2);font-weight:500}
+
+/* Связь с сервером потеряна: подсистемы — последние полученные данные */
+.m-scroll.is-stale .m-blk{opacity:.55}
+
+/* Неисправность: что сломалось, короткая причина, давность; строка раскрывает подсистему */
+.m-fault{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;column-gap:12px;width:100%;min-height:54px;padding:9px 16px;border-bottom:1px solid var(--line);text-align:left;color:var(--fg);transition:var(--tr-ui)}
+.m-fault:active{background:var(--panel)}
+.m-fault .t{min-width:0}
+.m-fault .t b{display:block;font-size:14px;font-weight:500;line-height:1.3}
+.m-fault .t span{display:-webkit-box;margin-top:2px;font-size:12.5px;line-height:1.35;color:var(--fg-3);overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.m-fault time{font-family:var(--mono);font-size:11.5px;color:var(--fg-3);white-space:nowrap}
+
+/* Подсистема строкой: нажатие раскрывает блок как на рабочем месте */
+.m-blk{transition:opacity .4s var(--ease-out);scroll-margin-top:8px}
+.m-stat.is-tap{cursor:pointer;width:100%;text-align:left;color:var(--fg)}
+.m-stat.is-tap .m-chev{width:14px;height:14px}
+.m-stat.is-open .m-chev{transform:rotate(90deg);color:var(--acc)}
+.m-stat .v b.is-word{font-family:var(--ui);letter-spacing:-.01em}
+.m-stat .v b.is-err{color:var(--err)}
+.m-cd.is-blk{background:var(--bg)}
+.m-cd.is-blk>:last-child{border-bottom:none}
+.m-cd-more{padding:10px 16px 12px}
+.m-cd-more .m-lnk{font-size:12.5px;font-weight:500;color:var(--acc)}
+
+/* Устройство: точка, имя и адрес, показатели строкой, справа — сколько в работе */
+.m-li>.hm-dot{flex:0 0 8px}
+.m-li .t b small{margin-left:7px;font-family:var(--mono);font-size:11px;font-weight:400;color:var(--fg-3)}
+.m-li .t .is-warn,.m-li .t .is-warn span{color:var(--warn)}
+.m-li .t .is-err,.m-li .t .is-err span{color:var(--err)}
+.m-li.is-off .t b{color:var(--fg-2)}
+
+/* Накопитель: занято из всего, полоса по разделам; пометка — только заметное */
+.m-disk{padding:11px 16px 12px;border-bottom:1px solid var(--line)}
+.m-disk .h{display:flex;align-items:baseline;gap:8px;margin-bottom:7px}
+.m-disk .h b{font-size:14px;font-weight:600}
+.m-disk .h .num{margin-left:auto;font-size:12px;color:var(--fg-2)}
+.m-disk .note{margin:-3px 0 7px;font-size:12px;color:var(--fg-3)}
+.m-disk.is-warn .note{color:var(--warn)}
+.m-disk.is-err .note{color:var(--err)}
+.m-disk.is-warn .bar--split i.dk-ar{background:var(--warn)}
+.m-disk.is-err .bar--split i.dk-ar{background:var(--err)}
+.m-disk .bar{height:6px}
+.m-disk .disk-off{margin-top:8px}
+.m-disk-lg{padding:8px 16px 10px;border-bottom:1px solid var(--line)}
+.m-disk-lg .m-lg{margin-top:0}
+
+/* Камера: точка, имя и плата; справа — только что не так. Сломавшаяся — наверху */
+.m-cam{display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:46px;padding:0 16px;border-bottom:1px solid var(--line);font-size:14px}
+.m-cam .nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-cam .nm small{margin-left:8px;font-size:12px;color:var(--fg-3)}
+.m-cam .st{font-size:12.5px;color:var(--fg-3);white-space:nowrap}
+.m-cam.is-err .st{color:var(--err)}
+.m-cam.is-warn .st{color:var(--warn)}
+
+/* Плитки 2×2: сводка АС КРСПС на главной и в разделе */
+.m-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px 16px}
+.m-tile{display:flex;flex-direction:column;gap:4px;min-width:0;padding:11px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
+.m-tile .c{display:flex;align-items:center;gap:7px;min-width:0;font-size:11.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-tile b{font-size:15px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.m-tile b>span{display:block;overflow:hidden;text-overflow:ellipsis}
+.m-tile .s{min-height:15px;font-family:var(--mono);font-size:11px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-tile .s .seps{flex-wrap:nowrap;column-gap:12px}
+.m-tile .s .seps>*:not(:last-child)::after{right:-6.5px}
+.m-tile.is-ok b{color:var(--ok)}
+.m-tile.is-warn b{color:var(--warn)}
+.m-tile.is-err b{color:var(--err)}
+.m-tiles.is-raised .m-tile{background:var(--panel);border-radius:var(--r-lg);box-shadow:var(--shadow)}
+
+/* Плата техзрения: шапка, слоты строками */
+.m-nb{margin:10px 16px;border:1px solid var(--line);border-radius:var(--r);background:var(--input)}
+.m-nb+.m-nb{margin-top:0}
+.m-nb-h{display:flex;align-items:baseline;gap:8px;padding:9px 12px;font-size:13px;font-weight:600}
+.m-nb-h .bad,.m-nb-h .warn{margin-left:auto;font-size:12px;font-weight:400}
+.m-nb-h .bad{color:var(--err)}
+.m-nb-h .warn{color:var(--warn)}
+.m-slot{display:grid;grid-template-columns:8px minmax(0,1fr) auto auto;align-items:center;column-gap:10px;min-height:38px;padding:0 12px;border-top:1px solid var(--line);font-size:13.5px}
+.m-slot .nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-slot .num{font-size:12px;color:var(--fg-3);text-align:right;white-space:nowrap}
+.m-slot .st{grid-column:3/-1;font-size:12px;color:var(--fg-3);text-align:right}
+.m-slot .st.is-err{color:var(--err)}
+
+/* Профиль: машина сбоку, название, машина и версия */
+.m-pf{display:flex;align-items:center;gap:14px;padding:10px 16px 12px;border-bottom:1px solid var(--line)}
+.m-pf img{display:block;width:112px;height:auto;flex:0 0 112px}
+.m-pf img.is-plan{opacity:.85}
+.m-pf .t{display:flex;flex-direction:column;gap:2px;min-width:0}
+.m-pf b{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-pf .t>span{font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-pf.is-none b{font-weight:400;color:var(--fg-3)}
+
+/* Пусто в блоке: неполадка — жёлтым, «не настроено» — приглушённо */
+.m-cd .card-none{padding:10px 16px 12px;border-bottom:1px solid var(--line)}
+.m-cd .card-none b{font-size:14px}
+.m-cd .card-none span{font-size:12.5px}
+
+.m-skrows{display:flex;flex-direction:column;gap:14px;padding:12px 16px 14px;border-bottom:1px solid var(--line)}
+.m-skrows .skel{height:10px}
+
+/* ── АС КРСПС ── */
+
+.m-kr-now{display:flex;align-items:center;gap:9px;padding:14px 16px 0;font-size:13px;color:var(--fg-3)}
+.m-kr-now b{color:var(--fg);font-weight:600}
+.m-kr-now .id{margin-left:auto;font-family:var(--mono);font-size:11px}
+.m-chip .dot{width:7px;height:7px;flex-basis:7px}
+.m-chip .ico{width:14px;height:14px}
+
+/* Счётчики строкой: клетки равной ширины в рамке */
+.m-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:4px 16px 6px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);overflow:hidden}
+.m-kpis.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.m-kpis>div{padding:10px 6px 9px;text-align:center;border-right:1px solid var(--line);min-width:0}
+.m-kpis>div:last-child{border-right:none}
+.m-kpis b{display:block;font-family:var(--mono);font-size:16px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-kpis span{display:block;margin-top:1px;font-size:11px;font-weight:600;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-kpis .is-warn b{color:var(--warn)}
+.m-kpis .is-err b{color:var(--err)}
+.m-kpis .is-none b{color:var(--fg-3)}
+
+/* Запись для АС КРСПС: номер и время, что и где, статус */
+.m-rec{display:grid;grid-template-columns:58px minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:56px;padding:8px 16px;border-bottom:1px solid var(--line)}
+.m-rec .no{font-family:var(--mono);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.m-rec .no small{display:block;font-size:10.5px;font-weight:400;color:var(--fg-3);margin-top:1px}
+.m-rec .no small.is-board{color:var(--warn)}
+.m-rec .t{min-width:0}
+.m-rec .t b{display:block;font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-rec .t>.seps{display:flex;flex-wrap:nowrap;column-gap:14px;margin-top:2px;font-size:12px;color:var(--fg-3);white-space:nowrap;overflow:hidden}
+.m-rec .t>.seps>span{flex:0 0 auto}
+.m-rec .t>.seps>span:last-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.m-rec .tag{font-size:11px;padding:2px 8px;white-space:nowrap}
+.m-rec.is-win{background:rgba(var(--acc-rgb),.06);box-shadow:inset 3px 0 0 var(--acc)}
+.m-rec.is-read>:not(.tag){opacity:.55}
+.m-more{padding:9px 16px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11.5px;color:var(--fg-3)}
+
+/* Обмен с ведущим: время, функция, регистры; ниже — что значило */
+.m-xch{display:grid;grid-template-columns:auto auto minmax(0,1fr);align-items:center;column-gap:9px;row-gap:3px;padding:8px 16px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:11.5px;color:var(--fg-2)}
+.m-xch .tm{color:var(--fg-3)}
+.m-xch .rg{color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-xch .n{grid-column:1/-1;flex-wrap:nowrap;column-gap:14px;font-family:var(--ui);font-size:12.5px;color:var(--fg-2);white-space:nowrap;overflow:hidden}
+.m-xch .n.is-err{color:var(--err)}
+
+/* Свёрнутая группа: регистры устройства */
+.m-fold{border-bottom:1px solid var(--line)}
+.m-fold>summary{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 16px;list-style:none;cursor:pointer;font-size:14.5px;font-weight:500}
+.m-fold>summary::-webkit-details-marker{display:none}
+.m-fold>summary .ico{width:14px;height:14px;color:var(--fg-3);transition:transform var(--t-fast) var(--ease-out)}
+.m-fold[open]>summary .ico{transform:rotate(90deg);color:var(--acc)}
+.m-fold>summary .sp{margin-left:auto;font-family:var(--mono);font-size:11.5px;font-weight:400;color:var(--fg-3)}
+.m-fold>summary .sp.is-err{color:var(--err)}
+.m-fold-b{border-top:1px solid var(--line);background:var(--surface)}
+.m-reg{display:grid;grid-template-columns:8px 52px minmax(0,1fr) auto;align-items:center;column-gap:10px;min-height:42px;padding:0 16px;border-bottom:1px solid var(--line);font-size:13px}
+.m-reg:last-child{border-bottom:none}
+.m-reg .a{font-family:var(--mono);font-size:10.5px;color:var(--fg-3)}
+.m-reg .nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-reg .v{font-family:var(--mono);font-size:12.5px;color:var(--fg-2);text-align:right;white-space:nowrap}
+
+/* Время и GPS: крупные часы, источник, пояс и координаты строками */
+.m-clock{padding:18px 16px 14px;border-bottom:1px solid var(--line)}
+.m-clock .c{font-family:var(--mono);font-size:42px;font-weight:600;letter-spacing:-.02em;line-height:1;font-variant-numeric:tabular-nums}
+.m-clock .c small{font-size:16px;font-weight:500;color:var(--fg-3)}
+.m-clock .d{margin-top:10px;font-family:var(--mono);font-size:12.5px;color:var(--fg-2)}
+.m-clock .pill{margin-top:12px}
+.m-kv{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 16px;border-bottom:1px solid var(--line);font-size:14px}
+.m-kv .k{color:var(--fg-2)}
+.m-kv .v{margin-left:auto;font-family:var(--mono);font-size:13px;text-align:right}
+.m-kv .v.ok{color:var(--ok)}
+.m-kv .v.err{color:var(--err)}
+.m-kv .v.warn{color:var(--warn)}
+.m-kv .uisel{width:150px;margin-left:auto}
+.m-kv .uisel-btn{height:38px;border-radius:9px;font-family:var(--mono);font-size:13px}
+
+/* Последние сообщения WebSocket и сообщения шины CAN */
+.m-recs{padding:2px 16px 4px;border-bottom:1px solid var(--line)}
+.m-recs .rec .t b{font-size:13px}
+.m-can{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:10px;row-gap:3px;padding:9px 16px;border-bottom:1px solid var(--line)}
+.m-can b{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-can .age{font-family:var(--mono);font-size:11px;color:var(--fg-3);white-space:nowrap}
+.m-can .by{grid-column:2/-1;font-family:var(--mono);font-size:11.5px;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-can .by i{font-style:normal;color:var(--acc);margin-right:8px}
+.m-can.is-off{opacity:.5}
+
+/* Вход в параметры: строка с линией порта и шевроном */
+.m-li.m-go{cursor:pointer}
+.m-go .t span{font-family:var(--mono);font-size:11.5px}
+
+/* ── Параметры порта и карточка машины: черновик, «Применить» внизу ── */
+
+/* Линия порта крупно: изменённые части — жёлтым, пока не применены */
+.m-line{display:flex;align-items:center;gap:10px;margin:12px 16px 4px;padding:11px 13px;border:1px solid var(--line);border-radius:var(--r);background:var(--input);font-family:var(--mono);font-size:12.5px;color:var(--fg-2);min-width:0}
+.m-line .seps{column-gap:16px}
+.m-line .seps>*:not(:last-child)::after{right:-8.5px}
+.m-line .is-dirty,.m-mc-line .is-dirty{color:var(--warn)}
+
+/* Поле: подпись над контролом, контрол во всю ширину под палец */
+.m-f{display:flex;flex-direction:column;gap:7px;min-width:0;padding:11px 16px 12px;border-bottom:1px solid var(--line)}
+.m-f .cap{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--fg-3);white-space:nowrap}
+.m-f .cap .r{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px}
+.m-f .cap .lk{display:inline-flex;align-items:center;gap:4px;font-family:var(--ui)}
+.m-f .cap .r .sep{width:1px;height:10px;background:var(--line)}
+.m-f .uisel{width:100%}
+.m-f .uisel-btn{height:44px;padding:0 12px;border-radius:10px;font-family:var(--mono);font-size:14px}
+.m-f .seg{height:44px;margin:0;padding:3px;border-radius:10px}
+.m-f .seg button{flex:1;min-height:0;height:36px;border-radius:7px;font-size:14px;justify-content:center}
+.m-f .inp{width:100%;flex:none;height:44px;padding:0 12px;border-radius:10px;font-size:14px;text-align:left}
+.m-f .inp--text{font-family:var(--mono);font-size:13px}
+.m-f .inp--text.is-ui{font-family:var(--ui);font-size:14px}
+.m-f .hint{margin:0}
+.m-f.is-dirty .uisel-btn,.m-f.is-dirty .inp,.m-f.is-dirty .seg,.m-f.is-dirty .mb-lim{border-color:var(--warn)}
+.m-f.is-bad .inp,.m-f.is-bad .mb-lim{border-color:var(--err)}
+.m-f .mb-ro{height:44px;border-radius:10px;font-size:14px;padding:0 12px}
+.m-f .mb-lim{height:44px;border-radius:10px}
+.m-f .mb-lim-in{font-size:14px;font-family:var(--mono)}
+.m-f .pf-tz{gap:6px}
+.m-f .pf-tz-i{height:40px;border-radius:9px;font-size:13px}
+.m-f.is-dirty .pf-tz-i.is-on{border-color:var(--warn);color:var(--warn);background:rgba(237,188,81,.1)}
+.m-f2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.m-f2>.m-f{border-bottom:none}
+.m-f2>.m-f:first-child{padding-right:8px}
+.m-f2>.m-f+.m-f{padding-left:4px}
+
+/* Тумблер строкой: что включает и что будет */
+.m-swr{display:flex;align-items:center;gap:12px;width:100%;min-height:58px;padding:9px 16px;border-bottom:1px solid var(--line);text-align:left;color:var(--fg)}
+.m-swr .t{flex:1;min-width:0}
+.m-swr .t b{display:block;font-size:14.5px;font-weight:500}
+.m-swr .t span{display:block;margin-top:2px;font-size:12px;color:var(--fg-3)}
+.m-swr.is-dirty .sw i{border-color:var(--warn)}
+.m-swr:disabled{opacity:.45}
+.m-shell .sw i{width:44px;height:26px;flex-basis:44px;border-radius:13px}
+.m-shell .sw i::after{width:20px;height:20px;top:2px;left:2px}
+.m-shell .sw.is-on i::after{left:auto;right:2px}
+.m-shell .mb-lim .sw i{width:36px;height:21px;flex-basis:36px}
+.m-shell .mb-lim .sw i::after{width:15px;height:15px}
+
+.m-acts{display:flex;gap:10px;padding:12px 16px 16px}
+.m-acts .btn{flex:1}
+
+/* Нижняя планка: правки, пояснение, «Отменить» и «Применить» над вкладками */
+.m-apply{flex:0 0 auto;display:flex;flex-direction:column;gap:9px;padding:10px 16px 12px;background:var(--surface);border-top:1px solid var(--line);box-shadow:0 -10px 30px rgba(0,0,0,.35)}
+.m-apply .note{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg-3)}
+.m-apply .note .tag{flex:0 0 auto}
+.m-apply .note.is-err{color:var(--err)}
+.m-apply .row{display:flex;gap:10px}
+.m-apply .btn{flex:1}
+.m-apply .btn .spin{width:16px;height:16px;border-color:rgba(26,15,4,.3);border-top-color:#1a0f04}
+
+/* ── Карточка машины ── */
+
+/* Блок «Машина» на главной администратора: вид сбоку, профиль, тип и номер, IMEI и пояс */
+.m-mc{display:flex;align-items:center;gap:14px;width:100%;padding:10px 16px 12px;border-bottom:1px solid var(--line);text-align:left;color:var(--fg);transition:var(--tr-ui)}
+.m-mc:active{background:var(--panel)}
+.m-mc img{display:block;width:104px;height:auto;flex:0 0 104px}
+.m-mc img.is-plan{opacity:.85}
+.m-mc .t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.m-mc .t b{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-mc .t>span{display:flex;min-width:0;white-space:nowrap;overflow:hidden}
+.m-mc .t .ln{font-size:13px;color:var(--fg-2)}
+.m-mc .t .ln.is-none{color:var(--warn)}
+.m-mc .t .im{font-family:var(--mono);font-size:11px;color:var(--fg-3)}
+.m-mc .seps{flex-wrap:nowrap;column-gap:14px}
+.m-mc .seps>*:not(:last-child)::after{right:-7.5px}
+.m-mc .m-chev{flex:0 0 14px;width:14px;height:14px;color:var(--fg-3)}
+.m-mc-note{margin:0;padding:10px 16px;border-bottom:1px solid var(--line);align-items:flex-start;line-height:1.45}
+.m-mc-note .ico{flex:0 0 14px;margin-top:2px}
+
+/* Экран карточки: машина и сводка, изменённые части — жёлтым */
+.m-mc-hd{display:flex;align-items:center;gap:14px;padding:14px 16px 12px;border-bottom:1px solid var(--line)}
+.m-mc-hd img{display:block;width:112px;height:auto;flex:0 0 112px}
+.m-mc-hd img.is-plan{opacity:.85}
+.m-mc-hd .t{flex:1;min-width:0}
+.m-mc-hd b{display:block;margin-bottom:5px;font-size:15px;font-weight:600}
+.m-mc-line{font-family:var(--mono);font-size:11.5px;line-height:1.5;color:var(--fg-2)}
+.m-mc-line .seps{column-gap:14px}
+.m-mc-line .seps>*:not(:last-child)::after{right:-7.5px}
+.m-shared{display:flex;align-items:center;gap:7px;padding:10px 16px 2px;font-size:12px;color:var(--fg-3)}
+.m-card-note{margin:10px 16px 2px}
+.m-scroll>.m-mc-note{margin-top:8px}
