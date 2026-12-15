@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { call, gb, roleText, useJob, type Job, type Overview, type Product, type ProfileFile, type ReleaseView, type StationKey, type UsbInfo } from './api';
 import type { Fleet } from './App';
-import { Banner, BlinkButton, Ico, JobPanel, Modal, STATIONS, boardLine } from './parts';
-import { PlacesEditor, ProfilePicker } from './profiles';
+import { Banner, BlinkButton, Ico, JobPanel, Modal, STATIONS, Select, boardLine } from './parts';
+import { EmptyProfileNote, PlacesEditor, ProfilePicker, autoPlaces } from './profiles';
 
 interface Props {
     product: Product;
@@ -10,8 +10,11 @@ interface Props {
     usb: UsbInfo | null;
     fleet: Fleet | null;
     station?: StationKey;
+    // Изделие пропало из скана стенда: на экране его последний вид
+    lost?: boolean;
     onStation: (s: StationKey) => void;
     onBack?: () => void;
+    onAssemble: () => void;
     onLogin: () => void;
     onUsb: () => void;
 }
@@ -24,15 +27,16 @@ const NEXT_TEXT: Record<StationKey, string> = {
 function subtitle(p: Product, key: StationKey): string {
     const d = p.details;
     const s = p.route.state[key];
-    if (s === 'unknown') return d.error || 'читаю мастер…';
+    // Пока идёт задание, сведения мастера не читаются: шаг ждёт его конца
+    if (s === 'unknown') return p.job ? `ждёт конца «${p.job.title}»` : d.error || 'читаю мастер…';
     switch (key) {
         case 'build': return `собрано · ${p.boards.length} ${p.boards.length === 1 ? 'плата' : 'платы'}`;
         case 'ver': return p.diverged ? 'платы на разных версиях' : p.behind ? `${p.version_label} · есть новее` : `${p.version_label} · последняя`;
         case 'prof': return d.profile ? `${d.profile.name}${d.profile.version ? ` · v${d.profile.version}` : ''}` : 'не загружен';
         case 'net': return d.static ? 'постоянные адреса' : 'адреса от роутера стенда';
         case 'srv': return d.remote?.enabled ? `${d.remote.server || 'сервер'}${d.maps ? ' · карта есть' : ' · карты нет'}` : 'не подключено';
-        case 'chk': return p.route.protocol ? (p.route.protocol.passed ? 'пройдена' : 'не пройдена') : 'не проводилась';
-        default: return 'по кнопке';
+        case 'chk': return p.route.skipped ? 'отменена' : p.route.protocol ? (p.route.protocol.passed ? 'пройдена' : 'не пройдена') : 'не проводилась';
+        default: return p.route.skipped ? 'пропущена' : 'по кнопке';
     }
 }
 
@@ -51,6 +55,7 @@ export function ProductPage(props: Props) {
             })}
         </nav>
         <div className="ia-main">
+            {props.lost && <Banner kind="info" icon="play">Изделие не отвечает в сети стенда — жду его. Так бывает при смене IP и перезапуске плат: экран останется на нём.</Banner>}
             {busy && busy.kind !== kindOf(here) && <Banner kind="info" icon="play">Идёт «{busy.title}»: {busy.note || busy.steps.find(s => s.state === 'now')?.title || ''}</Banner>}
             {here === 'build' && <Build {...props} />}
             {here === 'ver' && <Version {...props} />}
@@ -90,24 +95,29 @@ function Head({ title, text, actions }: { title: string; text: string; actions?:
     return <div className="pg-h"><div><h2>{title}</h2><p>{text}</p></div>{actions && <div className="acts">{actions}</div>}</div>;
 }
 
-function Build({ product, overview, onStation }: Props) {
+function Build({ product, overview, onStation, onAssemble }: Props) {
     const { job, error, start, clear } = useStationJob(product, ['extend']);
     const next = product.route.next;
     return <>
         <Head title="Состав изделия" text="Платы этого изделия. Если в сети стенда появится новая плата, она покажется ниже." />
         {next && next !== 'build' && <Banner kind="info" icon="play" action={<button className="btn btn--sm btn--acc" onClick={() => onStation(next)}>Перейти</button>}>
             Следующий шаг — {NEXT_TEXT[next]}.</Banner>}
-        {product.details.error && <Banner kind="err" icon="x">{product.details.error}</Banner>}
+        {product.route.complete && <Banner kind={product.route.skipped ? 'warn' : 'info'} icon="check">
+            Изделие установлено полностью{product.route.skipped ? ' — без комплексной проверки' : ''}.</Banner>}
+        {product.details.error && <Banner kind={product.details.stale ? 'warn' : 'err'} icon="x">{product.details.error}
+            {product.details.stale ? '. Шаги показаны по последним прочитанным сведениям, они обновятся, когда мастер ответит.' : ''}</Banner>}
         <div className="card"><table className="tab"><thead><tr><th>Плата</th><th>Роль</th><th>Модель</th><th>Версия</th><th>Диск</th><th /></tr></thead><tbody>
             {product.boards.map(b => <tr key={b.ip}>
-                <td className="nm"><span className={`dot ${b.busy ? 'acc' : 'ok'}`} style={{ display: 'inline-block', marginRight: 8 }} />{b.ip}</td>
+                <td className="nm"><span className={`dot ${b.busy ? 'acc' : 'ok'}`} style={{ display: 'inline-block', marginRight: 8 }} />{b.ip}
+                    {b.aliases.length > 0 && <span className="muted" style={{ marginLeft: 8, fontSize: 11.5 }}>также {b.aliases.join(', ')}</span>}</td>
                 <td>{roleText(b.roles)}</td><td>{b.model || '—'}</td>
                 <td>{b.version !== product.version ? <span className="tag is-warn">{b.number || b.version}</span> : b.number || b.version}</td>
                 <td>{b.disk_total ? `${gb(b.disk_free)} из ${gb(b.disk_total)}` : '—'}</td>
                 <td className="r"><BlinkButton ip={b.ip} /></td></tr>)}
         </tbody></table></div>
         {overview.new.length > 0 && <div className="card" style={{ marginTop: 12 }}>
-            <div className="card-h"><Ico name="board" /><h3>Новая плата в сети</h3></div>
+            <div className="card-h"><Ico name="board" /><h3>Новая плата в сети</h3>
+                <button className="btn btn--sm spacer" onClick={onAssemble}>Собрать из новых плат отдельное изделие</button></div>
             {overview.new.map(b => <div key={b.ip} className="nb" style={{ margin: '6px 8px' }}>
                 <span className="t"><b>{b.ip}</b><span>{boardLine(b)} · не в изделии</span></span>
                 <BlinkButton ip={b.ip} />
@@ -151,6 +161,7 @@ function ProfileStation({ product, usb, onUsb }: Props) {
     const [places, setPlaces] = useState<Record<string, string>>({});
     const { job, error, start, clear } = useStationJob(product, ['profile']);
     const minions = product.boards.filter(b => b.roles.includes('minion')).map(b => b.ip);
+    const roles = Object.fromEntries(product.boards.map(b => [b.ip, roleText(b.roles)]));
     const missing = (profile?.places || []).filter(p => !places[p.key]);
     return <>
         <Head title="Профиль" text={product.details.profile ? `Сейчас активен «${product.details.profile.name}». Здесь его можно сменить или загрузить новую ревизию.`
@@ -158,12 +169,14 @@ function ProfileStation({ product, usb, onUsb }: Props) {
         {error && <Banner kind="err" icon="x">{error}</Banner>}
         {job && <div style={{ marginBottom: 12 }}><JobPanel job={job} onClose={clear} /></div>}
         <div className="pf-cols">
-            <div className="card"><div className="card-b" style={{ padding: 10 }}>
-                <ProfilePicker usb={usb} value={profile} activeName={product.details.profile?.name} onUploaded={onUsb}
-                    onChange={p => { setProfile(p); const auto: Record<string, string> = {}; (p?.places || []).forEach((pl, i) => { if (minions[i]) auto[pl.key] = minions[i]; }); setPlaces(auto); }} />
-            </div></div>
-            <div>{profile ? <div className="card"><div className="card-b" style={{ padding: '4px 16px' }}>
-                <PlacesEditor profile={profile} boards={minions} places={places} onChange={setPlaces} /></div>
+            <ProfilePicker usb={usb} value={profile} activeName={product.details.profile?.name} onUploaded={onUsb}
+                onChange={p => { setProfile(p); setPlaces(autoPlaces(p, minions, product.master, usb?.settings.auto_places ?? true)); }} />
+            <div>{profile?.source === 'empty' ? <div className="card"><div className="card-b" style={{ padding: '4px 16px' }}>
+                <EmptyProfileNote profile={profile} /></div>
+                <div className="card-f"><button className="btn btn--acc spacer" disabled={!profile.name?.trim() || job?.state === 'running'}
+                    onClick={() => start('/api/profile', { master: product.master, source: 'empty', core: profile.core, name: profile.name })}>Создать и сделать активным</button></div></div>
+                : profile ? <div className="card"><div className="card-b" style={{ padding: '4px 16px' }}>
+                <PlacesEditor profile={profile} boards={minions} roles={roles} places={places} onChange={setPlaces} /></div>
                 <div className="card-f"><button className="btn btn--acc spacer" disabled={missing.length > 0 || job?.state === 'running'}
                     onClick={() => start('/api/profile', { master: product.master, source: profile.source, file: profile.file, places })}>Загрузить и сделать активным</button></div></div>
                 : <div className="empty"><b>Выберите профиль слева</b><p>Стандартные лежат на флешке и обновляются с сервера парка, свои — файлы .varan.</p></div>}</div>
@@ -185,6 +198,15 @@ function Network({ product, onStation }: Props) {
         }, 300);
         return () => window.clearTimeout(timer);
     }, [addresses, prefix, gateway]);
+    // Смена IP прошла на глазах — сам переход к серверу и картам (там они и запустятся)
+    const watched = useRef(false);
+    useEffect(() => {
+        if (job?.state === 'running') watched.current = true;
+        else if (job?.state === 'done' && watched.current) {
+            watched.current = false;
+            onStation('srv');
+        }
+    }, [job?.state]);
     const changed = Object.entries(addresses).some(([old, now]) => old !== now);
     const running = job?.state === 'running';
     const result = job?.result || {};
@@ -216,39 +238,68 @@ function Network({ product, onStation }: Props) {
     </>;
 }
 
-function ServerMaps({ product, usb, fleet, onLogin }: Props) {
+function ServerMaps({ product, usb, fleet, onLogin, lost }: Props) {
     const link = useStationJob(product, ['link']);
     const maps = useStationJob(product, ['maps']);
-    const [allowed, setAllowed] = useState(product.details.remote?.install_allowed ?? true);
+    // Подключение к серверу по умолчанию разрешает установку обновлений с него; выключить можно переключателем
+    const [allowed, setAllowed] = useState(true);
     const remote = product.details.remote;
+    // Открытие шага: сам подключает изделие к серверу парка (если установщик вошёл), затем сам копирует карту, если её нет на мастере.
+    // По разу за открытие; после ошибки — повтор кнопкой. У изделия одно задание за раз, поэтому по очереди
+    const d = product.details;
+    // Подключено, если мастер смотрит на сервер установщика по порту плат; без входа — любое включённое подключение
+    const linked = !!(d.remote?.enabled && d.remote.server && (!fleet?.board_address || d.remote.server === fleet.board_address));
+    const mapped = !!d.maps;
+    const auto = useRef<'link' | 'maps' | 'done'>('link');
+    const linkStarted = useRef(false);
+    useEffect(() => {
+        if (auto.current === 'done' || lost || !fleet || !usb || !d.at || d.error) return;
+        if (product.job && !['link', 'maps'].includes(product.job.kind)) return;
+        if (link.job?.state === 'running' || maps.job?.state === 'running') return;
+        if (auto.current === 'link') {
+            auto.current = 'maps';
+            if (fleet.signed_in && !linked) {
+                linkStarted.current = true;
+                void link.start('/api/link', { master: product.master, install_allowed: allowed });
+                return;
+            }
+        }
+        // Подключение запущено: карта ждёт его конца (идущее задание отсеяно выше)
+        if (linkStarted.current && !link.error && !link.job) return;
+        auto.current = 'done';
+        if (!d.maps && usb.maps.tiles) void maps.start('/api/maps', { master: product.master });
+    }, [lost, fleet, usb, d.at, d.error, linked, d.maps, product.job?.kind, link.job?.state, link.error, maps.job?.state]);
     return <>
         <Head title="Сервер и карты" text="Изделие уходит со стенда подключённым к серверу парка и с картой для журнала." />
         <div className="chk-grid">
             <div className="card"><div className="card-h"><Ico name="srv" /><h3>Сервер парка</h3></div><div className="card-b">
-                <div className="kv"><span className="k">Сейчас</span><span className="v">{remote?.enabled ? `подключено к ${remote.server}` : 'не подключено'}</span></div>
-                <div className="kv"><span className="k">Подключить к</span><span className="v">{fleet?.signed_in ? fleet.address : 'войдите на сервер парка'}</span></div>
-                <div style={{ marginTop: 12 }}><button className={`sw ${allowed ? 'is-on' : ''}`} onClick={() => setAllowed(v => !v)}><i />Разрешить установку обновлений с сервера</button></div>
+                <div className="kv"><span className="k">Сейчас</span><span className="v">{remote?.enabled ? `${linked ? '' : 'другой сервер: '}${remote.server}` : 'не подключено'}</span></div>
+                {!linked && <div className="kv"><span className="k">Подключить к</span><span className="v">{fleet?.signed_in ? fleet.board_address : 'войдите на сервер парка'}</span></div>}
+                {!linked && <div style={{ marginTop: 12 }}><button className={`sw ${allowed ? 'is-on' : ''}`} onClick={() => setAllowed(v => !v)}><i />Разрешить установку обновлений с сервера</button></div>}
                 {link.error && <Banner kind="err" icon="x">{link.error}</Banner>}
                 {link.job && <div style={{ marginTop: 12 }}><JobPanel job={link.job} onClose={link.clear} /></div>}
             </div>
-                <div className="card-f">{fleet?.signed_in
-                    ? <button className="btn btn--acc spacer" disabled={link.job?.state === 'running'} onClick={() => link.start('/api/link', { master: product.master, install_allowed: allowed })}>Подключить к серверу</button>
-                    : <button className="btn spacer" onClick={onLogin}>Войти на сервер парка</button>}</div></div>
+                {linked ? <div className="card-f"><span className="tag is-ok">Подключено</span></div>
+                    : <div className="card-f">{fleet?.signed_in
+                        ? <button className="btn btn--acc spacer" disabled={link.job?.state === 'running'} onClick={() => link.start('/api/link', { master: product.master, install_allowed: allowed })}>Подключить к серверу</button>
+                        : <button className="btn spacer" onClick={onLogin}>Войти на сервер парка</button>}</div>}</div>
             <div className="card"><div className="card-h"><Ico name="pkg" /><h3>Карта для журнала</h3></div><div className="card-b">
                 <div className="kv"><span className="k">На флешке</span><span className="v">{usb?.maps.tiles ? `Россия · ${gb(usb.maps.tiles_size)}` : 'нет: Карты/tiles/russia.mbtiles'}</span></div>
-                <div className="kv"><span className="k">На мастере</span><span className="v">{product.details.maps ? gb(product.details.maps) : 'нет'}</span></div>
+                <div className="kv"><span className="k">На мастере</span><span className="v">{mapped ? gb(d.maps) : 'нет'}</span></div>
                 {maps.error && <Banner kind="err" icon="x">{maps.error}</Banner>}
                 {maps.job && <div style={{ marginTop: 12 }}><JobPanel job={maps.job} onClose={maps.clear} /></div>}
             </div>
-                <div className="card-f"><button className="btn btn--acc spacer" disabled={!usb?.maps.tiles || maps.job?.state === 'running'}
-                    onClick={() => maps.start('/api/maps', { master: product.master })}>Скопировать на мастер</button></div></div>
+                {mapped ? <div className="card-f"><span className="tag is-ok">Карта на мастере</span></div>
+                    : <div className="card-f"><button className="btn btn--acc spacer" disabled={!usb?.maps.tiles || maps.job?.state === 'running'}
+                        onClick={() => maps.start('/api/maps', { master: product.master })}>Скопировать на мастер</button></div>}</div>
         </div>
     </>;
 }
 
 const MARK: Record<string, string> = { ok: 'check', err: 'x' };
 
-function Check({ product, usb }: Props) {
+function Check({ product, usb, onUsb }: Props) {
+    const onRefresh = () => { onUsb(); void call('/api/refresh', { master: product.master }).catch(() => undefined); };
     const { job, error, start, clear } = useStationJob(product, ['check']);
     const [kit, setKit] = useState(usb?.kits[0]?.name || '');
     const rows: { group: string; title: string; state: string; value: string; why: string }[] = job?.result.rows || [];
@@ -263,13 +314,30 @@ function Check({ product, usb }: Props) {
             setFirewall((e as Error).message);
         }
     };
+    // Отмена проверки: шаг жёлтый, очистка пропущена, изделие установлено. Проверку можно провести и потом
+    const [skipError, setSkipError] = useState<string | null>(null);
+    const skip = async () => {
+        setSkipError(null);
+        try {
+            await call('/api/check/skip', { master: product.master });
+            clear();
+            onRefresh();
+        } catch (e) {
+            setSkipError((e as Error).message);
+        }
+    };
+    const skipped = product.route.skipped && !job;
     return <>
         <Head title="Комплексная проверка" text="Около 10 минут. Светодиоды, Modbus и CAN не проверяются." actions={<>
-            {usb && usb.kits.length > 1 && <select className="sel" value={kit} onChange={e => setKit(e.target.value)}>{usb.kits.map(k => <option key={k.name}>{k.name}</option>)}</select>}
+            {usb && usb.kits.length > 1 && <Select className="uisel--auto" value={kit} title="Набор проверки" onChange={setKit}
+                options={usb.kits.map(k => ({ value: k.name, label: k.name, hint: `${k.clips.length} ${k.clips.length === 1 ? 'ролик' : k.clips.length < 5 ? 'ролика' : 'роликов'}` }))} />}
             {job?.result.protocol && <a className="btn" href={`/protocols/${encodeURIComponent(job.result.protocol)}`} target="_blank" rel="noreferrer">Открыть протокол</a>}
-            {!running && <button className="btn btn--acc" onClick={() => start('/api/check', { master: product.master, kit })}><Ico name="play" />{job ? 'Проверить снова' : 'Начать проверку'}</button>}
+            {!running && !skipped && <button className="btn" onClick={() => void skip()}>Отменить проверку</button>}
+            {!running && <button className="btn btn--acc" onClick={() => start('/api/check', { master: product.master, kit })}><Ico name="play" />{job || skipped ? 'Проверить' + (job ? ' снова' : '') : 'Начать проверку'}</button>}
         </>} />
-        {!job && <Banner kind={usb?.kits.length ? 'info' : 'warn'} icon="play">{usb?.kits.length
+        {skipError && <Banner kind="err" icon="x">{skipError}</Banner>}
+        {skipped && <Banner kind="warn" icon="check">Проверка отменена: изделие считается установленным, очистка пропущена. Провести проверку можно в любой момент.</Banner>}
+        {!job && !skipped && <Banner kind={usb?.kits.length ? 'info' : 'warn'} icon="play">{usb?.kits.length
             ? 'Ноутбук раздаст ролики набора проверки как камеры, платы заберут их по сети стенда. На время проверки включается тестовый профиль, рабочий вернётся сам.'
             : 'На флешке нет набора проверки (Профили/Проверка и Ролики): путь видео и обнаружения проверены не будут.'}</Banner>}
         {error && <Banner kind="err" icon="x">{error}</Banner>}

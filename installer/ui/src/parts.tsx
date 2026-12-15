@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { call, type Board, type Job, type StationKey, type StationState } from './api';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { call, short, type Board, type Job, type StationKey, type StationState } from './api';
 
 const PATHS: Record<string, string> = {
     usb: '<path d="M7 3h10v7H7z"/><path d="M5 10h14v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><path d="M10 6h1M13 6h1"/>',
@@ -16,11 +16,104 @@ const PATHS: Record<string, string> = {
     plus: '<path d="M12 5v14M5 12h14"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
+    swap: '<path d="M7 4 3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8"/>',
 };
 
 export function Ico({ name, className = 'ico' }: { name: string; className?: string }) {
     return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round"
         strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: PATHS[name] || '' }} />;
+}
+
+export interface SelectOption {
+    value: string;
+    label: string;
+    // Пояснение мелким текстом под подписью
+    hint?: string;
+    disabled?: boolean;
+}
+
+// Селект как в интерфейсе мастера: нативный список рисует Windows, светлым и не в стиле — попап свой.
+// Позиция fixed от кнопки: его не режут прокручиваемые тела окон, у нижней кромки он открывается вверх
+export function Select({ value, options, onChange, display, placeholder, className, invalid, title }: {
+    value: string; options: SelectOption[]; onChange: (value: string) => void; display?: ReactNode; placeholder?: string;
+    className?: string; invalid?: boolean; title?: string;
+}) {
+    const [open, setOpen] = useState(false);
+    const [active, setActive] = useState(-1);
+    const [pos, setPos] = useState<{ left: number; minWidth: number; maxWidth: number; top?: number; bottom?: number } | null>(null);
+    const root = useRef<HTMLDivElement>(null);
+    const btn = useRef<HTMLButtonElement>(null);
+    const selected = options.find(o => o.value === value) || null;
+
+    useLayoutEffect(() => {
+        const rect = btn.current?.getBoundingClientRect();
+        if (!open || !rect) return;
+        const below = window.innerHeight - rect.bottom;
+        const up = below < 240 && rect.top > below;
+        setPos({ left: rect.left, minWidth: rect.width, maxWidth: Math.max(rect.width, Math.min(360, window.innerWidth - rect.left - 8)),
+            ...(up ? { bottom: window.innerHeight - rect.top + 5 } : { top: rect.bottom + 5 }) });
+    }, [open]);
+    useEffect(() => {
+        if (!open) return;
+        const down = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+        const close = () => setOpen(false);
+        const scroll = (e: Event) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+        document.addEventListener('mousedown', down);
+        window.addEventListener('resize', close);
+        document.addEventListener('scroll', scroll, true);
+        return () => {
+            document.removeEventListener('mousedown', down);
+            window.removeEventListener('resize', close);
+            document.removeEventListener('scroll', scroll, true);
+        };
+    }, [open]);
+
+    const show = () => { setActive(options.findIndex(o => o.value === value)); setOpen(true); };
+    const pick = (o: SelectOption) => {
+        if (o.disabled) return;
+        onChange(o.value);
+        setOpen(false);
+        btn.current?.focus();
+    };
+    const move = (delta: number) => {
+        let next = active;
+        for (let i = 0; i < options.length; i++) {
+            next = (next + delta + options.length) % options.length;
+            if (!options[next].disabled) break;
+        }
+        setActive(next);
+    };
+    const key = (e: React.KeyboardEvent) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (open) move(e.key === 'ArrowDown' ? 1 : -1); else show();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (!open) show(); else if (options[active]) pick(options[active]);
+        } else if (e.key === 'Escape' && open) {
+            // Escape закрывает только список, не окно вокруг
+            e.stopPropagation();
+            e.nativeEvent.stopImmediatePropagation();
+            setOpen(false);
+        }
+    };
+    return <div ref={root} className={`uisel ${open ? 'is-open' : ''} ${invalid ? 'is-err' : ''} ${className || ''}`} onKeyDown={key}>
+        <button ref={btn} type="button" className="uisel-btn" title={title} aria-haspopup="listbox" aria-expanded={open}
+            onClick={() => open ? setOpen(false) : show()}>
+            <span className="uisel-val">{display ?? (selected ? selected.label : <span className="muted">{placeholder || '—'}</span>)}</span>
+            <Ico name="chev" className="ico uisel-car" />
+        </button>
+        {open && pos && <div className={`uisel-pop ${pos.bottom !== undefined ? 'is-up' : ''}`} role="listbox"
+            style={{ left: pos.left, minWidth: pos.minWidth, maxWidth: pos.maxWidth, top: pos.top, bottom: pos.bottom }}>
+            {options.map((o, i) => <div key={o.value} role="option" aria-selected={o.value === value}
+                className={`uisel-opt ${o.value === value ? 'is-selected' : ''} ${i === active ? 'is-active' : ''} ${o.disabled ? 'is-disabled' : ''}`}
+                onMouseEnter={() => !o.disabled && setActive(i)} onMouseDown={e => e.preventDefault()} onClick={() => pick(o)}>
+                <span className="lbl"><span className="lbl-t">{o.label}</span></span>
+                {o.hint && <span className="hint-t">{o.hint}</span>}
+            </div>)}
+        </div>}
+    </div>;
 }
 
 export const STATIONS: { key: StationKey; name: string }[] = [
@@ -112,5 +205,6 @@ export function BlinkButton({ ip, label }: { ip: string; label?: boolean }) {
 
 export function boardLine(b: Board): string {
     const disk = b.disk_total ? `${Math.round(b.disk_total / 1e9)} ГБ` : '';
-    return [b.model || 'плата', disk && `диск ${disk}`, b.number || b.version ? `версия ${b.number || b.version}` : ''].filter(Boolean).join(' · ');
+    return [b.model || 'плата', disk && `диск ${disk}`, b.number || b.version ? `версия ${b.number || b.version}` : '',
+        b.aliases.length ? `ещё ${b.aliases.length === 1 ? 'адрес' : 'адреса'} ${b.aliases.map(short).join(', ')}` : ''].filter(Boolean).join(' · ');
 }

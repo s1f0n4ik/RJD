@@ -142,6 +142,10 @@ class Master:
     def activate(self, profile_id: str) -> dict:
         return self.api("POST", "/api/config/active", {"profile_id": profile_id}, timeout=600)
 
+    def create_profile(self, name: str, core: str) -> dict:
+        # Пустой профиль на ядре конфигурации: все платы реестра и умолчания ядра; мастер сразу его загружает
+        return self.api("POST", "/api/config/profiles", {"name": name, "core": core, "copy_from": None}, timeout=600)
+
     def delete_profile(self, profile_id: str) -> None:
         self.api("DELETE", f"/api/config/profiles/{profile_id}")
 

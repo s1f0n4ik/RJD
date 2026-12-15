@@ -26,6 +26,16 @@ class FleetError(Exception):
         self.detail = detail
 
 
+# Портал сервера парка — на адресе входа установщика; платы подключаются к тому же адресу на свой порт
+BOARD_PORT = 10443
+
+
+def board_address(address: str) -> str:
+    # Адрес сервера для удалённого подключения плат: хост входа и порт плат
+    host, _ = split_address(address)
+    return f"{host}:{BOARD_PORT}"
+
+
 def split_address(address: str) -> tuple[str, int]:
     value = address.strip().removeprefix("https://").rstrip("/")
     host, _, port = value.partition(":")

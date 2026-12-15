@@ -146,21 +146,60 @@ html,body,#root{height:100%}
 .upd-row .st .bar{align-self:stretch}
 .upd-row .st .muted{font-size:11px}
 
-/* Профили: список и привязка мест */
-.pf-cols{display:grid;grid-template-columns:330px 1fr;gap:16px;align-items:start}
-.pf-list{display:flex;flex-direction:column;gap:4px}
-.pf{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:var(--r);border:1px solid transparent;text-align:left;width:100%}
-.pf:hover{background:var(--panel)}
-.pf.is-sel{background:var(--acc-bg);border-color:var(--acc-edge)}
-.pf b{font-size:13px;font-weight:600}
-.pf span{font-size:11.5px;color:var(--fg-3)}
-.pf .src{font-family:var(--mono);font-size:10.5px}
-.place{display:grid;grid-template-columns:170px 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
-.place:last-child{border-bottom:none}
-.place .p b{display:block;font-size:13px;font-weight:600}
-.place .p span{font-size:11.5px;color:var(--fg-3)}
-.place .sel{width:100%}
-.place .sel.is-err{border-color:var(--err);color:var(--err)}
+/* Профили: карточки выбора и привязка мест.
+   Каждый профиль — карточка с рамкой и кружком выбора: видно границу и куда нажать */
+.pf-cols{display:grid;grid-template-columns:340px 1fr;gap:18px;align-items:start}
+.pf-cols--dlg{grid-template-columns:320px 1fr}
+.pf-seg{margin-bottom:10px}
+.pf-seg button{flex:1;white-space:nowrap;padding:0 8px}
+.pf-seg .num{font-family:var(--mono);font-size:11px;color:var(--fg-3);margin-left:3px}
+.pf-list{display:flex;flex-direction:column;gap:8px}
+.pfc{display:flex;align-items:flex-start;gap:11px;width:100%;padding:11px 12px 10px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:var(--tr-ui)}
+.pfc:hover{background:var(--panel-2);border-color:var(--line-hi)}
+.pfc.is-sel{background:var(--acc-bg);border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-glow)}
+.pfc.is-bad{background:transparent;border-style:dashed;border-color:var(--err-edge);cursor:not-allowed}
+.pfc-r{width:16px;height:16px;flex:0 0 16px;margin-top:1px;border-radius:50%;border:1.5px solid var(--line-hi);display:grid;place-items:center;transition:var(--tr-ui)}
+.pfc:hover .pfc-r{border-color:var(--fg-3)}
+.pfc.is-sel .pfc-r{border-color:var(--acc)}
+.pfc.is-sel .pfc-r::after{content:'';width:8px;height:8px;border-radius:50%;background:var(--acc)}
+.pfc-b{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.pfc-t{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.pfc-t b{font-size:13.5px;font-weight:600;color:var(--fg)}
+.pfc-t .tag,.place .p .tag{padding:1px 6px;font-size:10.5px;font-weight:500}
+.pfc-m{font-size:12px;color:var(--fg-2)}
+.pfc-m.is-err{color:var(--err)}
+/* Места профиля — платы-слоты; место мастера отмечено цветом */
+.pfc-pl{display:flex;flex-wrap:wrap;gap:4px}
+.pfc-pl>span{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:21px;padding:0 7px;border-radius:5px;background:var(--input);border:1px solid var(--line);font-size:11px;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pfc-pl i{width:6px;height:6px;flex:0 0 6px;border-radius:1.5px;background:var(--fg-3)}
+.pfc-pl .is-m{color:var(--fg)}
+.pfc-pl .is-m i{background:var(--acc)}
+.pfc-f{margin-top:2px;padding-top:6px;border-top:1px solid var(--line);font-family:var(--mono);font-size:10.5px;color:var(--fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pfc.is-sel .pfc-f{border-top-color:var(--acc-edge)}
+.pf-drop{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin-top:8px;padding:11px;border:1px dashed var(--line-hi);border-radius:10px;font-size:12.5px;color:var(--fg-2);white-space:nowrap;transition:var(--tr-ui)}
+.pf-drop span{font-size:11.5px;color:var(--fg-3)}
+.pf-drop:hover,.pf-drop.is-over{border-color:var(--acc);background:var(--acc-bg);color:var(--acc)}
+.places{display:flex;flex-direction:column;gap:8px}
+.place{display:grid;grid-template-columns:minmax(120px,1fr) 262px auto;gap:12px;align-items:center;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.place.is-empty{border-color:var(--err-edge)}
+.place .p b{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13px;font-weight:600}
+.place .p>span{font-size:11.5px;color:var(--fg-3)}
+/* В карточке станции места идут строками */
+.card .places{gap:0}
+.card .place{padding:10px 0;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0}
+.card .place:last-child{border-bottom:0}
+.pl-v{display:flex;align-items:baseline;gap:8px;min-width:0}
+.pl-v b{font-family:var(--mono);font-size:12.5px;font-weight:600}
+.pl-v span{font-size:11.5px;color:var(--fg-3);overflow:hidden;text-overflow:ellipsis}
+
+/* Селект приложения (uisel из интерфейса мастера) */
+.uisel-car.ico{width:12px;height:12px}
+.uisel.is-err .uisel-btn{border-color:var(--err-edge)}
+.uisel--auto{width:auto}
+.uisel--auto .uisel-btn{width:auto;min-width:140px;height:30px;font-size:12px}
+.ia-net-sel .uisel-btn{font-family:var(--mono)}
+.place .uisel-btn{height:34px}
+.uisel-pop .hint-t{white-space:normal}
 
 /* Проверка */
 .chk-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -224,8 +263,18 @@ html,body,#root{height:100%}
 button.ia-src{cursor:pointer;font-family:inherit;font-size:12px}
 button.ia-src:hover{border-color:var(--line-hi)}
 .ia-net .icon-btn{margin-left:6px}
-.pf:disabled{opacity:.5;cursor:not-allowed}
-.place .sel{width:100%}
 a.btn{text-decoration:none}
 .ia-src,.ia-net,.ia-mark{white-space:nowrap}
 .ia-net{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* Окно «Флешка»: строка файла — имя, что это, имя файла моноширинным */
+.usb-list,.usb-added{display:flex;flex-direction:column;gap:6px}
+.usb-added{margin-top:10px}
+.usb-row{display:flex;flex-direction:column;gap:3px;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:12px;color:var(--fg-2);min-width:0}
+.usb-row b{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.usb-row .tag{padding:1px 6px;font-size:10.5px;font-weight:500}
+.usb-row .bar{margin-top:3px}
+.usb-row.is-ok{border-color:var(--acc-edge)}
+.usb-row.is-err{border-color:var(--err-edge)}
+.usb-row.is-err>span{color:var(--err)}
+.usb-f{font-family:var(--mono);font-size:10.5px;color:var(--fg-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pf-drop:disabled{opacity:.5;pointer-events:none}

@@ -97,10 +97,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="build the installer folder for a USB stick")
     parser.add_argument("--out", type=Path, default=HERE / "dist" / "RJD-Установка")
     parser.add_argument("--skip-ui", action="store_true")
+    parser.add_argument("--keep-vault", action="store_true", help="use the already sealed app/vault.bin, do not ask for the password")
     args = parser.parse_args()
     if not args.skip_ui:
         build_ui()
-    seal_password()
+    if not (args.keep_vault and (HERE / "app" / "vault.bin").is_file()):
+        seal_password()
     work = HERE / "build"
     built = build_exe(work)
     layout(built, args.out)

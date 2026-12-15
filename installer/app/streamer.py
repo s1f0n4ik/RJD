@@ -14,6 +14,7 @@ from app.ssh import Board
 logger = logging.getLogger(__name__)
 
 RTSP_PORT = 8554
+SRT_PORT = 8890
 MEDIAMTX = "mediamtx.exe"
 FFMPEG = "ffmpeg.exe"
 FIREWALL_RULE = "RJD Установка: видео проверки"
@@ -63,7 +64,10 @@ class Streamer:
         if missing:
             raise FileNotFoundError(f"clips missing: {missing}")
         config = self.folder / "mediamtx.yml"
-        config.write_text(f"rtspAddress: :{RTSP_PORT}\nrtmp: no\nhls: no\nwebrtc: no\nsrt: no\napi: no\nlogLevel: warn\n"
+        # Ролики подаются внутрь по SRT (MPEG-TS): в записях камер параметры H.265 повторяются, и описание потока,
+        # которое строит ffmpeg при отдаче по RTSP, mediamtx отклоняет (invalid sprop-vps); из потока он берёт их сам
+        config.write_text(f"rtspAddress: :{RTSP_PORT}\nrtmp: no\nhls: no\nwebrtc: no\nsrt: yes\nsrtAddress: 127.0.0.1:{SRT_PORT}\n"
+                          "api: no\nlogLevel: warn\n"
                           f"logDestinations: [file]\nlogFile: {(self.folder / 'mediamtx.log').as_posix()}\npaths:\n  all_others:\n",
                           encoding="utf-8")
         self.server = subprocess.Popen([str(server), str(config)], cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -73,7 +77,7 @@ class Streamer:
             raise RuntimeError(f"mediamtx exited with code {self.server.returncode}, port {RTSP_PORT} may be busy")
         for name, clip in clips.items():
             command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1", "-i", str(clip),
-                       "-c", "copy", "-rtsp_transport", "tcp", "-f", "rtsp", f"rtsp://127.0.0.1:{RTSP_PORT}/{name}"]
+                       "-an", "-c", "copy", "-f", "mpegts", f"srt://127.0.0.1:{SRT_PORT}?streamid=publish:{name}&pkt_size=1316"]
             self.procs.append(subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW))
         time.sleep(3)

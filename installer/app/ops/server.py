@@ -3,9 +3,10 @@ from __future__ import annotations
 import logging
 import shlex
 import time
+from collections import deque
 from pathlib import Path
 
-from app.fleet import FleetError, release_name, split_address
+from app.fleet import FleetError, board_address, release_name, split_address
 from app.jobs import Fail, Job
 from app.master import Master, MasterError
 from app.releases import release_key
@@ -20,6 +21,42 @@ SYNC_STEPS = ["Каталог сервера", "Выпуски", "Профили
 TILES_DIR = "/storage/journal/tiles"
 MAP_DIR = "/storage/journal/map"
 UPLOAD_DIR = "/storage/.rjd-upload"
+
+
+def _host(address: str) -> str:
+    try:
+        return split_address(address)[0]
+    except FleetError:
+        return ""
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{max(seconds, 1)} с"
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes} мин {seconds:02d} с" if minutes < 60 else f"{minutes // 60} ч {minutes % 60:02d} мин"
+
+
+class Rate:
+    # Передача большого файла: сделано, скорость по последним WINDOW секундам и сколько ещё ждать
+    WINDOW = 10
+
+    def __init__(self, total: int):
+        self.total = total
+        self.points: deque[tuple[float, int]] = deque()
+
+    def note(self, done: int) -> str:
+        now = time.monotonic()
+        self.points.append((now, done))
+        while len(self.points) > 2 and now - self.points[0][0] > self.WINDOW:
+            self.points.popleft()
+        text = f"{done / 2**30:.1f} из {self.total / 2**30:.1f} ГБ".replace(".", ",")
+        start, sent = self.points[0]
+        if now - start < 2 or done <= sent:
+            return f"{text} · оцениваю скорость"
+        speed = (done - sent) / (now - start)
+        return f"{text} · {speed / 2**20:.0f} МБ/с · осталось ~{_duration((self.total - done) / speed)}"
 
 
 def link(job: Job, ctx, request: dict) -> dict:
@@ -40,9 +77,10 @@ def link(job: Job, ctx, request: dict) -> dict:
         except FleetError as e:
             raise Fail(e.text, e.detail) from None
         job.step(2)
-        host, port = split_address(ctx.fleet.address)
-        address = host if port == 443 else f"{host}:{port}"
-        rows = [r for r in current.get("servers") or [] if r.get("source") != "manual" or r.get("address") != address]
+        address = board_address(ctx.fleet.address)
+        host = address.rsplit(":", 1)[0]
+        # Прежние ручные записи этого сервера (другой порт, тот же адрес) заменяются одной верной
+        rows = [r for r in current.get("servers") or [] if r.get("source") != "manual" or _host(r.get("address") or "") != host]
         rows.insert(0, {"address": address, "source": "manual", "enabled": True})
         body = {"enabled": True, "servers": [{k: r[k] for k in ("address", "source", "enabled")} for r in rows],
                 "install_allowed": bool(request.get("install_allowed", True)), "relay_port": current.get("relay_port") or 3479,
@@ -67,6 +105,49 @@ def link(job: Job, ctx, request: dict) -> dict:
         board.close()
 
 
+UPLOAD_ATTEMPTS = 6
+
+
+def _remote_size(board: Board, path: str) -> int:
+    out = board.run(f"stat -c %s {shlex.quote(path)} 2>/dev/null || echo 0", check=False).strip()
+    return int(out) if out.isdigit() else 0
+
+
+def _upload(job: Job, board: Board, path: Path, size: int, remote: str) -> None:
+    # Большой файл по SSH: обрыв (сеть, «Corrupted MAC») — переподключение и докачка с того, что уже на плате.
+    # Недокачанный файл прошлой попытки тоже докачивается
+    rate = Rate(size)
+    offset = _remote_size(board, remote)
+    if offset > size:
+        offset = 0
+    if offset:
+        job.write(f"resuming {remote} from {offset} of {size} bytes")
+    for attempt in range(1, UPLOAD_ATTEMPTS + 1):
+        try:
+            with open(path, "rb") as source:
+                board.put_stream(source, size, remote, lambda done: job.set_progress(done / size, rate.note(done)), offset=offset)
+            return
+        except BoardError as e:
+            job.write(f"upload attempt {attempt} broke: {e}")
+            if attempt == UPLOAD_ATTEMPTS:
+                raise Fail(f"Связь с мастером рвётся при копировании: {UPLOAD_ATTEMPTS} обрывов подряд. "
+                           "Проверьте кабель и сеть стенда и нажмите «Скопировать» — копирование продолжится с того же места", str(e)) from None
+        job.set_progress(offset / size, f"Связь оборвалась, переподключаюсь (попытка {attempt + 1} из {UPLOAD_ATTEMPTS})")
+        board.close()
+        for _ in range(10):
+            job.check()
+            time.sleep(3)
+            try:
+                board.connect()
+                break
+            except BoardError:
+                continue
+        else:
+            raise Fail("Мастер не отвечает по SSH после обрыва копирования. Нажмите «Скопировать», когда он вернётся — копирование продолжится")
+        offset = _remote_size(board, remote)
+        job.write(f"reconnected, resuming from {offset} bytes")
+
+
 def copy_maps(job: Job, ctx, request: dict) -> dict:
     maps = ctx.usb.maps()
     if not maps["tiles"]:
@@ -89,19 +170,21 @@ def copy_maps(job: Job, ctx, request: dict) -> dict:
         if have == str(size):
             job.detail(1, "карта уже на мастере")
         else:
-            with open(tiles, "rb") as source:
-                board.put_stream(source, size, f"{UPLOAD_DIR}/russia.mbtiles",
-                                 lambda done: job.set_progress(done / size, f"{done / 2**30:.1f} из {size / 2**30:.1f} ГБ"))
+            _upload(job, board, tiles, size, f"{UPLOAD_DIR}/russia.mbtiles")
             board.run(f"mv {UPLOAD_DIR}/russia.mbtiles {TILES_DIR}/russia.mbtiles", sudo=True)
         if maps["map"]:
             root = Path(maps["map"])
-            for path in sorted(p for p in root.rglob("*") if p.is_file()):
-                job.check()
-                relative = path.relative_to(root).as_posix()
-                remote = f"{UPLOAD_DIR}/map/{relative}"
-                board.run(f"mkdir -p {shlex.quote(str(Path(remote).parent.as_posix()))}")
-                with open(path, "rb") as source:
-                    board.put_stream(source, path.stat().st_size, remote)
+            try:
+                for path in sorted(p for p in root.rglob("*") if p.is_file()):
+                    job.check()
+                    relative = path.relative_to(root).as_posix()
+                    remote = f"{UPLOAD_DIR}/map/{relative}"
+                    board.run(f"mkdir -p {shlex.quote(str(Path(remote).parent.as_posix()))}")
+                    with open(path, "rb") as source:
+                        board.put_stream(source, path.stat().st_size, remote)
+            except BoardError as e:
+                raise Fail("Связь с мастером оборвалась при копировании стиля карты. Нажмите «Скопировать» ещё раз: "
+                           "сама карта уже на мастере и повторно не передаётся", str(e)) from None
             board.run(f"cp -a {UPLOAD_DIR}/map/. {MAP_DIR}/ && rm -rf {UPLOAD_DIR}/map", sudo=True)
         board.run(f"rm -rf {UPLOAD_DIR}", sudo=True, check=False)
         job.step(2)
