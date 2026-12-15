@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 MINION_PORT = 8004
 # Полный скан подсети стенда: все адреса разом, раз в 3 с
 SCAN_PERIOD = 3
-SCAN_WORKERS = 256
+# У приложений Finder по умолчанию всего 256 файловых дескрипторов.
+SCAN_WORKERS = 64 if sys.platform == 'darwin' else 256
 # Порт неизвестного адреса: не открылся за это время — платы там нет
 CONNECT_TIMEOUT = 0.3
 # Ответ службы платы, у которой порт открыт (занятая плата отвечает медленнее)
@@ -35,7 +36,7 @@ LOST_AFTER = 20
 FRESH_FOR = 30
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 # Строка ARP-таблицы: Windows «192.168.1.5  00-11-22-33-44-55», Linux «(192.168.1.5) at 00:11:22:33:44:55»
-_ARP_LINE = re.compile(r"(\d+(?:\.\d+){3})\)?\s+(?:at\s+)?([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})")
+_ARP_LINE = re.compile(r"(\d+(?:\.\d+){3})\)?\s+(?:at\s+)?([0-9a-fA-F]{1,2}(?:[-:][0-9a-fA-F]{1,2}){5})\b")
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -51,10 +52,12 @@ def get_json(url: str, timeout: float = 0.8) -> Optional[dict]:
 def arp_macs() -> dict[str, str]:
     # MAC ответивших адресов: одна плата может отвечать на нескольких адресах
     try:
-        out = subprocess.run(["arp", "-a"], capture_output=True, timeout=5, creationflags=NO_WINDOW).stdout
+        command = ["/usr/sbin/arp", "-an"] if sys.platform == "darwin" else ["arp", "-a"]
+        out = subprocess.run(command, capture_output=True, timeout=5, creationflags=NO_WINDOW).stdout
     except (OSError, subprocess.SubprocessError):
         return {}
-    return {ip: mac.lower().replace("-", ":") for ip, mac in _ARP_LINE.findall(out.decode("ascii", "ignore"))}
+    return {ip: ":".join(byte.zfill(2) for byte in re.split("[:-]", mac.lower()))
+            for ip, mac in _ARP_LINE.findall(out.decode("ascii", "ignore"))}
 
 
 def local_subnets() -> list[ipaddress.IPv4Network]:
@@ -83,7 +86,21 @@ def local_subnets() -> list[ipaddress.IPv4Network]:
 
 
 def adapter_names() -> dict[str, str]:
-    # Адрес ноутбука → имя адаптера (Ethernet, Wi-Fi, vEthernet…); без PowerShell — пусто
+    # На Mac у адаптера могут быть дополнительные адреса /32 эмуляторов камер.
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(['/sbin/ifconfig', '-a', 'inet'], capture_output=True, timeout=5, text=True).stdout
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        names = {}
+        for block in re.split(r'\n(?=\S)', out):
+            name = block.partition(':')[0]
+            if 'status: inactive' in block or name.startswith(('lo', 'utun', 'awdl', 'llw')):
+                continue
+            for address, mask in re.findall(r'\binet ([\d.]+) netmask (\S+)', block):
+                if mask != '0xffffffff':
+                    names[address] = name
+        return names
     if sys.platform != "win32":
         return {}
     script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
@@ -102,7 +119,7 @@ def local_interfaces() -> list[dict]:
     # Подсети /24 ноутбука с его адресом и именем адаптера; виртуальные адаптеры помечены
     names = adapter_names()
     addresses = set(names)
-    for net in local_subnets():
+    for net in ([] if sys.platform == 'darwin' and names else local_subnets()):
         address = local_address_in(net)
         if address:
             addresses.add(address)

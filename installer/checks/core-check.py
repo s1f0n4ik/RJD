@@ -99,6 +99,50 @@ def check_network() -> None:
     expect("rollback to dhcp clears addresses", "ipv4.method auto ipv4.addresses ''" in master, master)
 
 
+def check_mac(tmp: Path) -> None:
+    from unittest.mock import patch
+    from app import discovery, streamer
+    from app.usb import default_root
+    from app.core import _static
+
+    binary = tmp / 'Установка.app/Contents/MacOS/Установка'
+    interfaces = ('en3: flags=1\n\tinet 192.168.1.11 netmask 0xffffffff\n'
+                  '\tinet 192.168.1.62 netmask 0xffffff00\n\tstatus: active\n'
+                  'en5: flags=1\n\tinet 192.168.2.9 netmask 0xffffff00\n\tstatus: inactive\n')
+    with patch.object(sys, 'platform', 'darwin'), patch.object(sys, 'frozen', True, create=True), \
+            patch.object(sys, 'executable', str(binary)), patch('subprocess.run') as run:
+        expect('data outside app', default_root() == tmp.resolve() and streamer.tools_dir() == tmp.resolve() / 'tools')
+        run.return_value.stdout = interfaces
+        expect('Mac ignores camera aliases and inactive links', discovery.adapter_names() == {'192.168.1.62': 'en3'})
+        run.return_value.stdout = b'? (192.168.1.36) at c0:4:2b:f1:d9:b on en3 ifscope [ethernet]'
+        expect('Mac ARP padding', discovery.arp_macs() == {'192.168.1.36': 'c0:04:2b:f1:d9:0b'})
+        run.return_value.stdout = b'192.168.1.36  C0-04-2B-F1-D9-0B  dynamic'
+        expect('Windows ARP unchanged', discovery.arp_macs() == {'192.168.1.36': 'c0:04:2b:f1:d9:0b'})
+
+    class NetplanBoard:
+        ip = '192.168.1.36'
+        dynamic = 'dynamic'
+
+        def run(self, cmd, **kwargs):
+            if 'networkd' in cmd:
+                return 'netplan\n'
+            return f'2: enP3p49s0 inet {self.ip}/24 scope global {self.dynamic} enP3p49s0\n'
+
+    b = NetplanBoard()
+    name, device = network._connection(b)
+    expect('Armbian DHCP', name is None and device == 'enP3p49s0' and not _static(b))
+    b.dynamic = ''
+    expect('Armbian static address', _static(b))
+    values = {'method': 'manual', 'addresses': '192.168.1.2/24', 'gateway': '192.168.1.1'}
+    link = json.loads(network._netplan(device, values))['network']['ethernets']['00-varan-lan']
+    expect('Netplan interface and gateway', link['match']['name'] == device and not link['dhcp4'] and
+           link['routes'][0]['via'] == values['gateway'] and link['addresses'] == [values['addresses']])
+    apply = network._script(None, values, {}, b.ip, '192.168.1.2', False)
+    rollback = network._script(None, {'method': 'restore'}, {}, '192.168.1.2', b.ip, False)
+    expect('Netplan apply', 'netplan generate' in apply and 'netplan apply' in apply and 'nmcli' not in apply)
+    expect('Netplan rollback', 'netplan.bak' in rollback and 'rm -f ' + network.NETPLAN in rollback and 'netplan apply' in rollback)
+
+
 def check_profile(tmp: Path) -> None:
     doc = {"format": 2, "profile": {"id": "rsm", "name": "РСМ-2000"}, "version": {"number": 4, "label": ""},
            "places": {"p1": {"name": "Кабина", "modules": ["neural", "birdview"]}},
@@ -211,6 +255,7 @@ if __name__ == "__main__":
         check_releases()
         check_group()
         check_network()
+        check_mac(Path(tmp))
         check_profile(Path(tmp))
         check_token_and_vault(Path(tmp))
         check_jobs()

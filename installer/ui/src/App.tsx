@@ -14,6 +14,7 @@ export interface Fleet {
 }
 
 function shortRoot(root?: string): string {
+    if (root?.startsWith('/')) return root.replace(/^\/Users\/[^/]+\//, '~/').replace(/^(.{1,12}\/).+\//, '$1…/');
     const parts = (root || '').split(/[\\/]/).filter(Boolean);
     return parts.length > 2 ? `${parts[0]}\\…\\${parts[parts.length - 1]}` : parts.join('\\') || '…';
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import socket
 import subprocess
@@ -10,20 +11,21 @@ import time
 from pathlib import Path
 
 from app.ssh import Board
+from app.usb import default_root
 
 logger = logging.getLogger(__name__)
 
 RTSP_PORT = 8554
 SRT_PORT = 8890
-MEDIAMTX = "mediamtx.exe"
-FFMPEG = "ffmpeg.exe"
+MEDIAMTX = "mediamtx" if sys.platform == "darwin" else "mediamtx.exe"
+FFMPEG = "ffmpeg" if sys.platform == "darwin" else "ffmpeg.exe"
 FIREWALL_RULE = "RJD Установка: видео проверки"
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
 def tools_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "tools"
+        return default_root() / "tools"
     return Path(__file__).resolve().parent.parent / "tools"
 
 
@@ -35,6 +37,8 @@ def laptop_address(board_ip: str) -> str:
 
 
 def allow_firewall() -> bool:
+    if sys.platform == "darwin":
+        return subprocess.run(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall']).returncode == 0
     # Разовое правило брандмауэра для mediamtx.exe: Windows спросит права администратора (UAC)
     program = tools_dir() / MEDIAMTX
     args = (f'advfirewall firewall add rule name="{FIREWALL_RULE}" dir=in action=allow protocol=TCP localport={RTSP_PORT} '
@@ -64,11 +68,16 @@ class Streamer:
         if missing:
             raise FileNotFoundError(f"clips missing: {missing}")
         config = self.folder / "mediamtx.yml"
-        # Ролики подаются внутрь по SRT (MPEG-TS): в записях камер параметры H.265 повторяются, и описание потока,
-        # которое строит ffmpeg при отдаче по RTSP, mediamtx отклоняет (invalid sprop-vps); из потока он берёт их сам
-        config.write_text(f"rtspAddress: :{RTSP_PORT}\nrtmp: no\nhls: no\nwebrtc: no\nsrt: yes\nsrtAddress: 127.0.0.1:{SRT_PORT}\n"
-                          "api: no\nlogLevel: warn\n"
-                          f"logDestinations: [file]\nlogFile: {(self.folder / 'mediamtx.log').as_posix()}\npaths:\n  all_others:\n",
+        # MPEG-TS сохраняет параметры H.265. У переносного ffmpeg для Mac нет SRT,
+        # поэтому для каждого ролика даём MediaMTX свой локальный UDP-порт.
+        targets = {name: f'srt://127.0.0.1:{SRT_PORT}?streamid=publish:{name}&pkt_size=1316' for name in clips}
+        sources = f'srt: yes\nsrtAddress: 127.0.0.1:{SRT_PORT}\npaths:\n  all_others:\n'
+        if sys.platform == 'darwin':
+            targets = {name: f'udp://127.0.0.1:{port}?pkt_size=1316' for port, name in enumerate(clips, SRT_PORT)}
+            paths = {name: {'source': f'udp+mpegts://127.0.0.1:{port}'} for port, name in enumerate(clips, SRT_PORT)}
+            sources = f'srt: no\npaths: {json.dumps(paths)}\n'
+        config.write_text(f"rtspAddress: :{RTSP_PORT}\nrtmp: no\nhls: no\nwebrtc: no\napi: no\nlogLevel: warn\n"
+                          f"logDestinations: [file]\nlogFile: {(self.folder / 'mediamtx.log').as_posix()}\n{sources}",
                           encoding="utf-8")
         self.server = subprocess.Popen([str(server), str(config)], cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
@@ -77,7 +86,7 @@ class Streamer:
             raise RuntimeError(f"mediamtx exited with code {self.server.returncode}, port {RTSP_PORT} may be busy")
         for name, clip in clips.items():
             command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1", "-i", str(clip),
-                       "-an", "-c", "copy", "-f", "mpegts", f"srt://127.0.0.1:{SRT_PORT}?streamid=publish:{name}&pkt_size=1316"]
+                       "-an", "-c", "copy", "-f", "mpegts", targets[name]]
             self.procs.append(subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW))
         time.sleep(3)

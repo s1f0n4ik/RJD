@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import subprocess
+import sys
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -29,6 +31,13 @@ def board_password(path: Path = VAULT) -> str:
     # Для разработки — из окружения; в сборке — из vault.bin рядом с модулем
     if os.environ.get("RJD_BOARD_PASSWORD"):
         return os.environ["RJD_BOARD_PASSWORD"]
+    if sys.platform == "darwin" and path == VAULT:
+        result = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', 'rjd-boards-guard', '-w'],
+                                capture_output=True, text=True)
+        password = result.stdout.rstrip('\r\n')
+        if result.returncode or not password:
+            raise VaultError('Нет доступа к rjd-boards-guard в связке ключей macOS')
+        return password
     try:
         blob = path.read_bytes()
         return AESGCM(_key()).decrypt(blob[:12], blob[12:], _PEPPER).decode("utf-8")

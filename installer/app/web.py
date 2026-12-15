@@ -9,6 +9,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from typing import Callable
 
 from app import releases, streamer
@@ -298,7 +299,13 @@ def serve(api: Api, static: Path, host: str = "127.0.0.1", port: int = 0) -> Thr
         def log_message(self, format: str, *args) -> None:
             logger.debug(format % args)
 
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    class LocalServer(ThreadingHTTPServer):
+        def server_bind(self):
+            # HTTPServer вызывает getfqdn даже для 127.0.0.1. На стенде без DNS это задерживает открытие окна.
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    httpd = LocalServer((host, port), Handler)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, name="web", daemon=True).start()
     return httpd

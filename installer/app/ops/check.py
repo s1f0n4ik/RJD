@@ -81,13 +81,13 @@ def run(job: Job, ctx, request: dict) -> dict:
             try:
                 streamer.start(clips)
             except FileNotFoundError as e:
-                raise Fail("Нет ffmpeg.exe или mediamtx.exe в папке tools либо роликов набора", str(e)) from None
+                raise Fail("Нет FFmpeg или MediaMTX в папке tools либо роликов набора", str(e)) from None
             except RuntimeError as e:
                 raise Fail("Не запустилась раздача роликов на ноутбуке", str(e)) from None
             closed = [ip for ip, board in boards.items() if not streamer.reachable_from(board)]
             if closed:
                 job.result = {**job.result, "firewall": True}
-                raise Fail(f"Платы {', '.join(closed)} не достают до ноутбука по порту 8554: брандмауэр Windows не пропускает видео. "
+                raise Fail(f"Платы {', '.join(closed)} не могут подключиться к ноутбуку по порту 8554. Проверьте сеть и брандмауэр. "
                            "Нажмите «Разрешить приём видео» и повторите проверку")
             test_path = _rewrite(Path(kit["profile"]), streamer.host)
             mapping = _test_mapping(test_path, master, ips)

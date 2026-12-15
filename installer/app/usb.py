@@ -31,9 +31,12 @@ DEFAULT_SETTINGS = {"subnet": "", "server": "", "login": "", "auto_places": True
 
 
 def default_root() -> Path:
-    # Корень флешки — папка рядом с exe; при разработке — RJD_INSTALLER_ROOT или installer/dev-root
+    # Общие данные рядом с .exe или .app, вне подписанного пакета macOS.
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
+        folder = Path(sys.executable).resolve().parent
+        if sys.platform == "darwin" and folder.parts[-2:] == ("Contents", "MacOS"):
+            return folder.parents[2]
+        return folder
     if os.environ.get("RJD_INSTALLER_ROOT"):
         return Path(os.environ["RJD_INSTALLER_ROOT"])
     return Path(__file__).resolve().parent.parent / "dev-root"

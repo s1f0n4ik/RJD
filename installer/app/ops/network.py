@@ -63,7 +63,22 @@ def tcp_open(ip: str, port: int = 22, timeout: float = 0.8) -> bool:
         return False
 
 
-def _connection(board: Board) -> tuple[str, str]:
+NETPLAN = '/etc/netplan/01-varan-static.yaml'
+
+
+def uses_netplan(board: Board) -> bool:
+    return board.run("test -f /etc/netplan/10-dhcp-all-interfaces.yaml && systemctl is-active --quiet systemd-networkd && echo netplan",
+                     sudo=True, check=False).strip() == "netplan"
+
+
+def _connection(board: Board) -> tuple[str | None, str]:
+    # Armbian Minimal использует networkd. Привязываем настройку к интерфейсу текущего IP.
+    if uses_netplan(board):
+        for row in board.run('ip -o -4 addr show scope global').splitlines():
+            fields = row.split()
+            if len(fields) >= 4 and fields[3].split('/')[0] == board.ip:
+                return None, fields[1]
+        raise Fail(f'Плата {board.ip}: не найден интерфейс текущего адреса')
     out = board.run("nmcli -t -f NAME,DEVICE,TYPE connection show --active", sudo=True)
     for line in out.splitlines():
         parts = line.replace("\\:", "\x00").split(":")
@@ -81,16 +96,33 @@ def _nm_values(board: Board, name: str) -> dict:
     return values
 
 
-def _script(name: str, ipv4: dict, master_map: dict | None, mc_from: str, mc_to: str, restart_mc: bool) -> str:
+def _netplan(device: str, ipv4: dict) -> str:
+    link = {'match': {'name': device}, 'dhcp4': False, 'dhcp6': True, 'ipv6-privacy': True,
+            'addresses': [ipv4['addresses']]}
+    if ipv4.get('gateway'):
+        link['routes'] = [{'to': 'default', 'via': ipv4['gateway'], 'metric': 100}]
+        link['nameservers'] = {'addresses': [ipv4['gateway']]}
+    return json.dumps({'network': {'version': 2, 'ethernets': {'00-varan-lan': link}}})
+
+
+def _script(name: str | None, ipv4: dict, master_map: dict | None, mc_from: str, mc_to: str, restart_mc: bool) -> str:
     # Скрипт платы: сеть, реестр мастера и флаги ядра по-новому (или по-старому для отката)
-    con = shlex.quote(name)
     lines = ["#!/bin/bash", "set -u"]
-    nm = f"nmcli connection modify {con} ipv4.method {shlex.quote(ipv4['method'])}"
-    if ipv4["method"] == "manual":
-        nm += f" ipv4.addresses {shlex.quote(ipv4['addresses'])} ipv4.gateway {shlex.quote(ipv4.get('gateway') or '')} ipv4.dns {shlex.quote(ipv4.get('dns') or '')}"
+    if name is None:
+        if ipv4['method'] == 'restore':
+            lines.append(f'if test -f {WORK_DIR}/netplan.bak; then install -m600 {WORK_DIR}/netplan.bak {NETPLAN}; else rm -f {NETPLAN}; fi')
+        else:
+            lines.append(f'install -m600 {WORK_DIR}/netplan.new {NETPLAN} && netplan generate || exit 1')
+        activate = 'netplan apply'
     else:
-        nm += " ipv4.addresses '' ipv4.gateway '' ipv4.dns ''"
-    lines.append(nm)
+        con = shlex.quote(name)
+        nm = f"nmcli connection modify {con} ipv4.method {shlex.quote(ipv4['method'])}"
+        if ipv4["method"] == "manual":
+            nm += f" ipv4.addresses {shlex.quote(ipv4['addresses'])} ipv4.gateway {shlex.quote(ipv4.get('gateway') or '')} ipv4.dns {shlex.quote(ipv4.get('dns') or '')}"
+        else:
+            nm += " ipv4.addresses '' ipv4.gateway '' ipv4.dns ''"
+        lines.append(nm)
+        activate = f"nmcli connection up {con}"
     if master_map is not None:
         lines.append("docker stop fastapi >/dev/null 2>&1 || true")
         script = ("import json,sys\np=sys.argv[1]\nm=json.loads(sys.argv[2])\nd=json.load(open(p))\n"
@@ -100,7 +132,7 @@ def _script(name: str, ipv4: dict, master_map: dict | None, mc_from: str, mc_to:
     if mc_from and mc_to and mc_from != mc_to:
         old = mc_from.replace(".", "\\.")
         lines.append(f"sed -i 's/--detection-ip={old}\\b/--detection-ip={mc_to}/; s/--gateway-ip={old}\\b/--gateway-ip={mc_to}/' /etc/default/media-center")
-    lines.append(f"nmcli connection up {con}")
+    lines.append(f'{activate} && touch {WORK_DIR}/applied')
     if master_map is not None:
         lines.append("docker start fastapi >/dev/null 2>&1 || true")
     if restart_mc:
@@ -131,11 +163,17 @@ def run(job: Job, ctx, request: dict) -> dict:
         roles = {ip: (get_json(f"http://{ip}:{MINION_PORT}/status") or {}).get("roles") or [] for ip in addresses}
 
         job.step(1)
-        plans = {}
+        identities = {ip: board.run('cat /etc/machine-id').strip() for ip, board in boards.items()}
         for ip, board in boards.items():
-            name, _ = _connection(board)
-            old = _nm_values(board, name)
+            name, device = _connection(board)
             new_values = {"method": "manual", "addresses": f"{addresses[ip]}/{prefix}", "gateway": gateway, "dns": gateway}
+            board.run(f'mkdir -p {WORK_DIR} && rm -f {WORK_DIR}/applied', sudo=True)
+            if name is None:
+                board.run(f'if test -f {NETPLAN}; then cp -p {NETPLAN} {WORK_DIR}/netplan.bak; else rm -f {WORK_DIR}/netplan.bak; fi', sudo=True)
+                board.write_file(f'{WORK_DIR}/netplan.new', _netplan(device, new_values).encode(), mode='0600')
+                old = {'ipv4.method': 'restore'}
+            else:
+                old = _nm_values(board, name)
             is_master = ip == master_ip
             forward = {o: n for o, n in addresses.items()}
             back = {n: o for o, n in addresses.items()}
@@ -145,7 +183,6 @@ def run(job: Job, ctx, request: dict) -> dict:
                                       "gateway": old.get("ipv4.gateway") or "", "dns": old.get("ipv4.dns") or ""},
                                back if is_master else None, new_master, master_ip, "minion" in roles[ip] and not is_master)
             header = f"DEVICES={shlex.quote(devices_file)}\n"
-            board.run(f"mkdir -p {WORK_DIR}", sudo=True)
             board.write_file(f"{WORK_DIR}/apply.sh", (apply.replace("set -u\n", "set -u\n" + header)).encode(), mode="0755")
             board.write_file(f"{WORK_DIR}/rollback.sh", (rollback.replace("set -u\n", "set -u\n" + header)).encode(), mode="0755")
             if is_master:
@@ -168,7 +205,13 @@ def run(job: Job, ctx, request: dict) -> dict:
         while time.time() - started < WAIT and len(answered) < len(addresses):
             for old, new in addresses.items():
                 if old not in answered and get_json(f"http://{new}:{MINION_PORT}/status"):
-                    answered.add(old)
+                    try:
+                        with Board(new, ctx.password()) as board:
+                            applied = board.run(f'test -f {WORK_DIR}/applied && cat /etc/machine-id', sudo=True, check=False)
+                            if applied.strip() == identities[old]:
+                                answered.add(old)
+                    except BoardError:
+                        continue
             left = int(WAIT - (time.time() - started))
             job.set_progress(len(answered) / len(addresses), f"Ответили {len(answered)} из {len(addresses)} · осталось {left // 60}:{left % 60:02d}")
             job.result = {"answered": sorted(addresses[o] for o in answered), "waiting": sorted(addresses[o] for o in set(addresses) - answered),

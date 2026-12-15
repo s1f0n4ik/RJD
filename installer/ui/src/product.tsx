@@ -306,10 +306,12 @@ function Check({ product, usb, onUsb }: Props) {
     const groups = [...new Set(rows.map(r => r.group))];
     const running = job?.state === 'running';
     const [firewall, setFirewall] = useState<string | null>(null);
+    const mac = navigator.userAgent.includes('Macintosh');
     const allowVideo = async () => {
         try {
             await call('/api/firewall', {});
-            setFirewall('Подтвердите запрос Windows, затем нажмите «Проверить снова».');
+            setFirewall(mac ? 'В параметрах брандмауэра разрешите входящие подключения для tools/mediamtx и нажмите «Проверить снова».'
+                : 'Подтвердите запрос Windows, затем нажмите «Проверить снова».');
         } catch (e) {
             setFirewall((e as Error).message);
         }
@@ -342,7 +344,8 @@ function Check({ product, usb, onUsb }: Props) {
             : 'На флешке нет набора проверки (Профили/Проверка и Ролики): путь видео и обнаружения проверены не будут.'}</Banner>}
         {error && <Banner kind="err" icon="x">{error}</Banner>}
         {job?.result.firewall && !running && <Banner kind="warn" icon="lock" action={<button className="btn btn--sm" onClick={allowVideo}>Разрешить приём видео</button>}>
-            {firewall || 'Windows спросит права администратора один раз: правило пропустит к ноутбуку только видео проверки (порт 8554).'}</Banner>}
+            {firewall || (mac ? 'Откроются настройки сети macOS. Проверьте доступ к MediaMTX на порту 8554.'
+                : 'Windows спросит права администратора один раз: правило пропустит к ноутбуку только видео проверки (порт 8554).')}</Banner>}
         {job && <div style={{ marginBottom: 12 }}><JobPanel job={job} onClose={running ? undefined : clear} /></div>}
         {groups.length > 0 && <div className="chk-grid">{groups.map(g => {
             const items = rows.filter(r => r.group === g);
