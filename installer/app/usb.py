@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from app import releases
+from app.fleet import release_name
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +26,8 @@ PROTOCOLS = "Протоколы"
 SETTINGS = "Настройки.json"
 STD_INDEX = "index.json"
 PLACED_KINDS = ("camera", "video_stream", "neural_slot", "calibration", "correction_link", "preset", "projection")
-DEFAULT_SETTINGS = {"subnet": "", "server": "", "login": ""}
+# auto_places: мастер с ядром сразу встаёт на место мастера в профиле, последний исполнитель — на последнее место
+DEFAULT_SETTINGS = {"subnet": "", "server": "", "login": "", "auto_places": True}
 
 
 def default_root() -> Path:
@@ -53,10 +56,11 @@ class Usb:
             data = json.loads((self.root / SETTINGS).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        return {**DEFAULT_SETTINGS, **{k: v for k, v in data.items() if k in DEFAULT_SETTINGS and isinstance(v, str)}}
+        return {**DEFAULT_SETTINGS, **{k: v for k, v in data.items() if k in DEFAULT_SETTINGS and type(v) is type(DEFAULT_SETTINGS[k])}}
 
     def save_settings(self, values: dict) -> dict:
-        data = {**self.settings(), **{k: str(v) for k, v in values.items() if k in DEFAULT_SETTINGS}}
+        data = {**self.settings(), **{k: bool(v) if isinstance(DEFAULT_SETTINGS[k], bool) else str(v)
+                                      for k, v in values.items() if k in DEFAULT_SETTINGS}}
         write_atomic(self.root / SETTINGS, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
         return data
 
@@ -69,6 +73,17 @@ class Usb:
         if not self._releases or self._releases[0] != stamp:
             self._releases = (stamp, releases.scan(folder))
         return self._releases[1]
+
+    def add_release(self, tmp: Path) -> releases.ReleaseFile:
+        # Принятый файл выпуска (временный, в папке «Выпуски»): проверка манифеста, имя как у скачанного с сервера.
+        # Тот же выпуск под другим именем (скопирован руками) убирается, чтобы не было двух одинаковых строк
+        manifest = releases.read_manifest(tmp)
+        target = self.path(RELEASES) / release_name(manifest["tag"], manifest["base"])
+        for old in self.releases():
+            if old.tag == manifest["tag"] and old.base == manifest["base"] and old.path.name != target.name:
+                old.path.unlink(missing_ok=True)
+        os.replace(tmp, target)
+        return next(f for f in self.releases() if f.path.name == target.name)
 
     def free(self) -> int:
         return shutil.disk_usage(self.root).free
@@ -160,7 +175,10 @@ class Usb:
             except (OSError, ValueError):
                 continue
             if data.get("product_key") == key:
-                found.append({"file": path.with_suffix(".html").name, "passed": data.get("passed"), "at": data.get("finished")})
+                found.append({"file": path.with_suffix(".html").name, "passed": data.get("passed"), "at": data.get("finished"),
+                              "skipped": bool(data.get("skipped"))})
+        # Последний по времени — первым: пропуск и проверка в одну минуту различаются временем, а не именем файла
+        found.sort(key=lambda item: item["at"] or 0, reverse=True)
         return found
 
 
@@ -180,6 +198,12 @@ def describe_profile(path: Path) -> dict:
         cameras = sorted(k for (kind, k), body in entities.items() if kind == "camera" and isinstance(body, dict) and body.get("place") == key)
         places.append({"key": key, "name": info.get("name") or place.get("name") or key,
                        "modules": info.get("modules", place.get("modules")) or [], "cameras": cameras})
+    # Место мастера: отметка в файле, иначе единственное место или единственное с «мастер» в имени
+    marked = [p for p in places if (names.get(p["key"]) or {}).get("master")]
+    if not marked:
+        marked = places if len(places) == 1 else [p for p in places if re.search(r"мастер|master", p["name"], re.I)]
+    for p in places:
+        p["master"] = len(marked) == 1 and p is marked[0]
     settings = entities.get(("machine", "settings")) or {}
     neural = sorted(k for kind, k in entities if kind == "neural_config")
     version = doc.get("version") or {}

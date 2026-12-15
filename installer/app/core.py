@@ -23,11 +23,13 @@ STATIONS = ("build", "ver", "prof", "net", "srv", "chk", "wipe")
 class Context:
     def __init__(self, usb: Usb):
         self.usb = usb
-        self.scanner = Scanner(usb.settings().get("subnet") or None)
+        self.scanner = Scanner(usb.settings().get("subnet") or None, on_choose=lambda subnet: usb.save_settings({"subnet": subnet}))
         self.jobs = Jobs()
         self.fleet = Fleet(usb.root)
         self.lock = threading.Lock()
         self.details: dict[str, dict] = {}
+        # Последние удачно прочитанные сведения мастеров: ими держатся шаги, пока мастер не отвечает
+        self.good: dict[str, dict] = {}
         self._pending: set[str] = set()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="details")
 
@@ -42,7 +44,7 @@ class Context:
     def grouped(self) -> dict:
         snap = self.scanner.snapshot()
         groups = group(snap["boards"])
-        return {**groups, "scan": {k: snap[k] for k in ("scanning", "progress", "nets", "scanned_at")}}
+        return {**groups, "scan": {k: snap[k] for k in ("scanning", "progress", "nets", "scanned_at", "subnet", "choose", "candidates")}}
 
     def product(self, master_ip: str) -> Optional[dict]:
         return next((p for p in self.grouped()["products"] if p["master"] == master_ip), None)
@@ -80,15 +82,18 @@ class Context:
         # Сведения с мастера по SSH — в фоне и не чаще раза в 20 с
         ip = product["master"]
         with self.lock:
-            fresh = time.time() - (self.details.get(ip) or {}).get("at", 0) < DETAILS_TTL
+            known = self.details.get(ip) or {}
+            fresh = time.time() - known.get("at", 0) < DETAILS_TTL and not known.get("force")
             if fresh or ip in self._pending or self.jobs.busy(ip):
                 return
             self._pending.add(ip)
         self._pool.submit(self._load, product)
 
     def refresh_now(self, master_ip: str) -> None:
+        # Перечитать при ближайшем опросе; прежние сведения остаются на экране, чтобы шаги не сбрасывались
         with self.lock:
-            self.details.pop(master_ip, None)
+            if master_ip in self.details:
+                self.details[master_ip] = {**self.details[master_ip], "force": True}
 
     def _load(self, product: dict) -> None:
         ip = product["master"]
@@ -123,6 +128,13 @@ class Context:
             logger.exception(f"Details of {ip} failed")
             details["error"] = "Сведения мастера не прочитаны"
         with self.lock:
+            if details["error"]:
+                # Мастер не ответил (занят, перезапуск, смена IP): шаги держатся по последним прочитанным сведениям
+                previous = self.good.get(ip)
+                if previous:
+                    details = {**previous, "at": details["at"], "error": details["error"], "stale": True}
+            else:
+                self.good[ip] = details
             self.details[ip] = details
             self._pending.discard(ip)
 
@@ -135,7 +147,8 @@ def _static(board: Board) -> bool:
 
 def route(product: dict, details: dict, behind: bool, diverged: bool, protocols: list[dict]) -> dict:
     # Состояние шагов маршрута: done, warn, err, now (первый невыполненный), todo
-    loaded = bool(details.get("at")) and not details.get("error")
+    # Сведения прочитаны хоть раз: при неответе мастера шаги держатся по последним, ошибка показывается отдельно
+    loaded = bool(details.get("at")) and (not details.get("error") or bool(details.get("stale")))
     state = {"build": "done"}
     state["ver"] = "warn" if behind or diverged else "done"
     state["prof"] = "done" if details.get("profile") else ("todo" if loaded else "unknown")
@@ -143,9 +156,13 @@ def route(product: dict, details: dict, behind: bool, diverged: bool, protocols:
     remote = details.get("remote") or {}
     state["srv"] = "done" if remote.get("enabled") and remote.get("server") and details.get("maps") else ("todo" if loaded else "unknown")
     last = protocols[0] if protocols else None
-    state["chk"] = "done" if last and last.get("passed") else ("err" if last else "todo")
-    state["wipe"] = "todo"
+    skipped = bool(last and last.get("skipped"))
+    state["chk"] = "warn" if skipped else "done" if last and last.get("passed") else ("err" if last else "todo")
+    # Очистка — по кнопке; после проверки (или её отмены) шаг не ждёт действий
+    state["wipe"] = "done" if state["chk"] in ("done", "warn") else "todo"
     nxt = next((k for k in STATIONS[:-1] if state[k] in ("todo", "unknown")), None)
     if nxt and state[nxt] == "todo":
         state[nxt] = "now"
-    return {"state": state, "next": nxt, "protocol": last}
+    # Изделие установлено: все шаги до проверки сделаны, проверка пройдена или отменена
+    complete = all(state[k] in ("done", "warn") for k in STATIONS[:-1])
+    return {"state": state, "next": nxt, "protocol": last, "skipped": skipped, "complete": complete}

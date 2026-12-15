@@ -14,7 +14,8 @@ import paramiko
 
 logger = logging.getLogger(__name__)
 
-USER = "orangepi"
+# Пользователь чистого образа 5 Max (orangepi переименован при запечатывании)
+USER = "guard"
 CONNECT_TIMEOUT = 10
 CHUNK = 1 << 20
 
@@ -142,19 +143,26 @@ class Board:
                 f.write(data)
         self.run(f"install -m {mode} {shlex.quote(tmp)} {shlex.quote(path)} && rm -f {shlex.quote(tmp)}", sudo=sudo)
 
-    def put_stream(self, source: IO[bytes], size: int, remote: str, progress: Optional[Callable[[int], None]] = None) -> None:
-        with self.transport.open_sftp_client() as sftp:
-            with sftp.open(remote, "wb") as f:
-                f.set_pipelined(True)
-                done = 0
-                while True:
-                    data = source.read(CHUNK)
-                    if not data:
-                        break
-                    f.write(data)
-                    done += len(data)
-                    if progress:
-                        progress(done)
+    def put_stream(self, source: IO[bytes], size: int, remote: str, progress: Optional[Callable[[int], None]] = None,
+                   offset: int = 0) -> None:
+        # offset — докачка: удалённый файл уже содержит столько первых байт, источник читается с того же места.
+        # Обрыв SSH (в том числе «Corrupted MAC» на долгой передаче) приходит как BoardError
+        done = offset
+        try:
+            with self.transport.open_sftp_client() as sftp:
+                with sftp.open(remote, "ab" if offset else "wb") as f:
+                    f.set_pipelined(True)
+                    source.seek(offset)
+                    while True:
+                        data = source.read(CHUNK)
+                        if not data:
+                            break
+                        f.write(data)
+                        done += len(data)
+                        if progress:
+                            progress(done)
+        except (EOFError, OSError, paramiko.SSHException) as e:
+            raise BoardError(f"{self.ip}: upload of {remote} broke at {done} of {size} bytes: {type(e).__name__} {e}") from None
         if done != size:
             raise BoardError(f"{self.ip}: upload of {remote} ended at {done} of {size} bytes")
 

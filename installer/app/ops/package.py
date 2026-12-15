@@ -11,14 +11,15 @@ from app.ssh import Board, BoardError, CommandError
 
 logger = logging.getLogger(__name__)
 
-INSTALL_ROOT = "/home/orangepi/varan-install"
+INSTALL_ROOT = "/home/guard/varan-install"
 MC_DEFAULTS = "/etc/default/media-center"
 INSTALL_TIMEOUT = 1200
 
 
 def loaded_tags(board: Board) -> set[str]:
-    # Теги образов varan/*, загруженных на плате: по ним видно, от какого выпуска плата может принять дельту
-    out = board.run("docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^varan/' || true", sudo=True)
+    # Теги образов varan/* и базы varan-base/* (чистый образ хранит базу 1.0.0 под varan-base), загруженных на плате:
+    # по ним видно, от какого выпуска плата может принять дельту
+    out = board.run("docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '^varan(-base)?/' || true", sudo=True)
     return {line.split(":", 1)[1] for line in out.split() if ":" in line}
 
 

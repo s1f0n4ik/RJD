@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.jobs import Fail, Job
 from app.master import Master, MasterError
-from app.ops.assemble import load_profile
+from app.ops.assemble import create_empty, load_profile
 from app.ssh import Board, BoardError
 
 STEPS = ["Подключение к мастеру", "Загрузка профиля"]
@@ -18,6 +18,9 @@ def run(job: Job, ctx, request: dict) -> dict:
             devices = {d.get("ip"): d["id"] for d in master.devices() if d.get("id")}
         except (BoardError, MasterError) as e:
             raise Fail("Мастер не отвечает", str(e)) from None
+        if request.get("source") == "empty":
+            job.step(1)
+            return create_empty(job, master, request.get("name") or "", request.get("core") or "")
         path = ctx.usb.profile_path(request["source"], request["file"])
         mapping = {}
         for key, ip in (request.get("places") or {}).items():

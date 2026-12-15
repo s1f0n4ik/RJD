@@ -19,6 +19,7 @@
 | Проверка и протокол | `app/ops/check.py`, `app/streamer.py` |
 | Удаление данных проверки, полная очистка | `app/ops/cleanup.py` |
 | Флешка: выпуски, профили, наборы проверки, протоколы, настройки | `app/usb.py` |
+| Окно «Флешка» (кнопки «Флешка» и «Последняя версия» в шапке): добавить выпуск `.tar` (`POST /api/releases`, потоком, имя как с сервера) и свой профиль `.varan` | `ui/src/dialogs.tsx`, `app/web.py` |
 | Интерфейс: React + TS на токенах и `ui.css` мастера, окно WebView2 | `ui/`, `app/main.py` |
 
 ## Разработка
@@ -27,7 +28,7 @@
 cd installer
 python -m venv .venv && .venv/Scripts/python -m pip install -r requirements.txt   # Python 3.13
 cd ui && npm install && npm run build && cd ..                                   # Node из Моста, .npmrc: legacy-peer-deps
-RJD_BOARD_PASSWORD=orangepi .venv/Scripts/python -m app.main --serve --port 5191
+RJD_BOARD_PASSWORD='<пароль guard>' .venv/Scripts/python -m app.main --serve --port 5191   # платы чистого образа, пользователь guard
 ```
 
 Задачи Моста: «Установка · приложение (сервер 5191)» и «Установка · приложение». Корень
@@ -42,6 +43,7 @@ RJD_BOARD_PASSWORD=orangepi .venv/Scripts/python -m app.main --serve --port 5191
 ```bash
 cd installer
 RJD_BOARD_PASSWORD_BUILD=<пароль образа> .venv/Scripts/python build.py     # без переменной — спросит
+.venv/Scripts/python build.py --keep-vault --out <папка флешки>             # пароль из уже запечатанного app/vault.bin
 ```
 
 Итог — `installer/dist/RJD-Установка/`: `Установка.exe`, `_internal/`, `tools/`, пустые папки

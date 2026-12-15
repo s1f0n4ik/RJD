@@ -326,6 +326,16 @@ def _finish(job: Job, ctx, product: dict, rows: Rows, started_ms: int) -> dict:
     return job.result
 
 
+def skip(ctx, product: dict) -> dict:
+    # Проверку отменили: изделие считается установленным, шаг проверки — жёлтый, очистка не нужна. Новая проверка заменит отметку
+    now = time.time()
+    protocol = {"product_key": product["key"], "master": product["master"], "name": ctx.product_name(product),
+                "boards": [b["ip"] for b in product["boards"]], "started": now, "finished": now,
+                "passed": False, "skipped": True, "rows": []}
+    path = ctx.usb.save_protocol(f"{ctx.product_name(product)}-{time.strftime('%Y-%m-%d-%H%M%S')}-без-проверки", protocol, render(protocol))
+    return {"protocol": path.name}
+
+
 def render(protocol: dict) -> str:
     def esc(text: object) -> str:
         return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -333,7 +343,7 @@ def render(protocol: dict) -> str:
     body = "".join(f"<tr class='{r['state']}'><td>{esc(r['group'])}</td><td>{esc(r['title'])}</td><td>{marks[r['state']]}</td>"
                    f"<td>{esc(r['value'])}</td><td>{esc(r['why'])}</td></tr>" for r in protocol["rows"])
     when = time.strftime("%d.%m.%Y %H:%M", time.localtime(protocol["finished"]))
-    verdict = "Пройдена" if protocol["passed"] else "Не пройдена"
+    verdict = "Проверка отменена: изделие сдано без комплексной проверки" if protocol.get("skipped") else "Пройдена" if protocol["passed"] else "Не пройдена"
     return (f"<!doctype html><html lang='ru'><meta charset='utf-8'><title>Протокол проверки {esc(protocol['name'])}</title>"
             "<style>body{font:14px/1.45 system-ui,sans-serif;margin:32px;color:#111}table{border-collapse:collapse;width:100%}"
             "td,th{border:1px solid #ccc;padding:6px 8px;text-align:left}tr.err td{background:#fde8ea}tr.skip td{color:#777}</style>"

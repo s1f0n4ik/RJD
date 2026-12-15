@@ -55,7 +55,8 @@ def run(job: Job, ctx, request: dict) -> dict:
             if owner:
                 raise Fail(f"Плата {ip} под мастером «{owner.get('name') or owner.get('id')}»")
         roles = {ip: (["master"] if master_only else ["master", "minion"]) if ip == master_ip else ["minion"] for ip in ips}
-        profile_path = ctx.usb.profile_path(profile["source"], profile["file"]) if profile else None
+        empty = profile.get("source") == "empty"
+        profile_path = ctx.usb.profile_path(profile["source"], profile["file"]) if profile and not empty else None
         places: dict[str, str] = profile.get("places") or {}
         modules = _modules(profile_path, places)
 
@@ -103,7 +104,10 @@ def run(job: Job, ctx, request: dict) -> dict:
                 raise Fail(f"Мастер не принял плату {ip}", str(e)) from None
             job.write(f"{ip}: device {device_ids[ip]} added")
 
-        if profile_path:
+        if empty:
+            job.step(7)
+            create_empty(job, master, profile.get("name") or "", profile.get("core") or "")
+        elif profile_path:
             job.step(7)
             load_profile(job, master, profile_path, {key: device_ids[ip] for key, ip in places.items() if ip in device_ids})
         else:
@@ -209,15 +213,46 @@ def load_profile(job: Job, master: Master, path: Path, mapping: dict[str, str]) 
     except MasterError as e:
         raise Fail("Мастер не принял профиль", str(e)) from None
     job.write(f"profile {profile_id} v{result['version'].get('number')} activated: {activated.get('ok')}")
+    _wait_transition(job, master)
+    if result.get("broken"):
+        job.write(f"broken entities: {result['broken']}")
+    return {"profile": profile_id, "version": result["version"].get("number")}
+
+
+CORES = ("rsm-2000", "kzt", "iskra", "")
+
+
+def create_empty(job: Job, master: Master, name: str, core: str) -> dict:
+    # Пустой профиль на ядре конфигурации, как «Новый профиль → Пустой» в интерфейсе мастера: все платы реестра,
+    # умолчания ядра; камеры и нейросети настраиваются потом в модулях мастера
+    name = name.strip()
+    if not name or len(name) > 64:
+        raise Fail("Название профиля — от 1 до 64 символов")
+    if core not in CORES:
+        raise Fail(f"Неизвестное ядро конфигурации «{core}»")
+    try:
+        result = master.create_profile(name, core)
+    except MasterError as e:
+        raise Fail("Мастер не создал профиль", str(e)) from None
+    if result.get("error"):
+        raise Fail("Профиль создан, но не загрузился", str(result["error"]))
+    job.write(f"empty profile {result['profile_id']} on core «{core or 'free'}» created")
+    _wait_transition(job, master)
+    return {"profile": result["profile_id"], "version": 1}
+
+
+# Фазы перехода мастера на профиль (shit/backend/app/services/lifecycle.py)
+PHASES = {"stopping": "останавливаю службы плат", "loading": "загружаю профиль на платы", "starting": "запускаю службы плат",
+          "repairing": "исправляю сорванный переход", "complete": "готово"}
+
+
+def _wait_transition(job: Job, master: Master) -> None:
     deadline = time.time() + 300
     while time.time() < deadline:
         transition = (master.config_status().get("transition") or {})
         if not transition or transition.get("phase") == "complete":
-            break
-        job.set_progress(None, f"Смена профиля: {transition.get('phase')}")
+            return
+        phase = transition.get("phase")
+        job.set_progress(None, f"Смена профиля: {PHASES.get(phase, phase)}")
         time.sleep(3)
-    else:
-        raise Fail("Смена профиля не закончилась за 5 минут")
-    if result.get("broken"):
-        job.write(f"broken entities: {result['broken']}")
-    return {"profile": profile_id, "version": result["version"].get("number")}
+    raise Fail("Смена профиля не закончилась за 5 минут")

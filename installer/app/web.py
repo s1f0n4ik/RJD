@@ -6,17 +6,18 @@ import mimetypes
 import threading
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 
 from app import releases, streamer
 from app.discovery import MINION_PORT, get_json
-from app.fleet import FleetError
+from app.fleet import FleetError, board_address
 from app.jobs import Fail
 from app.ops import assemble, check, cleanup, network, profile, server, update
 from app.ssh import Board, BoardError
-from app.usb import PROTOCOLS
+from app.usb import PROTOCOLS, RELEASES
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD = 512 << 20
@@ -38,6 +39,7 @@ class Api:
             ("POST", "/api/refresh"): self.refresh,
             ("GET", "/api/usb"): self.usb,
             ("POST", "/api/settings"): self.settings,
+            ("POST", "/api/subnet"): self.subnet,
             ("POST", "/api/blink"): self.blink,
             ("GET", "/api/jobs"): lambda q, b: {"jobs": ctx.jobs.recent()},
             ("GET", "/api/job"): self.job,
@@ -53,6 +55,7 @@ class Api:
             ("POST", "/api/link"): lambda q, b: self.start("link", "Сервер парка", b["master"], server.LINK_STEPS, server.link, b),
             ("POST", "/api/maps"): lambda q, b: self.start("maps", "Карты", b["master"], server.MAP_STEPS, server.copy_maps, b),
             ("POST", "/api/check"): lambda q, b: self.start("check", "Проверка", b["master"], check.STEPS, check.run, b),
+            ("POST", "/api/check/skip"): self.skip_check,
             ("POST", "/api/firewall"): self.firewall,
             ("GET", "/api/wipe/measure"): self.measure,
             ("POST", "/api/wipe"): self.wipe,
@@ -69,11 +72,17 @@ class Api:
         return self.ctx.product_view(product)
 
     def settings(self, query: dict, body: dict) -> dict:
-        saved = self.ctx.usb.save_settings(body)
         if "subnet" in body:
-            self.ctx.scanner.subnet = saved["subnet"] or None
-            self.ctx.scanner.refresh()
-        return saved
+            self.subnet(query, {"subnet": body["subnet"]})
+        return self.ctx.usb.save_settings({k: v for k, v in body.items() if k != "subnet"})
+
+    def subnet(self, query: dict, body: dict) -> dict:
+        # Подсеть стенда от пользователя; пустая — забыть и снова обойти все подсети ноутбука
+        try:
+            self.ctx.scanner.set_subnet(str(body.get("subnet") or "").strip())
+        except ValueError:
+            raise HttpError(400, "Подсеть не распознана: нужна запись вида 192.168.1.0/24")
+        return {"ok": True}
 
     def plan(self, query: dict, body: dict) -> dict:
         # Какой файл возьмёт обновление изделия: по версиям его плат, как служба обновления
@@ -137,6 +146,14 @@ class Api:
             raise HttpError(400, "Адреса не прошли проверку")
         return self.start("network", "Смена IP", body["master"], network.STEPS, network.run, body)
 
+    def skip_check(self, query: dict, body: dict) -> dict:
+        product = self.ctx.product(body.get("master", ""))
+        if not product:
+            raise HttpError(404, "Изделие не найдено в сети стенда")
+        if self.ctx.jobs.busy(product["master"]):
+            raise HttpError(409, "С изделием идёт задание: дождитесь его конца")
+        return check.skip(self.ctx, product)
+
     def firewall(self, query: dict, body: dict) -> dict:
         if not streamer.allow_firewall():
             raise HttpError(409, "Правило брандмауэра не добавлено: нужны права администратора")
@@ -165,7 +182,12 @@ class Api:
 
     def fleet(self, query: dict, body: dict) -> dict:
         fleet = self.ctx.fleet
-        return {"signed_in": fleet.signed_in, "address": fleet.address or self.ctx.usb.settings().get("server"), "login": fleet.login}
+        address = fleet.address or self.ctx.usb.settings().get("server") or ""
+        try:
+            boards = board_address(address) if address else ""
+        except FleetError:
+            boards = ""
+        return {"signed_in": fleet.signed_in, "address": address, "board_address": boards, "login": fleet.login}
 
     def login(self, query: dict, body: dict) -> dict:
         try:
@@ -175,6 +197,33 @@ class Api:
             raise HttpError(401, e.text)
         self.ctx.usb.save_settings({"server": body.get("address", ""), "login": body.get("login", "")})
         return self.fleet(query, body)
+
+    def upload_release(self, source, length: int) -> dict:
+        # Полный выпуск — сотни МБ: потоком во временный файл на флешке, не в память
+        usb = self.ctx.usb
+        if not length:
+            raise HttpError(400, "Файл пустой")
+        if length + (64 << 20) > usb.free():
+            raise HttpError(507, f"На флешке не хватает места: файлу нужно {length / 2**20:.0f} МБ")
+        tmp = usb.path(RELEASES) / f".upload-{uuid.uuid4().hex}.part"
+        try:
+            with open(tmp, "wb") as out:
+                left = length
+                while left:
+                    chunk = source.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise HttpError(400, "Файл передан не до конца")
+                    out.write(chunk)
+                    left -= len(chunk)
+            return usb.add_release(tmp).view()
+        except releases.ReleaseError as e:
+            logger.warning(f"Rejected release upload: {e}")
+            raise HttpError(400, "Это не файл выпуска: в нём нет манифеста обновления")
+        except OSError as e:
+            logger.warning(f"Release upload not saved: {e}")
+            raise HttpError(409, "Файл не записан на флешку: он занят обновлением или флешка недоступна")
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def upload_profile(self, name: str, data: bytes) -> dict:
         view = self.ctx.usb.add_own_profile(name, data)
@@ -204,6 +253,11 @@ def serve(api: Api, static: Path, host: str = "127.0.0.1", port: int = 0) -> Thr
             length = int(self.headers.get("Content-Length") or 0)
             if parsed.path.startswith("/api/"):
                 try:
+                    if (self.command, parsed.path) == ("POST", "/api/releases"):
+                        # Тело читается по ходу; при ошибке его остаток не дочитан — соединение не переиспользуется
+                        self.close_connection = True
+                        self._json(200, api.upload_release(self.rfile, length))
+                        return
                     if length > MAX_UPLOAD:
                         raise HttpError(413, "Файл слишком большой")
                     raw = self.rfile.read(length) if length else b""

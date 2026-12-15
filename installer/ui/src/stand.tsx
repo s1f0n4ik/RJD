@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { call, short, useJob, type Board, type Job, type Overview, type ProfileFile, type StationKey, type UsbInfo } from './api';
-import { Banner, BlinkButton, Ico, JobPanel, Modal, Route, boardLine } from './parts';
-import { ProfilePicker, PlacesEditor } from './profiles';
+import { Banner, BlinkButton, Ico, JobPanel, Modal, Route, Select, boardLine } from './parts';
+import { EmptyProfileNote, ProfilePicker, PlacesEditor, autoPlaces } from './profiles';
 
 function BoardPicker({ boards, selected, master, onToggle, onMaster }: {
     boards: Board[]; selected: string[]; master: string; onToggle: (ip: string) => void; onMaster: (ip: string) => void;
@@ -30,11 +30,20 @@ function LegacyRows({ boards }: { boards: Board[] }) {
     </div>)}{view && <div style={{ marginTop: 10 }}><JobPanel job={view} onClose={() => setJob(null)} /></div>}</>;
 }
 
-export function FreshScreen({ overview, usb, onOpen }: { overview: Overview; usb: UsbInfo | null; onOpen: (master: string) => void }) {
+export function FreshScreen({ overview, usb, onOpen, onBack, onAssembling }: {
+    overview: Overview; usb: UsbInfo | null; onOpen: (master: string) => void; onBack?: () => void;
+    // Окно сборки открыто: экран не уходит на изделие, пока сборка не кончится
+    onAssembling: (active: boolean) => void;
+}) {
     const boards = overview.new;
     const [selected, setSelected] = useState<string[]>([]);
     const [master, setMaster] = useState('');
-    const [assemble, setAssemble] = useState(false);
+    // Платы и мастер окна сборки — на момент открытия: получив роли, платы уходят из списка новых
+    const [assemble, setAssembleState] = useState<{ boards: Board[]; master: string } | null>(null);
+    const setAssemble = (open: boolean) => {
+        setAssembleState(open ? { boards: boards.filter(b => selected.includes(b.ip)), master } : null);
+        onAssembling(open);
+    };
     useEffect(() => {
         setSelected(s => s.filter(ip => boards.some(b => b.ip === ip)));
     }, [boards]);
@@ -46,14 +55,17 @@ export function FreshScreen({ overview, usb, onOpen }: { overview: Overview; usb
     const scanning = overview.scan.scanning && overview.scan.scanned_at === 0;
     const n = selected.length;
     return <div className="ia-main"><div className="fresh">
-        <div className="ia-head"><h2>Платы на стенде</h2>
+        <div className="ia-head">
+            {onBack && <button className="btn btn--sm" onClick={onBack}><Ico name="back" />Все изделия</button>}
+            <h2>{onBack ? 'Сборка нового изделия' : 'Платы на стенде'}</h2>
             {overview.scan.scanning && <><span className="spin" /><span className="muted">обхожу {overview.scan.progress[0]} из {overview.scan.progress[1]} адресов</span></>}</div>
-        <p className="muted" style={{ fontSize: 12.5, margin: '-6px 0 12px' }}>Отметьте платы одного изделия и выберите мастер. «Мигнуть» — найти плату на столе.</p>
+        <p className="muted" style={{ fontSize: 12.5, margin: '-6px 0 12px' }}>Отметьте платы одного изделия и выберите мастер. «Мигнуть» — найти плату на столе.
+            {onBack && ` Здесь только ненастроенные платы: ${overview.products.length === 1 ? 'изделие' : 'изделия'} в сети стенда не ${overview.products.length === 1 ? 'затрагивается' : 'затрагиваются'}.`}</p>
         <div className="card">
             <div className="side-b" style={{ padding: 8 }}>
                 {boards.length === 0 && overview.legacy.length === 0 && (scanning
                     ? [1, 2, 3].map(i => <div key={i} className="nb"><span className="cbx" /><span className="t"><span className="skel" style={{ width: 140 }} /><span className="skel" style={{ width: 320, marginTop: 6 }} /></span></div>)
-                    : <div className="empty"><Ico name="board" /><b>На стенде нет плат</b><p>Подключите платы к роутеру стенда и включите их. Платы появятся здесь сами, обычно через минуту после включения.</p></div>)}
+                    : <div className="empty"><Ico name="board" /><b>{onBack ? 'Нет ненастроенных плат' : 'На стенде нет плат'}</b><p>Подключите платы к роутеру стенда и включите их. Платы появятся здесь сами, обычно через минуту после включения.</p></div>)}
                 <BoardPicker boards={boards} selected={selected} master={master} onToggle={toggle} onMaster={setMaster} />
                 <LegacyRows boards={overview.legacy} />
             </div>
@@ -63,7 +75,7 @@ export function FreshScreen({ overview, usb, onOpen }: { overview: Overview; usb
             </div>}
         </div>
     </div>
-        {assemble && <AssembleDialog boards={boards.filter(b => selected.includes(b.ip))} master={master} usb={usb}
+        {assemble && <AssembleDialog boards={assemble.boards} master={assemble.master} usb={usb}
             onClose={() => setAssemble(false)} onDone={m => { setAssemble(false); onOpen(m); }} />}
     </div>;
 }
@@ -85,6 +97,13 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
     const job = useJob(jobId);
     const ips = boards.map(b => b.ip);
     const usable = masterOnly ? ips.filter(ip => ip !== master) : ips;
+    const auto = usb?.settings.auto_places ?? true;
+    const roles = Object.fromEntries(ips.map(ip => [ip, ip !== master ? 'исполнитель' : masterOnly ? 'мастер' : 'мастер + исполнитель']));
+    const toggleMasterOnly = () => {
+        const next = !masterOnly;
+        setMasterOnly(next);
+        setPlaces(autoPlaces(profile, next ? ips.filter(ip => ip !== master) : ips, master, auto));
+    };
     const missing = (profile?.places || []).filter(p => !places[p.key]);
     const imeiBad = card.imei !== '' && !/^\d{15}$/.test(card.imei);
 
@@ -93,7 +112,8 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
         try {
             const body = {
                 boards: ips, master, master_only: masterOnly, card,
-                profile: profile ? { source: profile.source, file: profile.file, places } : null,
+                profile: !profile ? null : profile.source === 'empty' ? { source: 'empty', core: profile.core, name: profile.name }
+                    : { source: profile.source, file: profile.file, places },
             };
             setJobId((await call<Job>('/api/assemble', body)).id);
             setStep(3);
@@ -108,7 +128,7 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
         <button className="btn btn--acc" onClick={() => setStep(1)}>Далее: профиль</button>
     </> : step === 1 ? <>
         <button className="btn" onClick={() => setStep(0)}>Назад</button>
-        <button className="btn btn--acc spacer" disabled={!!profile && missing.length > 0} onClick={() => setStep(2)}>Далее: карточка</button>
+        <button className="btn btn--acc spacer" disabled={!!profile && (missing.length > 0 || !profile.name?.trim())} onClick={() => setStep(2)}>Далее: карточка</button>
     </> : step === 2 ? <>
         <span className="muted" style={{ fontSize: 12 }}>Около 5 минут. Платы перезапустят службы.</span>
         <button className="btn spacer" onClick={() => setStep(1)}>Назад</button>
@@ -129,11 +149,12 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
                 <td className="nm">{b.ip}</td><td>{boardLine(b)}</td>
                 <td><span className="badge-role">{b.ip === master ? <><b>мастер</b>{masterOnly ? '' : ' + исполнитель'}</> : 'исполнитель'}</span></td>
                 <td className="r"><BlinkButton ip={b.ip} label /></td></tr>)}</tbody></table>
-            <div style={{ marginTop: 12 }}><button className={`sw ${masterOnly ? 'is-on' : ''}`} onClick={() => setMasterOnly(v => !v)}><i />Мастер без ядра — камеры только на исполнителях</button></div>
+            <div style={{ marginTop: 12 }}><button className={`sw ${masterOnly ? 'is-on' : ''}`} onClick={toggleMasterOnly}><i />Мастер без ядра — камеры только на исполнителях</button></div>
         </>}
-        {step === 1 && <div className="pf-cols" style={{ gridTemplateColumns: '300px 1fr' }}>
-            <ProfilePicker usb={usb} value={profile} onChange={p => { setProfile(p); setPlaces(autoPlaces(p, usable)); }} />
-            <div>{profile ? <PlacesEditor profile={profile} boards={usable} places={places} onChange={setPlaces} />
+        {step === 1 && <div className="pf-cols pf-cols--dlg">
+            <ProfilePicker usb={usb} value={profile} onChange={p => { setProfile(p); setPlaces(autoPlaces(p, usable, master, auto)); }} />
+            <div>{profile?.source === 'empty' ? <EmptyProfileNote profile={profile} />
+                : profile ? <PlacesEditor profile={profile} boards={usable} roles={roles} places={places} onChange={setPlaces} />
                 : <div className="empty"><b>Профиль не выбран</b><p>Изделие соберётся без профиля, его можно загрузить потом на шаге «Профиль».</p></div>}</div>
         </div>}
         {step === 2 && <>
@@ -143,27 +164,58 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
                 <label className="f"><span>IMEI модема</span><input className={`inp inp--wide ${imeiBad ? 'is-err' : ''}`} value={card.imei} onChange={e => setCard({ ...card, imei: e.target.value.trim() })} placeholder="15 цифр" />
                     {imeiBad && <span className="hint is-err">IMEI — ровно 15 цифр</span>}</label>
                 <label className="f"><span>Часовой пояс</span>
-                    <select className="sel" value={card.tz_offset_min} onChange={e => setCard({ ...card, tz_offset_min: Number(e.target.value) })}>
-                        {TZ.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></label>
+                    <Select value={String(card.tz_offset_min)} options={TZ.map(([v, t]) => ({ value: String(v), label: t }))}
+                        onChange={v => setCard({ ...card, tz_offset_min: Number(v) })} /></label>
             </div>
             <div className="sect-t">Что будет сделано</div>
             <div className="wipe-list">
                 <span>Роли</span><span className="num">{master}: мастер{masterOnly ? '' : ' + исполнитель'}; остальные — исполнители</span>
                 <span>Версия</span><span className="num">{usb?.latest ? usb.latest.label : 'нет выпуска на флешке'}</span>
-                <span>Профиль</span><span className="num">{profile ? `${profile.name} · ${Object.entries(places).map(([k, ip]) => `${profile.places?.find(p => p.key === k)?.name} → ${short(ip)}`).join(', ')}` : 'без профиля'}</span>
+                <span>Профиль</span><span className="num">{profile?.source === 'empty' ? `${profile.name} · пустой, все платы изделия` : profile ? `${profile.name} · ${Object.entries(places).map(([k, ip]) => `${profile.places?.find(p => p.key === k)?.name} → ${short(ip)}`).join(', ')}` : 'без профиля'}</span>
             </div>
         </>}
         {step === 3 && job && <JobPanel job={job} />}
     </Modal>;
 }
 
-function autoPlaces(profile: ProfileFile | null, ips: string[]): Record<string, string> {
-    const out: Record<string, string> = {};
-    (profile?.places || []).forEach((p, i) => { if (ips[i]) out[p.key] = ips[i]; });
-    return out;
+// Общий обход не нашёл единственной подсети с платами: пользователь выбирает подсеть стенда. Подсети с платами — сверху
+export function SubnetScreen({ scan }: { scan: Overview['scan'] }) {
+    const [error, setError] = useState<string | null>(null);
+    const [busy, setBusy] = useState('');
+    const list = [...scan.candidates].sort((a, b) => b.boards - a.boards || Number(a.virtual) - Number(b.virtual));
+    const found = list.filter(c => c.boards > 0).length;
+    const pick = async (net: string) => {
+        setBusy(net);
+        setError(null);
+        try {
+            await call('/api/subnet', { subnet: net });
+        } catch (e) {
+            setError((e as Error).message);
+            setBusy('');
+        }
+    };
+    return <div className="ia-main"><div className="fresh">
+        <div className="ia-head"><h2>Выберите сеть стенда</h2>
+            {scan.scanning && <><span className="spin" /><span className="muted">обхожу подсети ноутбука</span></>}</div>
+        <p className="muted" style={{ fontSize: 12.5, margin: '-6px 0 12px' }}>{found > 1
+            ? `Платы нашлись в ${found} подсетях. Выберите ту, где стоит стенд: дальше установщик ищет платы только в ней.`
+            : 'Платы пока не нашлись ни в одной подсети ноутбука. Выберите подсеть стенда — установщик будет искать платы в ней. Сменить подсеть можно в шапке.'}</p>
+        {error && <Banner kind="err" icon="x">{error}</Banner>}
+        <div className="card"><div className="side-b" style={{ padding: 8 }}>
+            {list.length === 0 && <div className="empty"><Ico name="board" /><b>У ноутбука нет адреса в локальной сети</b><p>Подключите ноутбук к роутеру стенда кабелем или по Wi-Fi.</p></div>}
+            {list.map(c => <div key={c.net} className="nb" role="button" tabIndex={0} onClick={() => void pick(c.net)}
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void pick(c.net); } }}>
+                <span className="t"><b>{c.net}</b><span>{[c.address ? `ноутбук ${c.address}` : 'задана вручную', c.adapter, c.virtual ? 'виртуальный адаптер' : ''].filter(Boolean).join(' · ')}</span></span>
+                <span className={`tag ${c.boards ? 'is-ok' : ''}`}>{c.boards ? `${c.boards} ${c.boards === 1 ? 'плата' : c.boards < 5 ? 'платы' : 'плат'}` : 'плат нет'}</span>
+                {busy === c.net ? <span className="spin" /> : <button className="btn btn--sm btn--acc-dim" onClick={e => { e.stopPropagation(); void pick(c.net); }}>Выбрать</button>}
+            </div>)}
+        </div></div>
+    </div></div>;
 }
 
-export function ListScreen({ overview, usb, onOpen }: { overview: Overview; usb: UsbInfo | null; onOpen: (master: string, station?: StationKey) => void }) {
+export function ListScreen({ overview, usb, onOpen, onAssemble }: {
+    overview: Overview; usb: UsbInfo | null; onOpen: (master: string, station?: StationKey) => void; onAssemble: () => void;
+}) {
     const [updateAll, setUpdateAll] = useState(false);
     const behind = overview.products.filter(p => p.behind || p.diverged);
     return <>
@@ -171,12 +223,13 @@ export function ListScreen({ overview, usb, onOpen }: { overview: Overview; usb:
             <div className="ia-head"><h2>Изделия · {overview.products.length}</h2>
                 <span className="muted">последняя версия на флешке — {usb?.latest?.label || 'нет'}</span>
                 {behind.length > 0 && <button className="btn btn--sm btn--acc-dim spacer" onClick={() => setUpdateAll(true)}>Обновить все до {usb?.latest?.label} · {behind.length}</button>}</div>
-            <div className="prod-list">{overview.products.map(p => <div key={p.master} className={`prod ${p.job ? 'is-busy' : ''}`}>
+            <div className="prod-list">{overview.products.map(p => <div key={p.key} className={`prod ${p.job ? 'is-busy' : ''}`}>
                 <div className="prod-h"><span className="nm">{p.name}</span><span className="sub">мастер {p.master} · {p.boards.length} {p.boards.length === 1 ? 'плата' : 'платы'}</span>
                     <div className="acts">
                         <span className="ver">{p.version_label}{p.behind && <><span className="arrow">→</span><span className="new">{usb?.latest?.label}</span></>}</span>
                         {p.job ? <span className="pill"><span className="dot acc" />{p.job.title}</span>
-                            : p.route.state.chk === 'err' ? <span className="pill err"><span className="dot" />Проверка не пройдена</span> : null}
+                            : p.route.state.chk === 'err' ? <span className="pill err"><span className="dot" />Проверка не пройдена</span>
+                                : p.route.complete ? <span className={`pill ${p.route.skipped ? 'warn' : 'ok'}`}><span className="dot" />{p.route.skipped ? 'Установлено без проверки' : 'Установлено'}</span> : null}
                         {p.behind && <button className="btn btn--sm btn--acc-dim" onClick={() => onOpen(p.master, 'ver')}>Обновить</button>}
                         <button className="btn btn--sm" onClick={() => onOpen(p.master)}>Открыть</button>
                     </div></div>
@@ -187,11 +240,14 @@ export function ListScreen({ overview, usb, onOpen }: { overview: Overview; usb:
             </div>)}</div>
         </div>
         <aside className="ia-side">
-            <div className="side-h"><h3><Ico name="board" />Новые платы</h3><p>Ещё не собраны в изделие. Собрать можно, отключив от стенда остальные изделия.</p></div>
+            <div className="side-h"><h3><Ico name="board" />Новые платы</h3><p>Ещё не настроены. Из них собирается новое изделие, изделия в сети стенда при этом не затрагиваются.</p></div>
             <div className="side-b">
                 {overview.new.map(b => <div key={b.ip} className={`nb ${b.fresh ? 'is-new' : ''}`}><span className="t"><b>{b.ip}</b><span>{boardLine(b)}</span></span><BlinkButton ip={b.ip} /></div>)}
                 <LegacyRows boards={overview.legacy} />
                 {overview.new.length === 0 && overview.legacy.length === 0 && <div className="empty"><b>Новых плат нет</b></div>}
+            </div>
+            <div className="side-f">
+                <button className="btn btn--acc btn--wide" disabled={overview.new.length === 0} onClick={onAssemble}><Ico name="plus" />Собрать изделие из новых плат</button>
             </div>
         </aside>
         {updateAll && <UpdateAllDialog products={behind.map(p => ({ master: p.master, name: p.name, from: p.version_label }))} target={usb?.latest?.label || ''}

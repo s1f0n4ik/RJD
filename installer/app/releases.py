@@ -120,7 +120,8 @@ def pick(files: list[ReleaseFile], versions: list[Optional[str]], loaded: Option
     for f in sorted(same, key=lambda f: f.full):
         if f.full:
             return f
-        if loaded is not None and f.base in loaded:
+        # Образы базы или самого выпуска уже на плате (чистый образ несёт образы последнего выпуска)
+        if loaded is not None and (f.base in loaded or f.tag in loaded):
             return f
         if known and len(known) == len(versions) and all(release_key(v) >= release_key(f.base) for v in known):
             return f
