@@ -87,9 +87,13 @@ def layout(built: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if MAC:
         target = out / built.name
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(built, target, symlinks=True)
+        # Finder может открыть промежуточную .app с пустыми папками рядом.
+        if built.resolve() != target.resolve():
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            elif target.is_symlink():
+                target.unlink()
+            shutil.move(str(built), str(target))
     else:
         if (out / '_internal').is_dir():
             shutil.rmtree(out / '_internal')

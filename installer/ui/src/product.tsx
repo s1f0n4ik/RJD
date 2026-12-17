@@ -249,6 +249,8 @@ function ServerMaps({ product, usb, fleet, onLogin, lost }: Props) {
     const d = product.details;
     // Подключено, если мастер смотрит на сервер установщика по порту плат; без входа — любое включённое подключение
     const linked = !!(d.remote?.enabled && d.remote.server && (!fleet?.board_address || d.remote.server === fleet.board_address));
+    const connected = link.job?.state === 'done' && (link.job.finished || 0) > (d.at || 0)
+        ? link.job.result.connected : remote?.connected;
     const mapped = !!d.maps;
     const auto = useRef<'link' | 'maps' | 'done'>('link');
     const linkStarted = useRef(false);
@@ -279,7 +281,9 @@ function ServerMaps({ product, usb, fleet, onLogin, lost }: Props) {
                 {link.error && <Banner kind="err" icon="x">{link.error}</Banner>}
                 {link.job && <div style={{ marginTop: 12 }}><JobPanel job={link.job} onClose={link.clear} /></div>}
             </div>
-                {linked ? <div className="card-f"><span className="tag is-ok">Подключено</span></div>
+                {linked ? <div className="card-f">{connected
+                    ? <span className="tag is-ok">Подключено</span>
+                    : <span className="tag is-warn">Настроено · связь не подтверждена</span>}</div>
                     : <div className="card-f">{fleet?.signed_in
                         ? <button className="btn btn--acc spacer" disabled={link.job?.state === 'running'} onClick={() => link.start('/api/link', { master: product.master, install_allowed: allowed })}>Подключить к серверу</button>
                         : <button className="btn spacer" onClick={onLogin}>Войти на сервер парка</button>}</div>}</div>

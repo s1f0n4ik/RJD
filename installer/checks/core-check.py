@@ -18,7 +18,7 @@ os.environ.pop("RJD_BOARD_PASSWORD", None)
 
 from app import releases, vault  # noqa: E402
 from app.discovery import group  # noqa: E402
-from app.jobs import Fail, Jobs  # noqa: E402
+from app.jobs import Fail, Job, Jobs, Sub  # noqa: E402
 from app.master import mint_token, multipart  # noqa: E402
 from app.ops import network  # noqa: E402
 from app.ops.check import render  # noqa: E402
@@ -142,6 +142,31 @@ def check_mac(tmp: Path) -> None:
     expect('Netplan apply', 'netplan generate' in apply and 'netplan apply' in apply and 'nmcli' not in apply)
     expect('Netplan rollback', 'netplan.bak' in rollback and 'rm -f ' + network.NETPLAN in rollback and 'netplan apply' in rollback)
 
+    # Полный путь задания, включая подготовку скриптов для обеих плат до постановки таймеров.
+    from unittest.mock import MagicMock
+    addresses = {b.ip: '192.168.1.2', '192.168.1.116': '192.168.1.3'}
+    hosts = {}
+    for old_ip, new_ip in addresses.items():
+        host = hosts[old_ip] = hosts[new_ip] = MagicMock(ip=old_ip)
+        host.__enter__.return_value = host
+        host.run.side_effect = lambda cmd, ip=old_ip, **kw: (
+            ip if 'machine-id' in cmd else 'netplan' if 'networkd' in cmd else f'2: enP3p49s0 inet {ip}/24 scope global')
+    with patch.object(network, 'Board', side_effect=lambda ip, password: hosts[ip]), \
+            patch.object(network, 'Master') as master, patch.object(network, 'tcp_open', return_value=False), \
+            patch.object(network, 'get_json', side_effect=[None, None] + [{'roles': ['minion']}] * 4), \
+            patch.object(network.time, 'sleep'):
+        master.return_value.varan_root.return_value = '/var/lib/varan'
+        result = network.run(MagicMock(), MagicMock(), {'master': b.ip, 'addresses': addresses, 'gateway': '192.168.1.1'})
+    expect('two-board IP job finishes', result['master'] == addresses[b.ip])
+    for old_ip, new_ip in addresses.items():
+        board = hosts[old_ip]
+        files = {call.args[0]: call.args[1] for call in board.write_file.call_args_list}
+        expect(f'{old_ip} prepared', new_ip.encode() in files[network.WORK_DIR + '/netplan.new'] and
+               network.WORK_DIR + '/rollback.sh' in files and network.WORK_DIR + '/apply.sh' in files)
+        commands = [call.args[0] for call in board.run.call_args_list]
+        expect(f'{old_ip} rollback disarmed after apply', 'rjd-ip-rollback.timer' in commands[-1] and
+               any('--unit=rjd-ip-apply ' in cmd for cmd in commands))
+
 
 def check_profile(tmp: Path) -> None:
     doc = {"format": 2, "profile": {"id": "rsm", "name": "РСМ-2000"}, "version": {"number": 4, "label": ""},
@@ -212,6 +237,154 @@ def check_jobs() -> None:
     blocker.cancel_event.set()
 
 
+def check_link() -> None:
+    from threading import Event
+    from unittest.mock import Mock, patch
+    from app.ops import server
+
+    ctx = Mock()
+    ctx.fleet.address = 'fleet.example:443'
+    ctx.fleet.ca_pem.return_value = b'ca'
+
+    def run():
+        job = Job('link', 'Сервер', 'master', server.LINK_STEPS)
+        Jobs()._run(job, lambda j: server.link(j, ctx, {'master': 'master'}))
+        return job
+
+    expect('server link budget is 20 seconds', server.LINK_TIMEOUT == 20)
+    with patch.object(server, 'Board'), patch.object(server.Master, 'remote_settings', return_value={}), \
+            patch.object(server.Master, 'save_remote') as save, patch.object(server.Master, 'remote_status') as status, \
+            patch.object(server, 'LINK_TIMEOUT', 0.1):
+        status.return_value = {'state': 'on'}
+        job = run()
+        expect('confirmed server is green', job.state == 'done' and job.result['connected'] and job.steps[3]['state'] == 'done', job.view())
+        for state in ('rejected', 'cert', 'wait', 'noconn', 'agent_down'):
+            status.return_value = {'state': state}
+            job = run()
+            expect(f'{state} after save is a warning', job.state == 'done' and job.steps[2]['state'] == 'done'
+                   and job.steps[3]['state'] == 'warn' and not job.result['connected'], job.view())
+        blocked = Event()
+        status.side_effect = lambda timeout: (blocked.wait(2), {'state': 'on'})[1]
+        start = time.monotonic()
+        job = run()
+        blocked.set()
+        expect('blocked status call cannot extend budget', time.monotonic() - start < 0.6 and job.state == 'done'
+               and job.steps[3]['state'] == 'warn' and status.call_args.kwargs['timeout'] <= 0.1, job.view())
+        pending = Event()
+        save.side_effect = lambda body: pending.wait(2)
+        start = time.monotonic()
+        job = run()
+        pending.set()
+        expect('unconfirmed write stops at the deadline', time.monotonic() - start < 0.6 and job.state == 'failed'
+               and job.steps[2]['state'] == 'err', job.view())
+        save.side_effect = server.MasterError('save refused')
+        job = run()
+        expect('unsaved settings remain a failure', job.state == 'failed' and job.steps[2]['state'] == 'err', job.view())
+
+
+def check_pipeline() -> None:
+    from types import SimpleNamespace
+    from app.ops import assemble, memtest, pipeline, server
+
+    # Разбор вывода memtester: забой стирает ход теста, остаётся итог строки
+    expect("backspaces erase progress", memtest.clean("  Stuck Address       : setting   1\b\b\b\b\b\b\b\b\b\b\bok") == "  Stuck Address       : ok")
+    report = memtest.Report()
+    for raw in ["got  1024MB (1073741824 bytes), trying mlock ...locked.", "Loop 1/1:",
+                "  Stuck Address       : testing   1\b\b\b\b\b\b\b\b\b\b\bok", "  Random Value        : setting   3\b\b\b\b\b\b\b\b\b\b\b",
+                "FAILURE: 0x00000000 != 0x00010000 at offset 0x00001000.", "FAILURE: 0x00000000 != 0x00010000 at offset 0x00002000.",
+                "  Compare XOR         : ok", "MEMTEST-EXIT 4"]:
+        report.feed(raw)
+    ok, text = report.verdict()
+    expect("memtest counts errors per test", report.errors == 2 and report.failures["Random Value"] == 2 and report.passed == 2 and not ok, (report.failures, text))
+    clean_run = memtest.Report()
+    for raw in ["  Stuck Address       : ok", "  Random Value        : ok", "MEMTEST-EXIT 0"]:
+        clean_run.feed(raw)
+    expect("memtest passes on exit 0", clean_run.verdict() == (True, "память исправна"), clean_run.verdict())
+    cut = memtest.Report()
+    cut.feed("  Stuck Address       : ok")
+    expect("memtest without exit code is not a pass", not cut.verdict()[0], cut.verdict())
+
+    # Часть задания: журнал и отмена у родителя, невозвратная точка тоже
+    parent = Job("assemble", "Установка", "192.168.1.2", ["a", "b"])
+    sub = Sub(parent, 0, ["x", "y"])
+    expect("sub keeps parent cancellable until it says otherwise", parent.cancellable)
+    sub.step(1)
+    sub.cancellable = False
+    sub.write("hello")
+    expect("sub forwards step, log and point of no return", parent.steps[0]["detail"] == "y" and any("hello" in line for line in parent.log) and not parent.cancellable)
+    sub.set_progress(0.5, 'половина')
+    snapshot = parent.view()['steps'][0]
+    parent.mark(0, 'done')
+    expect('substeps keep independent live snapshots', snapshot['progress'] == 0.5 and snapshot['children'][1]['state'] == 'now'
+           and parent.view()['steps'][0]['children'][1]['state'] == 'done', snapshot)
+    parent.cancel_event.set()
+    try:
+        sub.check()
+        expect("sub sees parent cancel", False)
+    except Exception as e:
+        expect("sub sees parent cancel", type(e).__name__ == "Cancelled")
+
+    # План после сборки: пустой адрес — плата остаётся на своём
+    todo = pipeline.plan({"boards": ["192.168.1.2", "192.168.1.3"], "after": {"set_ip": True, "addresses": {"192.168.1.3": "192.168.1.30"}, "memtest": True}})
+    expect("plan keeps unchanged address", todo["addresses"] == {"192.168.1.2": "192.168.1.2", "192.168.1.3": "192.168.1.30"} and todo["prefix"] == 24, todo)
+
+    # Сквозной запуск на заглушках: адреса меняются, сервер и память идут вместе, невыполненное названо в отказе
+    calls: list[str] = []
+
+    def fake(name, result=None, error=None):
+        def inner(job, ctx, request):
+            calls.append(f"{name}:{request.get('master') or request.get('boards')}")
+            if error:
+                raise error
+            return result or {}
+        return inner
+
+    real = (assemble.run, network.run, server.link, server.copy_maps, memtest.run)
+    ctx = SimpleNamespace(fleet=SimpleNamespace(signed_in=True), usb=SimpleNamespace(maps=lambda: {"tiles": "x"}))
+    request = {"boards": ["192.168.1.2", "192.168.1.3"], "master": "192.168.1.2",
+               "after": {"set_ip": True, "addresses": {"192.168.1.2": "192.168.1.20", "192.168.1.3": "192.168.1.30"}, "memtest": True}}
+    try:
+        assemble.run = fake("assemble", {"release": "1.0.4"})
+        network.run = fake("network", {"master": "192.168.1.20", "addresses": {}})
+        server.link = fake("link", {"state": "connected"})
+        server.copy_maps = fake("maps", {"size": 1})
+        good = {"boards": {"192.168.1.20": {"ok": True, "text": "память исправна"}, "192.168.1.30": {"ok": True, "text": "память исправна"}}, "failed": []}
+        memtest.run = fake("memtest", good)
+        job = Job("assemble", "Установка", "192.168.1.2", pipeline.STEPS)
+        result = pipeline.run(job, ctx, request)
+        expect("pipeline follows the master to its new address", result["master"] == "192.168.1.20" and job.product == "192.168.1.20", result)
+        expect("pipeline runs every part once", sorted(calls) == sorted(["assemble:192.168.1.2", "network:192.168.1.2", "link:192.168.1.20", "maps:192.168.1.20",
+                                                                         "memtest:['192.168.1.20', '192.168.1.30']"]), calls)
+        expect("pipeline marks steps", [s["state"] for s in job.steps] == ["done"] * 5, job.steps)
+        server.link = fake('link', {'warning': 'Нет связи'})
+        job = Job('assemble', 'Установка', request['master'], pipeline.STEPS)
+        Jobs()._run(job, lambda j: pipeline.run(j, ctx, request))
+        expect('offline link allows maps and memory to finish', job.state == 'done' and
+               [s['state'] for s in job.steps] == ['done', 'done', 'warn', 'done', 'done'], job.view())
+        server.link = fake('link', {'state': 'on', 'connected': True})
+
+        bad = {"boards": {"192.168.1.20": {"ok": True, "text": "ок"}, "192.168.1.30": {"ok": False, "text": "ошибки памяти: 3"}}, "failed": ["192.168.1.30"]}
+        memtest.run = fake("memtest", bad)
+        server.copy_maps = fake("maps", error=Fail("На мастере не хватает места"))
+        job = Job("assemble", "Установка", "192.168.1.2", pipeline.STEPS)
+        try:
+            pipeline.run(job, ctx, request)
+            expect("pipeline names what failed", False)
+        except Fail as e:
+            expect("pipeline names what failed", "не хватает места" in e.text and ".30 — ошибки памяти" in e.text and job.result["master"] == "192.168.1.20", e.text)
+        expect("failed parts are marked, finished ones kept", [s["state"] for s in job.steps] == ["done", "done", "done", "err", "err"], job.steps)
+
+        calls.clear()
+        server.copy_maps = fake("maps", {"size": 1})
+        request["after"] = {"set_ip": False, "memtest": False}
+        ctx.fleet.signed_in = False
+        job = Job("assemble", "Установка", "192.168.1.2", pipeline.STEPS)
+        pipeline.run(job, ctx, request)
+        expect("switched-off parts are skipped", [s["state"] for s in job.steps] == ["done", "skip", "skip", "done", "skip"] and calls[0].startswith("assemble"), (job.steps, calls))
+    finally:
+        assemble.run, network.run, server.link, server.copy_maps, memtest.run = real
+
+
 def check_streamer() -> None:
     from app import streamer
     expect("laptop address faces the board", ipaddress.IPv4Address(streamer.laptop_address("127.0.0.1")).is_loopback)
@@ -259,6 +432,8 @@ if __name__ == "__main__":
         check_profile(Path(tmp))
         check_token_and_vault(Path(tmp))
         check_jobs()
+        check_link()
+        check_pipeline()
         check_streamer()
         check_misc()
     print(f"\n{'FAILED: ' + ', '.join(FAILED) if FAILED else 'all checks passed'}")

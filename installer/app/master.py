@@ -161,10 +161,15 @@ class Master:
         return self.api("GET", "/api/remote/settings") or {}
 
     def save_remote(self, settings: dict) -> dict:
-        return self.api("PUT", "/api/remote/settings", settings)
+        return self.api("PUT", "/api/remote/settings", settings, timeout=20)
 
-    def remote_status(self) -> dict:
-        return self.api("GET", "/api/remote/status") or {}
+    def remote_status(self, timeout: float = 5) -> dict:
+        return self.api("GET", "/api/remote/status", timeout=timeout) or {}
+
+    @staticmethod
+    def connected(status: dict, address: str) -> bool:
+        return (status.get("state") in ("on", "connected") and not status.get("error")
+                and (not status.get("server") or status["server"] == address))
 
     # ── Служба обновления мастера ──
 

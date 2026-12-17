@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import logging
 import threading
 import time
@@ -56,6 +57,18 @@ class Job:
         with self.lock:
             self.steps[index]["detail"] = detail
 
+    def mark(self, index: int, state: str, detail: Optional[str] = None) -> None:
+        # Состояние одного шага, не трогая остальные: так отмечаются шаги, идущие параллельно
+        with self.lock:
+            item = self.steps[index]
+            item["state"] = state
+            for child in item.get("children", []):
+                if child["state"] == "now":
+                    child["state"] = state
+            if detail is not None:
+                self.steps[index]["detail"] = detail
+        self.write(f"== {self.steps[index]['title']}: {state}{' · ' + detail if detail else ''}")
+
     def set_progress(self, value: Optional[float], note: str = "") -> None:
         with self.lock:
             self.progress = value
@@ -73,10 +86,60 @@ class Job:
 
     def view(self) -> dict:
         with self.lock:
-            return {"id": self.id, "kind": self.kind, "title": self.title, "product": self.product, "steps": [dict(s) for s in self.steps],
+            return {"id": self.id, "kind": self.kind, "title": self.title, "product": self.product, "steps": deepcopy(self.steps),
                     "state": self.state, "error": self.error, "result": self.result, "log": list(self.log[-80:]),
                     "progress": self.progress, "note": self.note, "started": self.started, "finished": self.finished,
                     "cancellable": self.cancellable and self.state == "running"}
+
+
+class Sub(Job):
+    # Часть общего задания: свои шаги и состояние, а журнал, отмена и невозвратная точка — у родителя.
+    # Ход идёт в общую полосу родителя; detail_only — в подпись шага index (для частей, идущих параллельно)
+    def __init__(self, parent: Job, index: int, steps: list[str], detail_only: bool = False):
+        self.parent, self.index, self.detail_only = parent, index, detail_only
+        self._live = False
+        super().__init__(parent.kind, parent.title, parent.product, steps)
+        self.cancel_event = parent.cancel_event
+        self.lock = parent.lock
+        with self.lock:
+            parent.steps[index]["children"] = self.steps
+        self._live = True
+
+    @property
+    def cancellable(self) -> bool:
+        return self.parent.cancellable
+
+    @cancellable.setter
+    def cancellable(self, value: bool) -> None:
+        # Job.__init__ тоже присваивает: пока часть не собрана, родителя не трогаем
+        if self._live:
+            self.parent.cancellable = value
+
+    def step(self, index: int, state: str = "now", detail: str = "") -> None:
+        super().step(index, state, detail)
+        with self.lock:
+            self.parent.steps[self.index].update(progress=None, note="")
+        title = self.steps[index]["title"]
+        self.parent.detail(self.index, f"{title}: {detail}" if detail else title)
+        if not self.detail_only:
+            self.parent.set_progress(None, "")
+
+    def detail(self, index: int, detail: str) -> None:
+        super().detail(index, detail)
+        self.parent.detail(self.index, f"{self.steps[index]['title']}: {detail}")
+
+    def set_progress(self, value: Optional[float], note: str = "") -> None:
+        super().set_progress(value, note)
+        with self.lock:
+            self.parent.steps[self.index].update(progress=value, note=note)
+        if self.detail_only:
+            if note:
+                self.parent.detail(self.index, note)
+        else:
+            self.parent.set_progress(value, note)
+
+    def write(self, line: str) -> None:
+        self.parent.write(line)
 
 
 class Jobs:
@@ -121,6 +184,12 @@ class Jobs:
             with job.lock:
                 job.finished = time.time()
                 job.progress = None
+                for item in job.steps:
+                    if item["state"] == "now":
+                        item["state"] = "skip"
+                    for child in item.get("children", []):
+                        if child["state"] == "now":
+                            child["state"] = item["state"]
 
     @staticmethod
     def _failed(job: Job, text: str, detail: str) -> None:

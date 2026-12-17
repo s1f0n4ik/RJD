@@ -64,7 +64,7 @@ class Fleet:
         host, port = split_address(self.address)
         return f"https://{host}{'' if port == 443 else f':{port}'}"
 
-    def _request(self, opener, method: str, path: str, body: Optional[dict] = None, timeout: float = 30):
+    def _request(self, opener, method: str, path: str, body: Optional[dict] = None, timeout: float = 20):
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(self.base() + PREFIX + path, data=data, method=method)
         request.add_header("Origin", self.base())

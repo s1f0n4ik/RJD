@@ -187,7 +187,6 @@ def run(job: Job, ctx, request: dict) -> dict:
             board.write_file(f"{WORK_DIR}/rollback.sh", (rollback.replace("set -u\n", "set -u\n" + header)).encode(), mode="0755")
             if is_master:
                 board.run(f"cp -a {shlex.quote(devices_file)} {WORK_DIR}/devices.json.bak", sudo=True)
-            plans[ip] = name
             job.write(f"{ip}: connection {name}, was {old}")
 
         job.step(2)

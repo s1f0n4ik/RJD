@@ -107,6 +107,25 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
     const missing = (profile?.places || []).filter(p => !places[p.key]);
     const imeiBad = card.imei !== '' && !/^\d{15}$/.test(card.imei);
 
+    // Последний шаг мастера: адреса и тест памяти выбираются до начала, дальше установка идёт сама
+    const [setIp, setSetIp] = useState(usb?.settings.set_ip ?? true);
+    const [memtest, setMemtest] = useState(usb?.settings.memtest ?? true);
+    const [addresses, setAddresses] = useState<Record<string, string>>(Object.fromEntries(ips.map(ip => [ip, ip])));
+    const [prefix, setPrefix] = useState(24);
+    const [gateway, setGateway] = useState(master.split('.').slice(0, 3).join('.') + '.1');
+    const [errors, setErrors] = useState<Record<string, string>>({});
+    useEffect(() => {
+        if (step !== 3 || !setIp) return;
+        const timer = window.setTimeout(async () => {
+            try {
+                setErrors((await call<{ errors: Record<string, string> }>('/api/network/validate', { master, addresses, prefix, gateway })).errors);
+            } catch { /* проверка повторится при следующей правке */ }
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [step, setIp, addresses, prefix, gateway]);
+    const addressesBad = setIp && Object.keys(errors).length > 0;
+    const moved = ips.filter(ip => addresses[ip] !== ip);
+
     const start = async () => {
         setError(null);
         try {
@@ -114,15 +133,18 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
                 boards: ips, master, master_only: masterOnly, card,
                 profile: !profile ? null : profile.source === 'empty' ? { source: 'empty', core: profile.core, name: profile.name }
                     : { source: profile.source, file: profile.file, places },
+                after: { set_ip: setIp, addresses, prefix, gateway, memtest },
             };
             setJobId((await call<Job>('/api/assemble', body)).id);
-            setStep(3);
+            setStep(4);
         } catch (e) {
             setError((e as Error).message);
         }
     };
-    const titles = ['Платы и роли', 'Профиль и места', 'Карточка машины'];
+    const titles = ['Платы и роли', 'Профиль и места', 'Карточка машины', 'Адреса и память'];
     const n = boards.length;
+    // Изделие собрано, но часть шагов после сборки не вышла: открыть его можно, повторять сборку нельзя
+    const built: string | undefined = job?.result.master;
     const footer = step === 0 ? <>
         <button className="btn spacer" onClick={onClose}>Отмена</button>
         <button className="btn btn--acc" onClick={() => setStep(1)}>Далее: профиль</button>
@@ -130,16 +152,20 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
         <button className="btn" onClick={() => setStep(0)}>Назад</button>
         <button className="btn btn--acc spacer" disabled={!!profile && (missing.length > 0 || !profile.name?.trim())} onClick={() => setStep(2)}>Далее: карточка</button>
     </> : step === 2 ? <>
-        <span className="muted" style={{ fontSize: 12 }}>Около 5 минут. Платы перезапустят службы.</span>
-        <button className="btn spacer" onClick={() => setStep(1)}>Назад</button>
-        <button className="btn btn--acc" disabled={imeiBad || !card.serial.trim()} onClick={start}>Собрать изделие</button>
+        <button className="btn" onClick={() => setStep(1)}>Назад</button>
+        <button className="btn btn--acc spacer" disabled={imeiBad || !card.serial.trim()} onClick={() => setStep(3)}>Далее: адреса и память</button>
+    </> : step === 3 ? <>
+        <span className="muted" style={{ fontSize: 12 }}>Дальше всё идёт само: около 10 минут{memtest ? ' и тест памяти' : ''}. Платы перезапустят службы.</span>
+        <button className="btn spacer" onClick={() => setStep(2)}>Назад</button>
+        <button className="btn btn--acc" disabled={addressesBad} onClick={start}>Собрать изделие</button>
     </> : job && job.state !== 'running' ? <>
-        {job.state === 'done' ? <button className="btn btn--acc spacer" onClick={() => onDone(master)}>Открыть изделие</button>
-            : <><button className="btn spacer" onClick={onClose}>Закрыть</button><button className="btn btn--acc" onClick={start}>Повторить</button></>}
-    </> : <span className="muted" style={{ fontSize: 12 }}>Не выключайте платы до конца сборки.</span>;
+        {job.state === 'done' ? <button className="btn btn--acc spacer" onClick={() => onDone(built || master)}>Открыть изделие</button>
+            : built ? <><button className="btn spacer" onClick={onClose}>Закрыть</button><button className="btn btn--acc" onClick={() => onDone(built)}>Открыть изделие</button></>
+                : <><button className="btn spacer" onClick={onClose}>Закрыть</button><button className="btn btn--acc" onClick={start}>Повторить</button></>}
+    </> : <span className="muted" style={{ fontSize: 12 }}>Не выключайте платы до конца установки.</span>;
 
     return <Modal wide title={`Собрать изделие из ${n} ${n === 1 ? 'платы' : 'плат'}`} onClose={job?.state === 'running' ? undefined : onClose} footer={footer}>
-        {step < 3 && <div className="steps" style={{ padding: '0 0 16px' }}>{titles.map((t, i) => <div key={t} style={{ display: 'contents' }}>
+        {step < 4 && <div className="steps" style={{ padding: '0 0 16px' }}>{titles.map((t, i) => <div key={t} style={{ display: 'contents' }}>
             {i > 0 && <div className="step-line" />}
             <div className={`step ${i < step ? 'is-done' : i === step ? 'is-on' : ''}`}><span className="n">{i < step ? '✓' : i + 1}</span>{t}</div>
         </div>)}</div>}
@@ -167,14 +193,42 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
                     <Select value={String(card.tz_offset_min)} options={TZ.map(([v, t]) => ({ value: String(v), label: t }))}
                         onChange={v => setCard({ ...card, tz_offset_min: Number(v) })} /></label>
             </div>
+        </>}
+        {step === 3 && <>
+            <div className="sect-t">Адреса плат</div>
+            <button className={`sw ${setIp ? 'is-on' : ''}`} onClick={() => setSetIp(v => !v)}><i />Задать постоянные адреса после сборки</button>
+            {setIp && <div className="card" style={{ marginTop: 10 }}>
+                <table className="tab tab--c"><thead><tr><th>Плата</th><th>Роль</th><th>Сейчас</th><th>Новый адрес</th><th /></tr></thead><tbody>
+                    {ips.map(ip => <tr key={ip}><td className="nm">{ip}</td><td>{roles[ip]}</td><td className="src">{ip}</td>
+                        <td><input className={`inp ${errors[ip] ? 'is-err' : ''}`} value={addresses[ip] || ''}
+                            onChange={e => setAddresses({ ...addresses, [ip]: e.target.value.trim() })} /></td>
+                        <td style={{ color: 'var(--err)', fontSize: 12 }}>{errors[ip] || ''}</td></tr>)}
+                </tbody></table>
+                <div className="card-b"><div className="frm" style={{ maxWidth: 520 }}>
+                    <label className="f"><span>Маска (длина префикса)</span><input className={`inp inp--wide ${errors.prefix ? 'is-err' : ''}`} value={prefix} onChange={e => setPrefix(Number(e.target.value) || 0)} /></label>
+                    <label className="f"><span>Шлюз (необязательно)</span><input className={`inp inp--wide ${errors.gateway ? 'is-err' : ''}`} value={gateway} onChange={e => setGateway(e.target.value.trim())} /></label>
+                </div><div className="hint">Адрес, который не менять, оставьте как есть: плата закрепит его постоянным. Только адреса подсети стенда: ноутбук должен достучаться до платы по новому адресу, иначе всё вернётся на прежние.</div></div>
+            </div>}
+            <div className="sect-t">Тест памяти</div>
+            <button className={`sw ${memtest ? 'is-on' : ''}`} onClick={() => setMemtest(v => !v)}><i />Проверить память всех плат memtester</button>
+            <div className="hint" style={{ marginTop: 6 }}>Идёт сразу на всех платах и вместе с подключением к серверу и копированием карты. Один проход по половине свободной памяти (до 2 ГБ), службы не останавливаются.</div>
             <div className="sect-t">Что будет сделано</div>
             <div className="wipe-list">
                 <span>Роли</span><span className="num">{master}: мастер{masterOnly ? '' : ' + исполнитель'}; остальные — исполнители</span>
                 <span>Версия</span><span className="num">{usb?.latest ? usb.latest.label : 'нет выпуска на флешке'}</span>
                 <span>Профиль</span><span className="num">{profile?.source === 'empty' ? `${profile.name} · пустой, все платы изделия` : profile ? `${profile.name} · ${Object.entries(places).map(([k, ip]) => `${profile.places?.find(p => p.key === k)?.name} → ${short(ip)}`).join(', ')}` : 'без профиля'}</span>
+                <span>Адреса</span><span className="num">{!setIp ? 'не задаются' : moved.length ? moved.map(ip => `${short(ip)} → ${short(addresses[ip])}`).join(', ') : 'остаются, закрепляются постоянными'}</span>
+                <span>Сервер и карта</span><span className="num">после смены адресов, одновременно с тестом памяти</span>
+                <span>Тест памяти</span><span className="num">{memtest ? 'memtester, все платы' : 'выключен'}</span>
             </div>
         </>}
-        {step === 3 && job && <JobPanel job={job} />}
+        {step === 4 && job && <>
+            <JobPanel job={job} />
+            {job.result.memtest && <div className="card" style={{ marginTop: 12 }}><div className="card-h"><h3>Тест памяти</h3></div>
+                <table className="tab tab--c"><tbody>{Object.entries(job.result.memtest as Record<string, { ok: boolean; mb: number; text: string }>).map(([ip, r]) =>
+                    <tr key={ip}><td className="nm">{ip}</td><td>{r.mb ? `${r.mb} МБ` : '—'}</td>
+                        <td className="r"><span className={`tag ${r.ok ? 'is-ok' : 'is-err'}`}>{r.text}</span></td></tr>)}</tbody></table></div>}
+        </>}
     </Modal>;
 }
 

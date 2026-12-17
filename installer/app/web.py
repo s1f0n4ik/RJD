@@ -16,7 +16,7 @@ from app import releases, streamer
 from app.discovery import MINION_PORT, get_json
 from app.fleet import FleetError, board_address
 from app.jobs import Fail
-from app.ops import assemble, check, cleanup, network, profile, server, update
+from app.ops import assemble, check, cleanup, network, pipeline, profile, server, update
 from app.ssh import Board, BoardError
 from app.usb import PROTOCOLS, RELEASES
 
@@ -45,7 +45,7 @@ class Api:
             ("GET", "/api/jobs"): lambda q, b: {"jobs": ctx.jobs.recent()},
             ("GET", "/api/job"): self.job,
             ("POST", "/api/job/cancel"): lambda q, b: {"ok": ctx.jobs.cancel(b.get("id", ""))},
-            ("POST", "/api/assemble"): lambda q, b: self.start("assemble", "Сборка изделия", b["master"], assemble.STEPS, assemble.run, b),
+            ("POST", "/api/assemble"): self.assemble,
             ("POST", "/api/update"): lambda q, b: self.start("update", "Обновление", b["master"], update.STEPS, update.run, b),
             ("GET", "/api/update/plan"): self.plan,
             ("POST", "/api/extend"): lambda q, b: self.start("extend", "Добавление платы", b["master"], assemble.EXTEND_STEPS, assemble.extend, b),
@@ -146,6 +146,16 @@ class Api:
         if self.validate(query, body)["errors"]:
             raise HttpError(400, "Адреса не прошли проверку")
         return self.start("network", "Смена IP", body["master"], network.STEPS, network.run, body)
+
+    def assemble(self, query: dict, body: dict) -> dict:
+        # Без «after» — только сборка. С ним: адреса и тест памяти выбраны до начала, дальше всё идёт само
+        if "after" not in body:
+            return self.start("assemble", "Сборка изделия", body["master"], assemble.STEPS, assemble.run, body)
+        todo = pipeline.plan(body)
+        if todo["set_ip"] and self.validate(query, {"addresses": todo["addresses"], "prefix": todo["prefix"], "gateway": todo["gateway"]})["errors"]:
+            raise HttpError(400, "Адреса не прошли проверку")
+        self.ctx.usb.save_settings({"set_ip": todo["set_ip"], "memtest": todo["memtest"]})
+        return self.start("assemble", "Установка изделия", body["master"], pipeline.STEPS, pipeline.run, body)
 
     def skip_check(self, query: dict, body: dict) -> dict:
         product = self.ctx.product(body.get("master", ""))

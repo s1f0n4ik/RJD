@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { call, short, type Board, type Job, type StationKey, type StationState } from './api';
+import { call, short, type Board, type Job, type JobStep, type StationKey, type StationState } from './api';
 
 const PATHS: Record<string, string> = {
     usb: '<path d="M7 3h10v7H7z"/><path d="M5 10h14v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><path d="M10 6h1M13 6h1"/>',
@@ -151,25 +151,52 @@ export function Banner({ kind, icon, children, action }: { kind: 'info' | 'err' 
     </div>;
 }
 
-const STEP_MARK: Record<string, string> = { done: '✓', err: '✕', skip: '–' };
+const STEP_MARK: Record<string, string> = { done: '✓', warn: '!', err: '✕', skip: '–' };
+
+function JobStage({ step, index }: { step: JobStep; index: number }) {
+    const { state, title, detail, children, progress, note } = step;
+    const [open, setOpen] = useState(false);
+    const active = state === 'now';
+    useEffect(() => setOpen(active || state === 'err'), [active, state]);
+    const mark = <span className="n">{STEP_MARK[state] || index + 1}</span>;
+    const label = <span className="t">{title}{detail && (!children || !active || !open) && <span className="job-detail"> · {detail}</span>}</span>;
+    if (!children?.length) return <li className={`is-${state}`}><div className="job-row">{mark}{label}</div></li>;
+    const count = children.filter(s => s.state !== 'todo' && s.state !== 'now').length;
+    return <li className={`is-${state}`}>
+        <button type="button" className="job-row" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+            {mark}{label}<span className="job-count">{count} / {children.length}</span><Ico name="chev" />
+        </button>
+        <div className={`job-fold${open ? ' is-open' : ''}`} aria-hidden={!open}>
+            <div><ol className="job-branch">
+                {children.map((s, i) => <li key={i} className={`is-${s.state}`}>
+                    <span className="job-node">{STEP_MARK[s.state]}</span>
+                    <div>{s.title}{s.detail && !(s.state === 'warn' && s.detail === detail) && <span className="job-detail"> · {s.detail}</span>}
+                        {active && s.state === 'now' && <>
+                            {progress != null && <div className="bar sm"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div>}
+                            {note && <div className="job-detail">{note}</div>}
+                        </>}
+                    </div>
+                </li>)}
+            </ol></div>
+        </div>
+    </li>;
+}
 
 export function JobPanel({ job, onClose }: { job: Job; onClose?: () => void }) {
     const [log, setLog] = useState(false);
     const running = job.state === 'running';
+    const warning = job.state === 'done' && job.steps.some(s => s.state === 'warn');
     return <div className="card job">
         <div className="card-h">
-            {running ? <span className="spin" /> : <span className={`dot ${job.state === 'done' ? 'ok' : 'err'}`} />}
+            {running ? <span className="spin" /> : <span className={`dot ${warning ? 'warn' : job.state === 'done' ? 'ok' : 'err'}`} />}
             <h3>{job.title}</h3>
-            <span className="eyebrow">{running ? 'идёт' : job.state === 'done' ? 'готово' : job.state === 'cancelled' ? 'остановлено' : 'не получилось'}</span>
+            <span role="status" className={warning ? 'tag is-warn' : 'eyebrow'}>{running ? 'идёт' : warning ? 'Готово с предупреждением' : job.state === 'done' ? 'готово' : job.state === 'cancelled' ? 'остановлено' : 'не получилось'}</span>
         </div>
         <div className="card-b">
             <ol className="job-steps">
-                {job.steps.map((s, i) => <li key={i} className={`is-${s.state}`}>
-                    <span className="n">{STEP_MARK[s.state] || i + 1}</span>
-                    <span className="t">{s.title}{s.detail && <span className="muted"> · {s.detail}</span>}</span>
-                </li>)}
+                {job.steps.map((s, i) => <JobStage key={`${job.id}-${i}`} step={s} index={i} />)}
             </ol>
-            {running && (job.progress !== null || job.note) && <div style={{ marginTop: 12 }}>
+            {running && !job.steps.some(s => s.children) && (job.progress !== null || job.note) && <div style={{ marginTop: 12 }}>
                 {job.progress !== null && <div className="bar sm"><i style={{ width: `${Math.round(job.progress * 100)}%` }} /></div>}
                 {job.note && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{job.note}</div>}
             </div>}

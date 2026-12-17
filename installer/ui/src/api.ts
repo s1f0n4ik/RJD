@@ -29,7 +29,7 @@ export interface Details {
     stale?: boolean;
     card?: { series: string; serial: string; imei: string; tz_offset_min: number };
     profile?: { id: string; name: string; version: number | null };
-    remote?: { enabled: boolean; server: string | null; install_allowed: boolean };
+    remote?: { enabled: boolean; server: string | null; install_allowed: boolean; connected?: boolean };
     maps?: number;
     static?: boolean;
 }
@@ -130,7 +130,7 @@ export interface ProfileFile {
 export interface UsbInfo {
     root: string;
     free: number;
-    settings: { subnet: string; server: string; login: string; auto_places: boolean };
+    settings: { subnet: string; server: string; login: string; auto_places: boolean; set_ip: boolean; memtest: boolean };
     releases: ReleaseView[];
     latest: ReleaseView | null;
     profiles: { standard: ProfileFile[]; own: ProfileFile[] };
@@ -140,8 +140,11 @@ export interface UsbInfo {
 
 export interface JobStep {
     title: string;
-    state: 'todo' | 'now' | 'done' | 'err' | 'skip';
+    state: 'todo' | 'now' | 'done' | 'warn' | 'err' | 'skip';
     detail: string;
+    children?: JobStep[];
+    progress?: number | null;
+    note?: string;
 }
 
 export interface Job {

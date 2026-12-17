@@ -247,16 +247,39 @@ html,body,#root{height:100%}
 .card>.nb{width:auto}
 
 /* Задание: шаги, ход, журнал */
-.job-steps{list-style:none;display:flex;flex-direction:column;gap:7px}
-.job-steps li{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--fg-3)}
-.job-steps .n{width:20px;height:20px;flex:0 0 20px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line);font-family:var(--mono);font-size:10.5px}
-.job-steps li.is-now{color:var(--fg)}
-.job-steps li.is-now .n{border-color:var(--acc);color:var(--acc);box-shadow:0 0 0 3px var(--acc-glow)}
-.job-steps li.is-done{color:var(--fg-2)}
-.job-steps li.is-done .n{border-color:var(--ok);color:var(--ok)}
-.job-steps li.is-err{color:var(--err)}
-.job-steps li.is-err .n{border-color:var(--err);color:var(--err)}
-.job-steps li.is-skip{opacity:.55}
+.job-steps,.job-branch{list-style:none;margin:0;padding:0}
+.job-steps li{--mark:var(--line);font-size:12.5px;color:var(--fg-3);transition:color .2s}
+.job-row{width:100%;display:flex;align-items:center;gap:10px;padding:5px 0;text-align:left;color:inherit;font:inherit;background:none;border:0;border-radius:var(--r)}
+button.job-row{cursor:pointer}
+button.job-row:hover{background:var(--panel)}
+.job-row .t{flex:1;min-width:0;overflow-wrap:anywhere}
+.job-row .ico{width:14px;height:14px;transition:transform .24s}
+.job-row[aria-expanded=true] .ico{transform:rotate(90deg)}
+.job-count{font:11px var(--mono);white-space:nowrap;color:var(--fg-3)}
+.job-steps .n,.job-node{width:20px;height:20px;flex:none;border-radius:50%;display:grid;place-items:center;border:1px solid var(--mark);font:11px var(--mono);transition:border-color .2s,box-shadow .2s}
+.job-steps .is-now{--mark:var(--acc);color:var(--fg)}
+.job-steps .is-done{--mark:var(--ok);color:var(--fg-2)}
+.job-steps .is-err{--mark:var(--err);color:var(--err)}
+.job-steps .is-warn{--mark:var(--warn);color:var(--warn)}
+.job-steps .is-now>.job-row .n{box-shadow:0 0 0 3px var(--acc-glow)}
+.job-steps :is(.is-done,.is-now)>.job-row .n,.job-node{color:var(--mark)}
+.job-steps .is-now>.job-row .t{font-weight:600}
+.job-steps .is-skip{opacity:.72}
+.job-detail{color:var(--fg-3);font-weight:400}
+.job-steps :is(.is-warn,.is-err)>.job-row .job-detail{color:inherit}
+.job-fold{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .28s ease,opacity .2s}
+.job-fold.is-open{grid-template-rows:1fr;opacity:1}
+.job-fold>div{min-height:0;overflow:hidden}
+.job-branch{padding:3px 4px 8px 30px}
+.job-branch li{display:flex;gap:10px;position:relative;padding:4px 0;line-height:17px;font-size:12px}
+.job-branch li:not(:last-child)::after{content:'';position:absolute;left:7px;top:21px;bottom:-4px;width:1px;background:var(--mark)}
+.job-node{width:15px;height:15px;margin-top:1px;font-size:10px}
+.job-node+div{flex:1;min-width:0;overflow-wrap:anywhere}
+.job-branch .is-now .job-node::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--acc);animation:job-pulse 1.5s ease-in-out infinite}
+.job-branch .bar{margin:6px 0}
+.job .bar i{transition:width .3s ease}
+@keyframes job-pulse{50%{box-shadow:0 0 0 5px var(--acc-glow)}}
+@media(prefers-reduced-motion:reduce){.job *,.job *::before{transition:none!important;animation:none!important}}
 .job-log{margin-top:12px;max-height:220px;overflow:auto;padding:10px 12px;background:var(--input);border:1px solid var(--line);border-radius:var(--r);font-family:var(--mono);font-size:11px;line-height:1.5;color:var(--fg-2);white-space:pre-wrap}
 .ico.is-lit{color:var(--warn)}
 .ico.is-bad{color:var(--err)}

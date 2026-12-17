@@ -27,7 +27,8 @@ SETTINGS = "Настройки.json"
 STD_INDEX = "index.json"
 PLACED_KINDS = ("camera", "video_stream", "neural_slot", "calibration", "correction_link", "preset", "projection")
 # auto_places: мастер с ядром сразу встаёт на место мастера в профиле, последний исполнитель — на последнее место
-DEFAULT_SETTINGS = {"subnet": "", "server": "", "login": "", "auto_places": True}
+# set_ip, memtest: последний выбор окна сборки — задавать ли постоянные адреса и гонять ли memtester
+DEFAULT_SETTINGS = {"subnet": "", "server": "", "login": "", "auto_places": True, "set_ip": True, "memtest": True}
 
 
 def default_root() -> Path:

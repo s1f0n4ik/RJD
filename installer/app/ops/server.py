@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import shlex
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -15,6 +16,7 @@ from app.usb import PROFILES_STD, RELEASES
 
 logger = logging.getLogger(__name__)
 
+LINK_TIMEOUT = 20
 LINK_STEPS = ["Подключение к мастеру", "Сертификат сервера", "Настройки удалённого доступа", "Связь с сервером"]
 MAP_STEPS = ["Подключение к мастеру", "Копирование карты", "Перезапуск журнала"]
 SYNC_STEPS = ["Каталог сервера", "Выпуски", "Профили"]
@@ -85,24 +87,72 @@ def link(job: Job, ctx, request: dict) -> dict:
         body = {"enabled": True, "servers": [{k: r[k] for k in ("address", "source", "enabled")} for r in rows],
                 "install_allowed": bool(request.get("install_allowed", True)), "relay_port": current.get("relay_port") or 3479,
                 "ice": current.get("ice") or [], "ssh_enabled": bool((current.get("ssh") or {}).get("enabled")), "ca_pem": ca}
+        job.check()
+    except BaseException:
+        board.close()
+        raise
+
+    deadline = time.monotonic() + LINK_TIMEOUT
+    stop = threading.Event()
+    saved = False
+    failure = ""
+    status = {}
+
+    def poll() -> None:
+        nonlocal status, saved, failure
         try:
             master.save_remote(body)
-        except MasterError as e:
-            raise Fail("Мастер не принял настройки сервера", str(e)) from None
-        job.step(3)
-        state = {}
-        for _ in range(20):
-            try:
-                state = master.api("POST", "/api/remote/check") or {}
-            except MasterError:
-                state = {}
-            if state.get("state") not in (None, "off", "connecting", "agent_down") or state.get("error"):
+            if stop.is_set() or time.monotonic() >= deadline:
+                return
+            saved = True
+            # PUT уже запускает проверку агента. GET не перезапускает подключение.
+            while not stop.is_set() and (left := deadline - time.monotonic()) > 0:
+                try:
+                    response = master.remote_status(timeout=min(4, left))
+                except (BoardError, MasterError, OSError):
+                    response = {}
+                if time.monotonic() >= deadline or stop.is_set():
+                    return
+                status = response if isinstance(response, dict) else {}
+                if Master.connected(status, address) or status.get("state") in ("wait", "cert", "disabled", "rejected"):
+                    return
+                stop.wait(min(1, max(0, deadline - time.monotonic())))
+        except Exception as e:
+            failure = str(e)
+            logger.warning("Remote access setup: %s", failure)
+        finally:
+            stop.set()
+            board.close()
+
+    # Таймаут отдельного чтения SSH не ограничивает весь HTTP-запрос и закрытие канала.
+    threading.Thread(target=poll, name="remote-status", daemon=True).start()
+    remaining = None
+    try:
+        while (left := deadline - time.monotonic()) > 0:
+            job.check()
+            if saved and remaining != int(left) + 1:
+                if remaining is None:
+                    job.step(3)
+                remaining = int(left) + 1
+                job.detail(3, f"осталось до {remaining} с")
+            if stop.wait(min(left, 0.25)):
                 break
-            time.sleep(3)
-        job.write(f"agent state: {state.get('state')} {state.get('error') or ''}")
-        return {"state": state.get("state"), "address": address}
+        job.check()
     finally:
-        board.close()
+        stop.set()
+    if not saved:
+        raise Fail("Мастер не подтвердил применение настроек удалённого доступа", failure or "Таймаут сохранения")
+    job.write(f"agent state: {status.get('state')} {status.get('error') or ''}")
+    connected = Master.connected(status, address)
+    warning = ""
+    if connected:
+        job.step(3, "done", "подключено")
+    else:
+        reason = {"wait": "ожидается подтверждение на сервере", "cert": "сертификат не прошёл проверку",
+                  "disabled": "доступ отключён на сервере", "rejected": "сервер отклонил подключение"}
+        warning = "Удалённый доступ настроен, " + reason.get(status.get("state"), "связь с сервером не подтверждена")
+        job.step(3, "warn", warning)
+    return {"state": status.get("state"), "address": address, "connected": connected, "warning": warning}
 
 
 UPLOAD_ATTEMPTS = 6

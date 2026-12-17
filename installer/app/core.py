@@ -112,6 +112,11 @@ class Context:
                 manual = [r for r in remote.get("servers") or [] if r.get("source") == "manual" and r.get("enabled")]
                 details["remote"] = {"enabled": bool(remote.get("enabled")), "server": manual[0]["address"] if manual else None,
                                      "install_allowed": bool(remote.get("install_allowed"))}
+                if remote.get("enabled") and manual:
+                    try:
+                        details["remote"]["connected"] = Master.connected(master.remote_status(), manual[0]["address"])
+                    except (BoardError, MasterError, OSError):
+                        details["remote"]["connected"] = False
                 size = board.run("stat -c %s /storage/journal/tiles/russia.mbtiles 2>/dev/null || echo 0", sudo=True, check=False).strip()
                 details["maps"] = int(size) if size.isdigit() else 0
                 details["static"] = _static(board)
@@ -159,6 +164,8 @@ def route(product: dict, details: dict, behind: bool, diverged: bool, protocols:
     state["net"] = "done" if details.get("static") else ("todo" if loaded else "unknown")
     remote = details.get("remote") or {}
     state["srv"] = "done" if remote.get("enabled") and remote.get("server") and details.get("maps") else ("todo" if loaded else "unknown")
+    if state["srv"] == "done" and remote.get("connected") is False:
+        state["srv"] = "warn"
     last = protocols[0] if protocols else None
     skipped = bool(last and last.get("skipped"))
     state["chk"] = "warn" if skipped else "done" if last and last.get("passed") else ("err" if last else "todo")
