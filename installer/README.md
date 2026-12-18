@@ -37,10 +37,12 @@ cd installer
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 (cd ui && npm ci)
-.venv/bin/python build.py --out "$HOME/RJD-Установка"
+.venv/bin/python build.py --windows-kit --out "$HOME/RJD-Установка"
 codesign --verify --deep --strict "$HOME/RJD-Установка/Установка.app"
 .venv/bin/python checks/core-check.py
 ```
+
+С флагом `--windows-kit` рядом с приложением создаётся `RJD-Windows-build.zip` с тем же собранным интерфейсом и кодом операций. На Mac при следующей сборке в ту же папку существующий архив обновляется автоматически. Для выпуска Windows распакуйте архив в чистую папку на Windows и запустите `build-windows.cmd` с Python 3.13 и `py`. Node.js для архива не нужен. При первом запуске сборка запросит пароль образа. Готовый комплект появится в `dist/RJD-Установка`. Если нужны видеотесты, положите `ffmpeg.exe` и `mediamtx.exe` в `tools` до сборки. Пароли, профили и настройки стенда в архив не входят.
 
 Сборка локально подписана ad hoc для архитектуры запущенного Python. Для распространения через интернет нужна отдельная подпись Developer ID и нотариализация. Для проверки с роликами положите нативные исполняемые `ffmpeg` и `mediamtx` в `installer/tools/` до сборки. На Mac локальный MPEG-TS передаётся по UDP на `127.0.0.1`, порты от 8890 по одному на поток. Платам по-прежнему нужен RTSP на TCP 8554. Кнопка доступа открывает настройки брандмауэра. Правило разрешения для `tools/mediamtx` пользователь включает сам.
 

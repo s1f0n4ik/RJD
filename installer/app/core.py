@@ -11,7 +11,7 @@ from app.discovery import Scanner, group
 from app.fleet import Fleet
 from app.jobs import Jobs
 from app.master import Master, MasterError
-from app.ops.network import uses_netplan
+from app.ops.network import network_backend
 from app.ssh import Board, BoardError
 from app.usb import Usb
 
@@ -146,7 +146,7 @@ class Context:
 
 
 def _static(board: Board) -> bool:
-    if uses_netplan(board):
+    if network_backend(board) != 'nmcli':
         return any(f' {board.ip}/' in line and 'dynamic' not in line.split()
                    for line in board.run('ip -o -4 addr show scope global').splitlines())
     out = board.run("nmcli -t -f TYPE,NAME connection show --active | grep ethernet | head -1 | cut -d: -f2- | "

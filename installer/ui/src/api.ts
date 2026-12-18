@@ -19,6 +19,10 @@ export interface Board {
     fresh: boolean;
 }
 
+export function masterFirst(boards: Board[], master: string): Board[] {
+    return [...boards].sort((a, b) => Number(b.ip === master) - Number(a.ip === master));
+}
+
 export type StationKey = 'build' | 'ver' | 'prof' | 'net' | 'srv' | 'chk' | 'wipe';
 export type StationState = 'done' | 'warn' | 'err' | 'now' | 'todo' | 'unknown';
 

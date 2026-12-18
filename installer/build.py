@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -126,10 +127,27 @@ def layout(built: Path, out: Path) -> None:
         print(f"WARNING: no {', '.join(missing)} in installer/tools: the check will not stream reference clips")
 
 
+def windows_kit(out: Path) -> None:
+    # Только исходники и тот же ui/dist, что в приложении. Без vault.bin и данных стенда.
+    archive = out / 'RJD-Windows-build.zip'
+    tmp = archive.with_suffix('.zip.tmp')
+    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as kit:
+        for name in ('build.py', 'build-windows.cmd', 'requirements.txt', 'README.md', 'UPDATE-WINDOWS.md', 'checks/core-check.py'):
+            kit.write(HERE / name, 'RJD-Windows/' + name)
+        kit.writestr('RJD-Windows/tools/', '')
+        for pattern in ('app/**/*.py', 'ui/dist/**/*', 'tools/ffmpeg.exe', 'tools/mediamtx.exe'):
+            for path in sorted(HERE.glob(pattern)):
+                if path.is_file() and not path.is_symlink():
+                    kit.write(path, 'RJD-Windows/' + path.relative_to(HERE).as_posix())
+    tmp.replace(archive)
+    print(f'Windows build kit: {archive}')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="build the installer folder for a USB stick")
     parser.add_argument("--out", type=Path, default=HERE / "dist" / "RJD-Установка")
     parser.add_argument("--skip-ui", action="store_true")
+    parser.add_argument("--windows-kit", action="store_true", help="also package Windows sources with the same compiled UI")
     parser.add_argument("--keep-vault", action="store_true", help="use the already sealed app/vault.bin, do not ask for the password")
     args = parser.parse_args()
     if not args.skip_ui:
@@ -139,6 +157,8 @@ def main() -> int:
     work = HERE / "build"
     built = build_exe(work)
     layout(built, args.out)
+    if args.windows_kit or (MAC and (args.out / 'RJD-Windows-build.zip').is_file()):
+        windows_kit(args.out)
     return 0
 
 

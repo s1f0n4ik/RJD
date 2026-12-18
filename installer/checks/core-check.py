@@ -128,6 +128,24 @@ def check_mac(tmp: Path) -> None:
                 return 'netplan\n'
             return f'2: enP3p49s0 inet {self.ip}/24 scope global {self.dynamic} enP3p49s0\n'
 
+    from unittest.mock import Mock
+    probe = Mock(ip='192.168.1.36')
+    probe.run.side_effect = ['sudo: warning\nnetplan\n', '2: eth0 inet 192.168.1.36/24 scope global']
+    expect('Netplan with sudo warning', network._connection(probe) == (None, 'eth0'))
+    detect = probe.run.call_args_list[0].args[0]
+    expect('network detection checks programs, not YAML names', 'command -v nmcli' in detect
+           and 'command -v netplan' in detect and '.yaml' not in detect)
+    probe.run.side_effect = ['nmcli\n', 'Wired:eth0:802-3-ethernet\n']
+    expect('NetworkManager remains supported', network._connection(probe) == ('Wired', 'eth0'))
+    probe.run.side_effect = ['', '2: eth0 inet 192.168.1.36/24 scope global dynamic']
+    expect('overview works without nmcli', not _static(probe) and probe.run.call_args.args[0].startswith('ip '))
+    probe.run.side_effect = ['']
+    try:
+        network._connection(probe)
+        expect('unknown network service refused', False)
+    except Fail as e:
+        expect('unknown network service refused before changing IP', probe.ip in e.text and 'не изменены' in e.text)
+
     b = NetplanBoard()
     name, device = network._connection(b)
     expect('Armbian DHCP', name is None and device == 'enP3p49s0' and not _static(b))

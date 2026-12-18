@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { call, gb, roleText, useJob, type Job, type Overview, type Product, type ProfileFile, type ReleaseView, type StationKey, type UsbInfo } from './api';
+import { call, gb, masterFirst, roleText, useJob, type Job, type Overview, type Product, type ProfileFile, type ReleaseView, type StationKey, type UsbInfo } from './api';
 import type { Fleet } from './App';
 import { Banner, BlinkButton, Ico, JobPanel, Modal, STATIONS, Select, boardLine } from './parts';
 import { EmptyProfileNote, PlacesEditor, ProfilePicker, autoPlaces } from './profiles';
@@ -222,7 +222,7 @@ function Network({ product, onStation }: Props) {
         {job?.state === 'done' && <Banner kind="info" icon="check" action={<button className="btn btn--sm btn--acc" onClick={() => onStation('srv')}>Дальше: сервер и карты</button>}>Новые адреса применены.</Banner>}
         <div className="card">
             <table className="tab tab--c"><thead><tr><th>Плата</th><th>Роль</th><th>Сейчас</th><th>Новый адрес</th><th /></tr></thead><tbody>
-                {product.boards.map(b => <tr key={b.ip}><td className="nm">{b.ip}</td><td>{roleText(b.roles)}</td><td className="src">{b.ip}</td>
+                {masterFirst(product.boards, product.master).map(b => <tr key={b.ip}><td className="nm">{b.ip}</td><td>{roleText(b.roles)}</td><td className="src">{b.ip}</td>
                     <td><input className={`inp ${errors[b.ip] ? 'is-err' : ''}`} value={addresses[b.ip] || ''} disabled={running}
                         onChange={e => setAddresses({ ...addresses, [b.ip]: e.target.value.trim() })} /></td>
                     <td style={{ color: 'var(--err)', fontSize: 12 }}>{errors[b.ip] || ''}</td></tr>)}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { call, short, useJob, type Board, type Job, type Overview, type ProfileFile, type StationKey, type UsbInfo } from './api';
+import { call, masterFirst, short, useJob, type Board, type Job, type Overview, type ProfileFile, type StationKey, type UsbInfo } from './api';
 import { Banner, BlinkButton, Ico, JobPanel, Modal, Route, Select, boardLine } from './parts';
 import { EmptyProfileNote, ProfilePicker, PlacesEditor, autoPlaces } from './profiles';
 
@@ -54,6 +54,7 @@ export function FreshScreen({ overview, usb, onOpen, onBack, onAssembling }: {
     };
     const scanning = overview.scan.scanning && overview.scan.scanned_at === 0;
     const n = selected.length;
+    const hasMaster = selected.includes(master) && boards.some(b => b.ip === master);
     return <div className="ia-main"><div className="fresh">
         <div className="ia-head">
             {onBack && <button className="btn btn--sm" onClick={onBack}><Ico name="back" />Все изделия</button>}
@@ -70,8 +71,8 @@ export function FreshScreen({ overview, usb, onOpen, onBack, onAssembling }: {
                 <LegacyRows boards={overview.legacy} />
             </div>
             {boards.length > 0 && <div className="side-f">
-                <div className="muted" style={{ fontSize: 12 }}>{n ? `Выбрано ${n} · мастер ${master}` : 'Отметьте платы будущего изделия'}</div>
-                <button className="btn btn--acc btn--wide" disabled={!n} onClick={() => setAssemble(true)}>Собрать изделие{n ? ` из ${n} ${n === 1 ? 'платы' : 'плат'}` : ''}</button>
+                <div className="muted" style={{ fontSize: 12 }}>{!n ? 'Отметьте платы будущего изделия' : hasMaster ? `Выбрано ${n} · мастер ${master}` : 'Мастер недоступен. Выберите мастера заново.'}</div>
+                <button className="btn btn--acc btn--wide" disabled={!hasMaster} onClick={() => setAssemble(true)}>Собрать изделие{n ? ` из ${n} ${n === 1 ? 'платы' : 'плат'}` : ''}</button>
             </div>}
         </div>
     </div>
@@ -124,7 +125,8 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
         return () => window.clearTimeout(timer);
     }, [step, setIp, addresses, prefix, gateway]);
     const addressesBad = setIp && Object.keys(errors).length > 0;
-    const moved = ips.filter(ip => addresses[ip] !== ip);
+    const rows = masterFirst(boards, master);
+    const moved = rows.map(b => b.ip).filter(ip => addresses[ip] !== ip);
 
     const start = async () => {
         setError(null);
@@ -171,7 +173,7 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
         </div>)}</div>}
         {error && <Banner kind="err" icon="x">{error}</Banner>}
         {step === 0 && <>
-            <table className="tab tab--c"><tbody>{boards.map(b => <tr key={b.ip}>
+            <table className="tab tab--c"><tbody>{rows.map(b => <tr key={b.ip}>
                 <td className="nm">{b.ip}</td><td>{boardLine(b)}</td>
                 <td><span className="badge-role">{b.ip === master ? <><b>мастер</b>{masterOnly ? '' : ' + исполнитель'}</> : 'исполнитель'}</span></td>
                 <td className="r"><BlinkButton ip={b.ip} label /></td></tr>)}</tbody></table>
@@ -199,7 +201,7 @@ function AssembleDialog({ boards, master, usb, onClose, onDone }: {
             <button className={`sw ${setIp ? 'is-on' : ''}`} onClick={() => setSetIp(v => !v)}><i />Задать постоянные адреса после сборки</button>
             {setIp && <div className="card" style={{ marginTop: 10 }}>
                 <table className="tab tab--c"><thead><tr><th>Плата</th><th>Роль</th><th>Сейчас</th><th>Новый адрес</th><th /></tr></thead><tbody>
-                    {ips.map(ip => <tr key={ip}><td className="nm">{ip}</td><td>{roles[ip]}</td><td className="src">{ip}</td>
+                    {rows.map(({ ip }) => <tr key={ip}><td className="nm">{ip}</td><td>{roles[ip]}</td><td className="src">{ip}</td>
                         <td><input className={`inp ${errors[ip] ? 'is-err' : ''}`} value={addresses[ip] || ''}
                             onChange={e => setAddresses({ ...addresses, [ip]: e.target.value.trim() })} /></td>
                         <td style={{ color: 'var(--err)', fontSize: 12 }}>{errors[ip] || ''}</td></tr>)}

@@ -66,14 +66,24 @@ def tcp_open(ip: str, port: int = 22, timeout: float = 0.8) -> bool:
 NETPLAN = '/etc/netplan/01-varan-static.yaml'
 
 
-def uses_netplan(board: Board) -> bool:
-    return board.run("test -f /etc/netplan/10-dhcp-all-interfaces.yaml && systemctl is-active --quiet systemd-networkd && echo netplan",
-                     sudo=True, check=False).strip() == "netplan"
+def network_backend(board: Board) -> str:
+    # Имя YAML зависит от выпуска Armbian. В stderr sudo могут быть предупреждения.
+    output = board.run("""
+if command -v nmcli >/dev/null && systemctl is-active --quiet NetworkManager; then
+    echo nmcli
+elif command -v netplan >/dev/null && systemctl is-active --quiet systemd-networkd; then
+    echo netplan
+fi""", sudo=True, check=False)
+    return next((line.strip() for line in output.splitlines() if line.strip() in ('nmcli', 'netplan')), '')
 
 
 def _connection(board: Board) -> tuple[str | None, str]:
     # Armbian Minimal использует networkd. Привязываем настройку к интерфейсу текущего IP.
-    if uses_netplan(board):
+    backend = network_backend(board)
+    if not backend:
+        raise Fail(f'Плата {board.ip}: не найдены активный NetworkManager с nmcli или systemd-networkd с Netplan. '
+                   'Проверьте сетевую службу на плате. Адреса не изменены.')
+    if backend == 'netplan':
         for row in board.run('ip -o -4 addr show scope global').splitlines():
             fields = row.split()
             if len(fields) >= 4 and fields[3].split('/')[0] == board.ip:
