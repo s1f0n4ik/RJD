@@ -1,0 +1,76 @@
+/* Только мобильное представление. Основное движение обозначает направление перехода. */
+@media (max-width:800px) and (prefers-reduced-motion:no-preference){
+ .shell{--move:230ms var(--ease-out);--tap:115ms var(--ease-out)}
+ .shell .mobile{position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-inline:0}
+ .shell .mobile .active:before{display:none}
+ .shell .mobile::before{content:'';position:absolute;inset:0 auto auto 5%;width:10%;height:3px;border-radius:0 0 4px 4px;background:var(--acc);transform:translateX(calc(var(--active-tab)*200%));transition:transform 270ms var(--ease-out)}
+ .shell .mobile>*{transition:color var(--move),scale var(--tap)}
+ .mobile .active svg{animation:tab-focus 260ms var(--ease-out)}
+ .mobile .badge,.fm .badge{animation:tab-focus .2s var(--ease-out)}
+ .shell :is(button,a,.sm-chip,.sm-fi,.ph-shot,.sm-link-btn),.ph-sheet button,.modal button{transition:var(--tr-ui),scale 120ms var(--ease-out);-webkit-tap-highlight-color:transparent}
+ .shell :is(button:not(:disabled),a):active,.ph-sheet button:not(:disabled):active,.modal button:not(:disabled):active{scale:.965}
+ .shell :is(.ph-row,.au article) button:active{scale:.985}
+ .shell :is(.ph-tool,.mobile a,.mobile button,.icon-btn):active{scale:.89}
+ .shell :is(.ph-bar input,.au-scroll>.inp,.sm-net-in){animation:field-in .18s var(--ease-out)}
+ .shell .fm{animation:motion-fade 175ms ease-out}
+ .shell .fm-A section{animation:panel-right 270ms var(--ease-out)}
+ body.ui-new .ph-sheet[open]{animation:panel-up 260ms var(--ease-out)}
+ .ph-sheet[open]::backdrop{animation:motion-fade 190ms ease-out}
+ .shell .fm.leaving,.ph-sheet.leaving[open]::backdrop{animation:leave-fade 175ms ease-in both}
+ .shell .fm-A.leaving section{animation:leave-right 175ms var(--ease-in) both}
+ body.ui-new .ph-sheet.leaving[open]{animation:leave-down 175ms var(--ease-in) both}
+ .ph-sheet.leaving>section,.fm.leaving>section{pointer-events:none}
+ .shell .fm a{animation:field-in .21s var(--ease-out) backwards}
+ .fm a:nth-child(2){animation-delay:24ms}.fm a:nth-child(3){animation-delay:46ms}.fm a:nth-child(4){animation-delay:62ms}
+ .shell :is(.ph-group,.au-current,.sm-attn,.sm-cgrid>.sm-cp,.sm-hero,.sm-net-bar,.sm-cpage>.sm-cp,.empty){animation:rise .23s var(--ease-out) backwards}
+ .shell .ph-group:nth-child(2){animation-delay:35ms}.shell .ph-group:nth-child(3){animation-delay:65ms}
+ .ph-row,.au article,.ph-shot,.ph-classes button,.ph-reported[open] .sm-dg,.sm-tabs~.sm-cgrid,.sm-tabs~.sm-cp{animation:rise .2s var(--ease-out) backwards}
+ :is(.ph-row,.au article,.ph-entry):nth-child(2) {--delay:20ms}
+ :is(.ph-row,.au article,.ph-entry):nth-child(3) {--delay:40ms}
+ :is(.ph-row,.au article,.ph-entry):nth-child(4) {--delay:55ms}
+ .ph-row,.au article,.ph-shot{animation-delay:var(--delay,0ms)}
+ .ph-pic img,.ph-full img,.sm-frame{animation:motion-fade .24s ease-out;transition:scale .22s var(--ease-out)}
+ .ph-shot:active img,.ph-full:active img{scale:1.04}
+ .sm-frame-rect,.ph-full i{animation:motion-fade .2s .08s backwards}
+ .sm-hero .ph-fold{display:grid;grid-template-rows:1fr;opacity:1;transition:grid-template-rows var(--move),opacity 180ms ease}
+ .sm-hero .ph-fold[aria-hidden=true]{grid-template-rows:0fr;opacity:0}
+ .ph-fold>div{min-height:0;overflow:hidden}
+ .shell .sm-hero .ph-fold .sm-stats{display:grid}.shell .sm-hero .ph-fold .sm-chips{display:flex}
+ .ph-summary svg,.sm-tabs .sub,.ph-body select{transition:var(--tr-ui),transform 230ms var(--ease-out)}
+ .shell .sw i::after,.ph-sheet .sw i::after,.modal .sw i::after{left:2px;right:auto;transition:transform .21s var(--ease-out),background .18s ease}
+ .shell .sw.is-on i::after,.ph-sheet .sw.is-on i::after,.modal .sw.is-on i::after{transform:translateX(15px)}
+ .shell .bar>i,.ph-sheet .bar>i{transition:width .38s var(--ease-out),background .18s ease}
+ .au-current .bar>i{animation:progress-in .45s var(--ease-out);transform-origin:left}
+ .au-name .sm-ok,.au-name .sm-acc,.ph-group h2 small,.au article>.btn,.sm-rq-dup{animation:motion-fade .32s ease-out}
+ .shell .ph-row time,.shell .ph-row strong,.shell .au-name small span,.shell .sm-link{transition:color .22s ease,background-color .22s ease,box-shadow .22s ease}
+ .shell .sm-drawer{animation:panel-up .24s var(--ease-out)}
+ .shell .sm-pop{animation:rise .17s var(--ease-out)}
+}
+@media (max-width:800px) and (prefers-reduced-motion:reduce){
+ body.ui-new *,body.ui-new *::before,body.ui-new *::after,body.ui-new dialog::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+@keyframes rise{from{opacity:0;translate:0 7px}}
+@keyframes motion-fade{from{opacity:0}}
+@keyframes field-in{from{opacity:0;translate:9px 0}}
+@keyframes tab-focus{0%{scale:.9}55%{scale:1.12}100%{scale:1}}
+@keyframes panel-right{from{translate:100% 0}}
+@keyframes panel-up{from{translate:0 100%}}
+@keyframes leave-right{to{translate:100% 0}}
+@keyframes leave-down{to{translate:0 100%}}
+@keyframes leave-fade{to{opacity:0}}
+@keyframes progress-in{from{transform:scaleX(0)}}
+@media(max-width:800px) and (prefers-reduced-motion:no-preference){
+    /* Снимки ограничены рабочей областью. Нижняя навигация остаётся живой. */
+    html[data-paging]{view-transition-name:none;--page-shift:100%;--page-time:325ms;--page-ease:cubic-bezier(.25,.78,.26,1)}
+    html[data-paging=prev]{--page-shift:-100%}
+    html[data-paging] .shell .stage{view-transition-name:fleet-page;background:var(--bg)}
+    html[data-paging] .mobile::before{transition:transform var(--page-time) var(--page-ease)}
+    html[data-paging] .stage :is(.ph-group,.ph-row,.ph-shot,.ph-pic img,.au article,.au-current,.sm-cp){animation-duration:0s;animation-delay:0s}
+    html[data-paging]::view-transition{pointer-events:none}
+    html[data-paging]::view-transition-group(fleet-page){overflow:hidden;animation:none}
+    html[data-paging]::view-transition-image-pair(fleet-page){isolation:isolate;overflow:hidden}
+    html[data-paging]::view-transition-old(fleet-page),html[data-paging]::view-transition-new(fleet-page){mix-blend-mode:normal;animation:page-out var(--page-time) var(--page-ease) both}
+    html[data-paging]::view-transition-new(fleet-page){animation-name:page-in}
+}
+@keyframes page-in{from{transform:translateX(var(--page-shift))}to{transform:translateX(0)}}
+@keyframes page-out{from{transform:translateX(0)}to{transform:translateX(calc(-1 * var(--page-shift)))}}

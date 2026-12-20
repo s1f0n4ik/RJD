@@ -9,6 +9,7 @@ import { API, api, ApiError, uploadFile } from '../api';
 import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
+import { usePhone, useSmallScreen } from '../mobile/Phone';
 import { usePortal } from '../portal-state';
 import { CARD_LABELS, compareReleases, crd, date, deliveryText, dur, FRAME_SIZE_TEXT, isProgress, percent, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, versionText, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
 import { FrameModal, FrameThumb } from './Detections';
@@ -441,7 +442,7 @@ function ReleasePanel({ m }: { m: Machine }) {
     const d = m.api.delivery?.release;
     const offer = m.api.release;
     const v = m.api.version;
-    const prev = v?.prev ?? null;
+    const prev = useSmallScreen() ? null : v?.prev ?? null;
     const auto = !!m.api.auto_update;
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
     const newer = offer && compareReleases(m.ver, offer.tag) < 0 ? offer : null;
@@ -717,7 +718,14 @@ const SLOT_PANEL: Record<SlotKey, string> = { boards: 'sec-hw', video: 'sec-hw',
 
 // ── Паспорт: главное о машине одним взглядом ──
 
+function SummaryFold({ phone, expanded, children }: { phone: boolean; expanded: boolean; children: ReactNode }) {
+    if (!phone) return <>{children}</>;
+    return <div className="ph-fold" aria-hidden={!expanded}><div>{children}</div></div>;
+}
+
 function Hero({ m, onMenu, onSsh, onGo }: { m: Machine; onMenu: (el: HTMLElement) => void; onSsh: () => void; onGo: (key: SlotKey) => void }) {
+    const phone = usePhone();
+    const [expanded, expand] = useState(false);
     const { domain, reload } = useFleet();
     const toast = useToast();
     const open = useOpenMachine();
@@ -751,8 +759,12 @@ function Hero({ m, onMenu, onSsh, onGo }: { m: Machine; onMenu: (el: HTMLElement
                         <button className="icon-btn" aria-label="Ещё действия" aria-haspopup="menu" onClick={e => onMenu(e.currentTarget)}><Icon name="dots" size={16} /></button>
                     </div>
                 </div>
-                <p className="sm-hero-sub">{[m.org, machineAddress(m, domain)].filter(Boolean).join(' · ')}</p>
+                {phone ? <button className="ph-summary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+                    {m.org && `${m.org} · `}Сводка <Icon name="chev" size={14} /></button>
+                    : <p className="sm-hero-sub">{[m.org, machineAddress(m, domain)].filter(Boolean).join(' · ')}</p>}
             </div>
+            <SummaryFold phone={phone} expanded={expanded}>
+            {phone && <p className="sm-hero-sub">{machineAddress(m, domain)}</p>}
             <dl className="sm-stats">
                 <div><dt>Положение</dt><dd className="num">{pos ? `${crd(pos.lat)}, ${crd(pos.lon)}` : 'нет'}</dd>
                     <small className={!pos || pos.stale ? 'is-warn' : ''}>{!pos ? note || 'координаты не приходили' : pos.age == null ? 'время точки неизвестно' : `точка ${dur(pos.age)} назад`}</small></div>
@@ -765,12 +777,13 @@ function Hero({ m, onMenu, onSsh, onGo }: { m: Machine; onMenu: (el: HTMLElement
                 {garland(m).map(x => {
                     const tip = `${x.title}\n${(why ?? x.lines).join('\n')}`;
                     return (
-                        <button key={x.key} className={`sm-chip${!why && x.tone ? ` is-${x.tone}` : ''}`} data-tip={tip} aria-label={tip.replace(/\n/g, '. ')} onClick={() => onGo(x.key)}>
+                        <button key={x.key} tabIndex={phone && !expanded ? -1 : 0} className={`sm-chip${!why && x.tone ? ` is-${x.tone}` : ''}`} data-tip={tip} aria-label={tip.replace(/\n/g, '. ')} onClick={() => onGo(x.key)}>
                             <span className="orb"><Icon name={x.icon} size={12} /></span>{x.title}<span className="v">{why ? '—' : x.short}</span>
                         </button>
                     );
                 })}
             </div>
+            </SummaryFold>
         </section>
     );
 }
@@ -814,6 +827,8 @@ function Attention({ m, failedOpen, onGo }: { m: Machine; failedOpen: boolean; o
 export function Card() {
     const { machines, loaded, error, stale, updatedAt, reload } = useFleet();
     const params = useParams();
+    const phone = usePhone();
+    const small = useSmallScreen();
     const [search, setSearch] = useSearchParams();
     const navigate = useNavigate();
     const toast = useToast();
@@ -868,17 +883,18 @@ export function Card() {
                                 <button className="btn btn--sm" onClick={() => void reload()}>Повторить</button>
                             </div>
                         ) : null}
+                        {phone && <button className="ph-back" onClick={() => navigate('/machines')}><Icon name="chev" size={14} />Машины</button>}
                         <Hero m={m} onMenu={setMenu} onSsh={() => setSearch({ ssh: '1' }, { replace: true })} onGo={go} />
                         <Attention m={m} failedOpen={failedOpen} onGo={go} />
                         <nav className="subnav sm-tabs" role="tablist">
                             {TABS.map(([key, label]) => (
                                 <button key={key} role="tab" aria-selected={tab === key} className={`sub${tab === key ? ' is-on' : ''}`} onClick={() => setTab(key)}>
-                                    {label}{mark(key) ? <i className={`sm-tab-dot is-${mark(key)}`} /> : null}
+                                    {phone ? { state: 'Обзор', soft: 'ПО', passport: 'Паспорт', log: 'Журнал' }[key] : label}{mark(key) ? <i className={`sm-tab-dot is-${mark(key)}`} /> : null}
                                 </button>
                             ))}
                         </nav>
                         {tab === 'state' ? <StateTab m={m} />
-                            : tab === 'soft' ? <div className="sm-cgrid is-2"><ReleasePanel m={m} /><ProfilePanel m={m} /><DirectStrip m={m} /></div>
+                            : tab === 'soft' ? <div className="sm-cgrid is-2"><ReleasePanel m={m} /><ProfilePanel m={m} />{!small && <DirectStrip m={m} />}</div>
                                 : tab === 'passport' ? <PassportTab m={m} onEdit={() => setSearch({ edit: '1' }, { replace: true })} />
                                     : <LogTab m={m} log={log} />}
                     </div>

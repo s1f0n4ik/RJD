@@ -9,20 +9,23 @@ import { useFleet } from '../fleet';
 import { crd, date, frameUrl, plural, sizeText, type FleetDetection, type FramesStorage } from '../model';
 import { machineTitle } from './garland';
 import { useAlive } from './parts';
+import { ClassMenu } from './ClassMenu';
+import { usePhone } from '../mobile/Phone';
+import { PhoneJournal } from '../mobile/PhoneJournal';
 
 // Журнал парка (C3, ADR 0010): закрытые обнаружения всех машин, новые сверху. Картинка записи (C6) — главный кадр, его
 // присылает машина; рамку рисует машина или, если картинка пришла без неё, портал; по миниатюре — крупно, по строке — карточка машины
 const PAGE = 100;
 const REFRESH_MS = 30_000;
 const DAY = 86_400_000;
-const PERIODS = [
+export const PERIODS = [
     { value: '1', label: 'за сутки' }, { value: '7', label: 'за неделю' }, { value: '30', label: 'за месяц' }, { value: '', label: 'за всё время' },
 ];
 export const VERDICT: Record<string, { text: string; cls: string }> = {
     unverified: { text: 'не проверено', cls: 'muted' }, true: { text: 'подтверждено', cls: 'sm-ok' }, false: { text: 'ложное', cls: 'sm-warn' },
 };
 
-interface Page { items: FleetDetection[]; total: number; classes: string[]; zones: string[]; days: number }
+export interface Page { items: FleetDetection[]; total: number; classes: string[]; zones: string[]; days: number }
 
 export function detectionTime(d: FleetDetection): string {
     const end = d.ended_at && d.ended_at - d.started_at >= 1000 ? `, ${Math.round((d.ended_at - d.started_at) / 1000)} с` : '';
@@ -66,15 +69,23 @@ function FrameBoxLayer({ d }: { d: FleetDetection }) {
 // Картинка записи (C6): миниатюра открывает крупную, а не карточку машины; без картинки — место пустое
 export function FrameThumb({ d, onOpen }: { d: FleetDetection; onOpen: (d: FleetDetection) => void }) {
     const [missing, setMissing] = useState(false);
-    const [size, setSize] = useState<[number, number] | null>(null);
     if (!d.frame || missing) return <span className="sm-thumb is-empty" aria-hidden="true"><Icon name="img" size={14} /></span>;
     return (
         <button type="button" className="sm-thumb" aria-label="Открыть картинку" onClick={e => { e.stopPropagation(); onOpen(d); }}>
-            <img src={frameUrl(d, true)} alt="" loading="lazy" onError={() => setMissing(true)}
-                onLoad={e => setSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} />
-            <ThumbBox d={d} size={size} />
+            <FrameImage d={d} onMissing={() => setMissing(true)} />
         </button>
     );
+}
+
+export function FrameImage({ d, onMissing }: { d: FleetDetection; onMissing?: () => void }) {
+    const [size, setSize] = useState<[number, number] | null>(null);
+    const [missing, setMissing] = useState(false);
+    if (!d.frame || missing) return <Icon name="img" size={24} />;
+    return <>
+        <img src={frameUrl(d, true)} alt="" loading="lazy" onError={() => { setMissing(true); onMissing?.(); }}
+            onLoad={e => setSize([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} />
+        <ThumbBox d={d} size={size} />
+    </>;
 }
 
 export function FrameModal({ d, onClose }: { d: FleetDetection; onClose: () => void }) {
@@ -135,8 +146,8 @@ function StorageModal({ storage, onClose, onDone }: { storage: FramesStorage; on
 
 
 // Сводка вверху журнала: обнаружения парка за сутки (из снимков машин), за выбранный период, классы — быстрый фильтр, хранилище
-function Summary({ page, period, cls, onClass, storage, onStorage }:
-    { page: Page | null; period: string; cls: string; onClass: (c: string) => void; storage: FramesStorage | null; onStorage: () => void }) {
+function Summary({ page, period, storage, onStorage }:
+    { page: Page | null; period: string; storage: FramesStorage | null; onStorage: () => void }) {
     const { machines } = useFleet();
     const day = machines.reduce((sum, m) => sum + (m.det.day ?? 0), 0);
     const last = machines.flatMap(m => m.det.last).sort((a, b) => b.at - a.at)[0];
@@ -145,11 +156,7 @@ function Summary({ page, period, cls, onClass, storage, onStorage }:
         <section className="sm-dsum">
             <div className="sm-big"><small>За сутки</small><b>{day}</b><span>{last ? `последнее ${last.t}` : 'по снимкам машин'}</span></div>
             <div className="sm-big"><small>{PERIODS.find(p => p.value === period)?.label.replace(/^за /, 'За ') ?? 'За период'}</small><b>{page ? page.total : '—'}</b><span>в журнале сервера</span></div>
-            <div className="sm-dcls">
-                {(page?.classes ?? []).map(c => (
-                    <button key={c} className={`tag${cls === c ? ' is-acc' : ''}`} onClick={() => onClass(cls === c ? '' : c)}>{c}</button>
-                ))}
-            </div>
+            <span className="sumgap" />
             {storage ? (
                 <div className="sm-dstore">
                     <div className="row"><Icon name="img" size={14} />Картинки журнала
@@ -214,11 +221,22 @@ export function Detections() {
     }, [load]);
     const items = page?.items ?? null;
     const option = (list: string[] | undefined, all: string) => [{ value: '', label: all }, ...(list ?? []).map(v => ({ value: v, label: v }))];
+    const phone = usePhone();
+    const dialogs = <>
+        {open && <FrameModal d={open} onClose={() => setOpen(null)} />}
+        {editing && storage && <StorageModal storage={storage} onClose={() => setEditing(false)}
+            onDone={next => { setStorage(next); setEditing(false); }} />}
+    </>;
+    if (phone) return <>
+        <PhoneJournal {...{ page, period, setPeriod, machine, setMachine, cls, setCls, zone, setZone, storage, failed, more, load }}
+            open={setOpen} edit={setEditing} />
+        {dialogs}
+    </>;
     return (
         <section className="screen">
             <div className="sm-scroll">
                 <div className="sm-cpage">
-                    <Summary page={page} period={period} cls={cls} onClass={setCls} storage={storage} onStorage={() => setEditing(true)} />
+                    <Summary page={page} period={period} storage={storage} onStorage={() => setEditing(true)} />
                     <div className="sm-dfilters">
                         <div className="seg" role="group" aria-label="Период">
                             {PERIODS.map(p => (
@@ -228,15 +246,13 @@ export function Detections() {
                         </div>
                         <Select value={machine} onChange={setMachine} className="sm-audit-sel"
                             options={[{ value: '', label: 'Все машины' }, ...machines.map(m => ({ value: String(m.id), label: machineTitle(m) }))]} />
-                        <Select value={cls} onChange={setCls} className="sm-audit-sel" options={option(page?.classes, 'Все классы')} />
+                        <ClassMenu value={cls} select={setCls} options={page?.classes ?? []} />
                         <Select value={zone} onChange={setZone} className="sm-audit-sel" options={option(page?.zones, 'Все зоны')} />
                         <span className="spacer" />
                         {failed ? <button className="btn btn--sm btn--ghost sm-warn" onClick={() => void load()}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
                         {page ? <span className="sm-count">{page.total} {plural(page.total, 'запись', 'записи', 'записей')}</span> : null}
                     </div>
-                    <section className="sm-cp">
-                        <div className="sm-cp-h"><h3>Журнал</h3><span className="end">обновляется сам</span></div>
-                        <p className="sm-cp-d">Закрытые обнаружения всех машин, новые сверху. Строка открывает карточку машины, кадр — крупно.</p>
+                    <section className="journal" aria-label="Журнал обнаружений">
                         <div className="sm-cp-b sm-dlist">
                             {items === null ? (failed ? <span className="muted">Журнал не загрузился</span> : <div className="skel" style={{ width: '70%' }} />)
                                 : !items.length ? <span className="muted">Обнаружений нет. Машины присылают закрытые обнаружения сами; сервер хранит их {page?.days ?? 365} дней.</span>
@@ -264,9 +280,7 @@ export function Detections() {
                     </section>
                 </div>
             </div>
-            {open ? <FrameModal d={open} onClose={() => setOpen(null)} /> : null}
-            {editing && storage ? <StorageModal storage={storage} onClose={() => setEditing(false)}
-                onDone={next => { setStorage(next); setEditing(false); }} /> : null}
+            {dialogs}
         </section>
     );
 }

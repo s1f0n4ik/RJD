@@ -77,6 +77,48 @@ def new_machine(fleet: Fleet, fp: str, serial: str, host: str) -> tuple[Conn, in
     return item, machine["id"]
 
 
+def expiry_case(root: Path) -> None:
+    from unittest.mock import patch
+
+    db = Database(root / "expiry.db")
+    db.migrate()
+    fleet = Fleet(db, [])
+    start = now_ms()
+    with patch.object(fleet_module, "now_ms", return_value=start) as clock:
+        live = conn("live")
+        fleet.connected(live, "key")
+        for fp in ("wait", "rejected", "back"):
+            item = conn(fp)
+            item.last_beat_ms = start
+            fleet.connected(item, "key")
+            if fp != "wait":
+                fleet.reject(item.request_id, ADMIN, fp)
+            else:
+                fleet.disconnected(item)
+        rows = fleet.requests()
+        assert rows[0]["online"] and rows[0]["expires_at"] is None
+        deadline = start + 72 * 3_600_000
+        assert rows[1]["expires_at"] == deadline
+        clock.return_value = deadline
+        fleet.expire()
+        assert len(fleet.requests()) == 4
+        clock.return_value += 1
+        expect(404, fleet.accept, rows[-1]["id"], ADMIN, "wait", "", "", "stale")
+        fresh = conn("back")
+        fresh.last_beat_ms = clock.return_value
+        assert fleet.connected(fresh, "key")["state"] == "wait" and fresh.request_id != item.request_id
+        fleet.expire()
+        assert {r["key_fp"] for r in db.query("SELECT key_fp FROM requests")} == {"live", "back"}
+        fleet.reject(fresh.request_id, ADMIN, "back")
+        clock.return_value += 600_000
+        assert fleet.connected(conn("back"), "key")["state"] == "disabled"
+        denied = next(row for row in fleet.requests() if row["key_fp"] == "back")
+        assert not denied["online"] and denied["expires_at"] == clock.return_value + 72 * 3_600_000
+        fleet.delete_request(fresh.request_id, ADMIN, "back", "rejected")
+        assert fleet.connected(conn("back"), "key")["state"] == "wait"
+    db.close()
+
+
 def fleet_cases(root: Path) -> None:
     db = Database(root / "fleet.db")
     db.migrate()
@@ -465,6 +507,7 @@ def migration_case(root: Path) -> None:
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="fleet-check-", ignore_cleanup_errors=True) as folder:
         root = Path(folder)
+        expiry_case(root)
         fleet_cases(root)
         b3_cases(root)
         migration_case(root)

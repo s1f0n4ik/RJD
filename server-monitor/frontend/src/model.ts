@@ -227,6 +227,7 @@ export interface ApiRequest {
     first_seen_at: number;
     last_seen_at: number;
     state: 'wait' | 'rejected';
+    expires_at?: number | null;
     online: boolean;
     suggested_host: string;
     match: { id: number; name: string } | null;
@@ -270,7 +271,7 @@ export function dur(ms: number): string {
     if (ms < MIN) return `${Math.max(0, Math.round(ms / SEC))} с`;
     if (ms < HOUR) return `${Math.round(ms / MIN)} мин`;
     if (ms < DAY) { const h = Math.floor(ms / HOUR), m = Math.round((ms % HOUR) / MIN); return m ? `${h} ч ${m} мин` : `${h} ч`; }
-    const d = Math.floor(ms / DAY), h = Math.round((ms % DAY) / HOUR);
+    const d = Math.floor(ms / DAY), h = Math.floor((ms % DAY) / HOUR);
     return h ? `${d} сут ${h} ч` : `${d} сут`;
 }
 export const crd = (v: number) => v.toFixed(5);

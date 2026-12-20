@@ -7,6 +7,7 @@ import { emptyFilters, visible } from '../filters';
 import { versionText, when, type Machine } from '../model';
 import { artFor, garland, LINK_TIP, LinkText, Title, unknownWhy } from './garland';
 import { MachineMenu, SearchBar } from './parts';
+import { PhoneFleet, usePhone } from '../mobile/Phone';
 
 function Garland({ m }: { m: Machine }) {
     const why = unknownWhy(m);
@@ -27,7 +28,8 @@ function Garland({ m }: { m: Machine }) {
 function Tile({ m, onMenu }: { m: Machine; onMenu: (m: Machine, el: HTMLElement) => void }) {
     const navigate = useNavigate();
     const card = () => navigate(`/machines/${m.id}`);
-    const cls = m.state === 'disabled' ? ' is-dis' : m.state === 'off' ? ' is-off' : '';
+    const fault = m.state === 'on' && m.problems.find(p => p.tone === 'err');
+    const cls = m.state === 'disabled' ? ' is-dis' : m.state === 'off' ? ' is-off' : fault ? ' critical' : ' online';
     return (
         // Двойной клик и Enter — большая карточка машины; кнопки и огоньки внутри плитки её не открывают
         <article className={`sm-tile${cls}`} data-card={m.id} tabIndex={0} aria-label={m.name}
@@ -46,6 +48,7 @@ function Tile({ m, onMenu }: { m: Machine; onMenu: (m: Machine, el: HTMLElement)
                 <div><dt>Версия</dt><dd><span className="num" title={m.ver}>{m.ver ? versionText(m.ver, m.api.version?.number) : '—'}</span></dd></div>
             </dl>
             <Garland m={m} />
+            {fault && <span className="fault" title={fault.t}><Icon name="warn" size={14} /><span>{fault.t}</span></span>}
         </article>
     );
 }
@@ -87,6 +90,8 @@ export function Machines() {
     const navigate = useNavigate();
     const [menu, setMenu] = useState<{ m: Machine; el: HTMLElement } | null>(null);
     const list = visible(filters, machines);
+    const phone = usePhone();
+    const onMenu = (m: Machine, el: HTMLElement) => setMenu({ m, el });
     const box = useRef<HTMLDivElement>(null);
     useFlip(box, list.map(m => m.id).join(','));
     const waiting = requests.filter(r => r.state === 'wait').length;
@@ -108,7 +113,8 @@ export function Machines() {
             <button className="btn" onClick={() => setFilters(() => emptyFilters())}>Сбросить фильтр и поиск</button>
         </div>
     );
-    else body = <div className="sm-grid">{list.map(m => <Tile key={m.id} m={m} onMenu={(mm, el) => setMenu({ m: mm, el })} />)}</div>;
+    else if (phone) body = <PhoneFleet list={list} onMenu={onMenu} />;
+    else body = <div className="sm-grid">{list.map(m => <Tile key={m.id} m={m} onMenu={onMenu} />)}</div>;
     return (
         // Своя парящая шапка: поиск, фильтр, счётчики и переход на карту
         <section className="screen">

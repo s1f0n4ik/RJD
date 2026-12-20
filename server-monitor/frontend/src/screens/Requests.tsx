@@ -6,6 +6,8 @@ import { api, ApiError } from '../api';
 import { useFleet } from '../fleet';
 import { crd, DAY, dotTone, dur, plural, profileText, when, type ApiRequest, type AuditItem, type Machine } from '../model';
 import { artOf } from './garland';
+import { PhoneRequests, usePhone } from '../mobile/Phone';
+import { Expiry } from './requestTime';
 import { CloseButton, Drawer, useAlive, useSerialLoad } from './parts';
 
 const ago = (ms: number) => `${dur(Math.max(0, Date.now() - ms))} назад`;
@@ -39,6 +41,11 @@ function composition(r: ApiRequest) {
 }
 
 function Reported({ r }: { r: ApiRequest }) {
+    const body = <ReportBody r={r} />;
+    return usePhone() ? <details className="ph-reported"><summary>Данные машины</summary>{body}</details> : body;
+}
+
+function ReportBody({ r }: { r: ApiRequest }) {
     const id = r.identity;
     return (
         <>
@@ -175,7 +182,7 @@ function RequestTile({ r, sel, busy, canBind, onOpen, onReject }:
     const id = r.identity.machine;
     const p = r.identity.position;
     return (
-        <article className={`sm-rq${r.match ? ' is-dup' : ''}${sel ? ' is-sel' : ''}`}>
+        <article className={`sm-rq ${r.online ? 'online' : 'offline'}${r.match ? ' is-dup' : ''}${sel ? ' is-sel' : ''}`}>
             <i className="art" style={{ backgroundImage: `url(${artOf(id.series, r.identity.profile?.id)})` }} />
             <div className="sm-rq-h">
                 <span className="when"><i className={`sm-link ${r.online ? 'on' : 'off'}`} />{r.online ? 'на связи' : `была ${ago(r.last_seen_at)}`} · впервые {when(r.first_seen_at)}</span>
@@ -190,6 +197,7 @@ function RequestTile({ r, sel, busy, canBind, onOpen, onReject }:
             </dl>
             {r.match ? <div className="sm-rq-dup"><Icon name="warn" size={15} /><span>Карточка <b>«{r.match.name}»</b> с таким видом и номером уже есть.
                 Если машину переустановили — привяжите заявку к ней, ключ заменится.</span></div> : null}
+            <Expiry r={r} />
             <footer className="sm-rq-f">
                 {r.match ? <>
                     <button className="btn btn--sm btn--acc" onClick={() => onOpen('bind')}>Привязать к карточке</button>
@@ -216,6 +224,7 @@ export function Requests() {
     const [busy, setBusy] = useState<Set<number>>(new Set());
     // Карточка заведена или привязана: экран открывает её, если оператор всё ещё на нём
     const done = (machineId: number) => { if (screen.current) navigate(`/machines/${machineId}`); };
+    const phone = usePhone();
     const waiting = requests.filter(r => r.state === 'wait');
     const rejected = requests.filter(r => r.state === 'rejected');
     // Тревоги второго соединения ключа за сутки — с сервера отбором по виду и времени; одно чтение за раз, обновляются с парком
@@ -248,6 +257,11 @@ export function Requests() {
     useEffect(() => {
         if (open && requestsLoaded && !current) setOpen(null);
     }, [open, current, requestsLoaded]);
+    const tile = (r: ApiRequest, close?: () => void) => (
+        <RequestTile key={r.id} r={r} sel={open?.id === r.id} busy={busy.has(r.id)} canBind={!!machines.length}
+            onOpen={kind => { close?.(); setOpen({ id: r.id, key: r.key_fp, kind }); }}
+            onReject={() => { close?.(); void act(r, '/reject'); }} />
+    );
     const shownAlerts = alerts.filter(a => now - a.at < ALERT_MS);
     let body;
     if (!requestsLoaded) {
@@ -259,28 +273,26 @@ export function Requests() {
             <p>Машина появится здесь сама, когда её мастер подключится к серверу. На машине для этого ничего делать не нужно.</p>
         </div>
     );
+    else if (phone) body = <PhoneRequests waiting={waiting} rejected={rejected} render={tile}
+        restore={r => void act(r, '/restore')} remove={r => void act(r, '')} />;
     else body = (
         <>
             {waiting.length ? <>
-                <h2 className="sm-h2">Ждут карточки <span className="n">{waiting.length}</span><small>машины подключились сами — заведите карточку или привяжите к существующей</small></h2>
-                <div className="sm-rq-grid">
-                    {waiting.map(r => (
-                        <RequestTile key={r.id} r={r} sel={open?.id === r.id} busy={busy.has(r.id)} canBind={!!machines.length}
-                            onOpen={kind => setOpen({ id: r.id, key: r.key_fp, kind })} onReject={() => void act(r, '/reject')} />
-                    ))}
-                </div>
+                <h2 className="sm-h2">Ждут карточки <span className="n">{waiting.length}</span>
+                    <small>{waiting.filter(r => r.online).length} на связи · после 3 суток без связи заявки исчезают</small></h2>
+                <div className="sm-rq-grid">{waiting.map(r => tile(r))}</div>
             </> : null}
             {rejected.length ? (
                 <section className="sm-cp">
                     <div className="sm-cp-h"><h3>Отклонённые</h3><span className="end">{rejected.length}</span></div>
-                    <p className="sm-cp-d">Машине отвечают «доступ отключён». Заявку можно вернуть.</p>
+                    <p className="sm-cp-d">Машине отвечают «доступ отключён». После удаления следующее подключение создаст новую заявку.</p>
                     <div className="sm-cp-b">
                         <div className="sm-rq-list">
                             {rejected.map(r => (
                                 <div key={r.id}>
                                     <span><b>{r.name}</b><small>{machineLine(r)}</small></span>
                                     <span className="num" title={r.key_fp}>{r.key_fp.slice(0, 15)}…{r.key_fp.slice(-8)}<small>{r.ip}</small></span>
-                                    <span className="muted">{ago(r.last_seen_at)}</span>
+                                    <span className="muted">Нет связи · {ago(r.last_seen_at)}<Expiry r={r} /></span>
                                     <span className="acts">
                                         <button className="btn btn--sm" disabled={busy.has(r.id)} onClick={() => void act(r, '/restore')}>Вернуть в заявки</button>
                                         <button className="btn btn--sm btn--ghost" disabled={busy.has(r.id)} onClick={() => void act(r, '')}>Удалить</button>

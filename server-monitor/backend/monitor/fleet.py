@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 # Машина на связи, пока сигнал приходил за последние 45 с
 ONLINE_MS = 45_000
+REQUEST_TTL_MS = 3 * 86_400_000
 # Время последнего сигнала пишется в базу не чаще раза в минуту: после сбоя сервера «нет связи» считается от него
 SEEN_SAVE_MS = 60_000
 HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -438,10 +439,13 @@ class Fleet:
                 return {"t": "reject", "reason": "duplicate"}
             existing.close()
             self.disconnected(existing)
+        request = None
         with self.db.tx() as tx:
             tx.execute("INSERT OR IGNORE INTO keys(fingerprint, public_key, first_seen_at) VALUES(?, ?, ?)", (conn.fp, public_key_b64, now))
             machine = tx.execute("SELECT * FROM machines WHERE key_fp=?", (conn.fp,)).fetchone()
             if machine is None:
+                # Машина могла вернуться до очередного обхода или сразу после перезапуска сервера.
+                tx.execute("DELETE FROM requests WHERE key_fp=? AND last_seen_at<?", (conn.fp, now - REQUEST_TTL_MS))
                 request = tx.execute("SELECT * FROM requests WHERE key_fp=?", (conn.fp,)).fetchone()
                 if request is None:
                     conn.request_id = tx.execute(
@@ -450,13 +454,15 @@ class Fleet:
                 else:
                     conn.request_id = request["id"]
                     tx.execute("UPDATE requests SET ip=?, last_seen_at=? WHERE id=?", (conn.ip, now, request["id"]))
-                    if request["state"] == "rejected":
-                        return {"t": "welcome", "state": "disabled"}
             elif machine["state"] != "active":
                 return {"t": "welcome", "state": "disabled"}
             else:
                 conn.machine_id = machine["id"]
                 tx.execute("UPDATE machines SET last_seen_at=?, last_ip=? WHERE id=?", (now, conn.ip, machine["id"]))
+        if machine is None and request is not None and request["state"] == "rejected":
+            # Отказ остаётся в силе, а обратный отсчёт в портале начинается заново.
+            self.publish("requests")
+            return {"t": "welcome", "state": "disabled"}
         self.live[conn.fp] = conn
         self.publish("machines" if conn.machine_id else "requests")
         if conn.machine_id:
@@ -567,6 +573,15 @@ class Fleet:
                 logger.info("Agent %s is silent for %s s, closing", conn.fp, ONLINE_MS // 1000)
                 conn.close()
                 self.disconnected(conn)
+
+        cutoff = now_ms() - REQUEST_TTL_MS
+        # Последний сигнал пишется в базу с интервалом. Живое соединение важнее метки на диске.
+        expired = [(r['id'], cutoff) for r in self.db.query(
+            "SELECT id, key_fp FROM requests WHERE last_seen_at<?", (cutoff,)) if r['key_fp'] not in self.live]
+        if expired:
+            with self.db.tx() as tx:
+                tx.executemany("DELETE FROM requests WHERE id=? AND last_seen_at<?", expired)
+            self.publish("requests")
 
     # ── Карточка машины на сервере (C1, ADR 0009) ──
 
@@ -1110,7 +1125,10 @@ class Fleet:
             if machine["series"] and machine["serial"]:
                 cards[(machine["series"].lower(), machine["serial"].lower())] = {"id": row["id"], "name": display_name(identity, row["host_name"])}
         result = []
-        for row in self.db.query("SELECT * FROM requests ORDER BY last_seen_at DESC"):
+        now = now_ms()
+        for row in self.db.query("SELECT * FROM requests ORDER BY last_seen_at DESC, id DESC"):
+            if row["key_fp"] not in self.live and row["last_seen_at"] + REQUEST_TTL_MS < now:
+                continue
             if row["state"] == "rejected" and not include_rejected:
                 continue
             identity = load_identity(row["identity_json"])
@@ -1120,15 +1138,17 @@ class Fleet:
                 "id": row["id"], "key_fp": row["key_fp"], "identity": identity, "name": display_name(identity, row["host"]),
                 "host": row["host"], "tag": row["tag"], "ip": row["ip"], "first_seen_at": row["first_seen_at"],
                 "last_seen_at": row["last_seen_at"], "state": row["state"], "online": conn is not None,
+                "expires_at": None if conn else row["last_seen_at"] + REQUEST_TTL_MS,
                 "suggested_host": suggest_host(identity),
                 "match": cards.get((machine["series"].lower(), machine["serial"].lower())),
             })
+        result.sort(key=lambda r: not r["online"])
         return result
 
     def _request(self, tx, request_id: int, key_fp: Optional[str] = None, state: Optional[str] = None):
         # Форма портала могла устареть: заявка решена другим администратором или под тем же номером уже другой ключ
         row = tx.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
-        if not row:
+        if not row or (row["key_fp"] not in self.live and row["last_seen_at"] + REQUEST_TTL_MS < now_ms()):
             raise FleetError("Request not found", 404)
         if key_fp is not None and row["key_fp"] != key_fp:
             raise FleetError("Request belongs to another key", 409)

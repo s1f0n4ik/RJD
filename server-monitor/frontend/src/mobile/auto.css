@@ -1,0 +1,33 @@
+.stage:has(.au)>.sm-float{display:none}
+.au-head,.au-options,.au-label,.au-current>div:first-child,.au article{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.au-head{padding:10px 16px 8px}
+.au h1{font-size:clamp(18px,5.75vw,23px);font-weight:680;letter-spacing:-.65px}
+.au-head button,.au-options button,.au-label button{display:flex;align-items:center;min-height:44px;color:var(--acc);font-size:14px;font-weight:550}
+.au-scroll{overflow:auto;min-height:0;padding:0 16px 16px;flex:1}
+.au-current{border-radius:16px;background:var(--surface);padding:14px 16px 16px;border:1px solid var(--line);font-size:14px;font-weight:540}
+.au-current b{font-size:20px;color:var(--acc);font-weight:600}
+.au-current>span{display:block;color:var(--fg-2);font-size:12px;margin:6px 0 9px}
+.au-current .bar{width:100%;height:5px}
+.au-current .bar i{background:var(--ok)}
+.au-options{margin-top:12px;font-weight:600;font-size:15px}
+.au-options button{width:44px;justify-content:center;color:var(--fg-2)}
+.au-scroll .inp{width:100%;height:42px;font-size:16px}
+.au-label{color:var(--fg-2);font-size:12px;padding-right:6px;border-bottom:1px solid var(--line)}
+.au-label button{font-size:13px;margin-top:-6px}
+.au article{min-height:72px;border-bottom:1px solid var(--line)}
+.au .au-name{min-width:0;flex:1;text-align:left;display:grid;gap:4px;padding-block:12px}
+.au-name b{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:610}
+.au-name .sm-link{margin:0;width:7px;flex-basis:7px;height:7px}
+.au-name small{font-size:12px;color:var(--fg-2);padding-left:15px}
+.au article .sw{min-height:44px;min-width:44px;justify-content:center;gap:0;flex:none}
+.au article .btn{min-height:38px;font-size:12px;padding:0 10px}
+.au-settings p{font-size:14px;color:var(--fg-2)}
+.au-settings .sw{min-height:44px}
+.au .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:365px){.au-scroll{padding-inline:11px}
+.au-head{padding-inline:11px}
+.au article{gap:4px}
+.au-name b{font-size:13px}
+.au-name small{font-size:11px}
+.au article .btn{padding-inline:6px}
+}

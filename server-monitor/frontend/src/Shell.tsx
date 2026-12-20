@@ -5,6 +5,9 @@ import { ToastProvider, useToast } from '@rjd/app/Toast';
 import type { Admin } from './api';
 import { crumbsFor, PORTAL_NAV } from './nav';
 import { usePortal } from './portal-state';
+import { Menus } from './mobile/Menus';
+import { useSmallScreen } from './mobile/Phone';
+import { enterScreen } from './mobile/motion';
 
 interface ShellProps {
     admin: Admin;
@@ -56,6 +59,8 @@ export function Shell({ admin, onLogout }: ShellProps) {
     const indPlaced = useRef(false);
     const stageRef = useRef<HTMLDivElement>(null);
     const firstPath = useRef(true);
+    const priorPath = useRef(pathname);
+    const phone = useSmallScreen();
     const crumbs = crumbsFor(pathname, portal.crumb);
     // Прокрутка экрана ушла от верха — островки темнеют; на новом экране — снова у верха
     const [scrolled, setScrolled] = useState(false);
@@ -88,7 +93,9 @@ export function Shell({ admin, onLogout }: ShellProps) {
             return;
         }
         const screen = stageRef.current?.firstElementChild;
-        if (!screen || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const from = priorPath.current;
+        priorPath.current = pathname;
+        if (!screen || window.matchMedia('(prefers-reduced-motion: reduce)').matches || enterScreen(screen, from, pathname)) return;
         screen.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
             { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
     }, [pathname]);
@@ -100,6 +107,7 @@ export function Shell({ admin, onLogout }: ShellProps) {
         <ToastProvider>
             <div className={`shell${narrow ? ' is-narrow' : ''}`}>
                 <IconSprite />
+                {phone && <Menus admin={admin} initials={initials} badge={badge} logout={onLogout} />}
                 <nav className="rail" data-kind="portal" aria-label="Разделы сервера">
                     <div className="rail-head">
                         <button className="rail-burger" onClick={() => setNarrow(v => !v)} aria-label={narrow ? 'Развернуть панель' : 'Свернуть панель'}>

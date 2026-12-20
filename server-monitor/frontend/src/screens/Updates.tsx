@@ -8,6 +8,8 @@ import { Modal, Switch } from '@rjd/app/Modal';
 import { Select } from '@rjd/app/Select';
 import { useToast } from '@rjd/app/Toast';
 import { api, ApiError, uploadFile } from '../api';
+import { useSmallScreen } from '../mobile/Phone';
+import { AutoUpdate } from '../mobile/AutoUpdate';
 import { useFleet } from '../fleet';
 import { compareReleases, date, fileText, plural, shortVer, versionText, type ApiProfile, type ApiProfileRevision, type ApiRelease, type ApiReleaseFile, type Machine } from '../model';
 import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
@@ -347,6 +349,10 @@ function RevisionsModal({ profile, onClose, onChanged }: { profile: ApiProfile; 
 }
 
 export function Updates() {
+    return useSmallScreen() ? <AutoUpdate /> : <DesktopUpdates />;
+}
+
+function DesktopUpdates() {
     const { machines, updatedAt, loaded } = useFleet();
     const toast = useToast();
     const [bump, setBump] = useState(0);

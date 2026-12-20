@@ -11,6 +11,7 @@ import {
 } from '../filters';
 import { crd, dur, plural, versionText, type Machine } from '../model';
 import { usePortal } from '../portal-state';
+import { PhoneBar, usePhone } from '../mobile/Phone';
 
 const EASE = 'cubic-bezier(.2,.8,.2,1)';
 
@@ -359,11 +360,13 @@ function FilterMenu({ anchor, bar, onClose }: { anchor: HTMLElement; bar: HTMLEl
 }
 
 export function SearchBar({ kind, onSwitch }: { kind: 'cards' | 'map'; onSwitch: () => void }) {
+    const phone = usePhone();
     const { machines, filters, setFilters } = useFleet();
     const [open, setOpen] = useState(false);
     const barRef = useRef<HTMLDivElement>(null);
     const searchRef = useRef<HTMLLabelElement>(null);
     const { pills } = usePortal();
+    if (phone) return <PhoneBar Menu={FilterMenu} map={kind === 'map'} />;
     const n = activeGroups(filters);
     const shown = visible(filters, machines).length;
     // Шапка машин и карты: поиск и счётчики парят над плитками или картой двумя островками
