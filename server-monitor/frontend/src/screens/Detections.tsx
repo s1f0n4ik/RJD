@@ -10,6 +10,7 @@ import { crd, date, frameUrl, plural, sizeText, type FleetDetection, type Frames
 import { machineTitle } from './garland';
 import { useAlive } from './parts';
 import { ClassMenu } from './ClassMenu';
+import { Export } from './Export';
 import { usePhone } from '../mobile/Phone';
 import { PhoneJournal } from '../mobile/PhoneJournal';
 
@@ -251,6 +252,7 @@ export function Detections() {
                         <span className="spacer" />
                         {failed ? <button className="btn btn--sm btn--ghost sm-warn" onClick={() => void load()}><Icon name="warn" size={14} />Не обновился, повторить</button> : null}
                         {page ? <span className="sm-count">{page.total} {plural(page.total, 'запись', 'записи', 'записей')}</span> : null}
+                        <Export machine={machine} period={period} cls={cls} zone={zone} classes={page?.classes ?? []} zones={page?.zones ?? []} />
                     </div>
                     <section className="journal" aria-label="Журнал обнаружений">
                         <div className="sm-cp-b sm-dlist">

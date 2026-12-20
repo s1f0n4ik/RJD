@@ -1,5 +1,5 @@
 // Журнал действий: запись сервера коротко по-русски — что сделано; кто и с какой машиной показывают столбцы
-import type { AuditItem } from './model';
+import { plural, type AuditItem } from './model';
 
 const FIELDS: Record<string, string> = { org: 'организация', note: 'примечание', host_name: 'имя адреса', name: 'имя', password: 'пароль' };
 
@@ -66,6 +66,12 @@ export function auditText(a: AuditItem): string {
             : `снят потолок версии системы r${Number(d.revision) || '?'} профиля «${str(d.name)}»`;
         case 'profile_weights': return `заменены веса: профиль «${str(d.name)}» r${Number(d.revision) || '?'} из r${Number(d.source) || '?'} (${str(d.note)})`;
         case 'frames_storage': return `хранилище картинок журнала: ${str(d.dir)}, предел ${Number(d.limit_gb) ? `${Number(d.limit_gb)} ГБ` : 'не задан'}`;
+        case 'detections_export': {
+            const rows = Number(d.rows) || 0, frames = Number(d.frames) || 0;
+            const parts = [d.format !== 'jpg' && `${rows} ${plural(rows, 'запись', 'записи', 'записей')}`,
+                d.format !== 'csv' && `${frames} ${plural(frames, 'кадр', 'кадра', 'кадров')}`];
+            return `выгрузка журнала: ${parts.filter(Boolean).join(', ')}`;
+        }
         default: return a.action;
     }
 }

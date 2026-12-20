@@ -1,0 +1,78 @@
+/* Выгрузка журнала (C7): окно, поля, селекты, сегменты и переключатели — из дизайн-системы; здесь только раскладка окна,
+   список с галочками, кадр с разметкой, первые строки таблицы и состав файла */
+.ex-start{flex:none}
+
+/* Слева — какие записи, справа на более тёмной подложке — что окажется в файле */
+.modal.ex{height:min(88vh,740px);max-height:min(88vh,820px)}
+.ex-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);padding:0;overscroll-behavior:contain}
+.ex-body:focus{outline:none}
+.ex-col{display:flex;flex-direction:column;gap:14px;min-width:0;padding:18px}
+.ex-files{border-left:1px solid var(--line);background:var(--surface)}
+.ex-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;margin-bottom:-4px}
+.ex-head h4{font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-3)}
+.ex-head .tag{gap:5px}
+.ex .seg{width:100%}
+.ex .seg>button{flex:auto;padding:0 7px;white-space:nowrap}
+.ex-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px}
+.ex .sm-f .uisel-btn{height:36px;font-size:13px}
+.ex .sm-f .inp{font-size:12.5px}
+.ex-n{font:600 11px/16px var(--mono);color:var(--acc);background:var(--acc-bg);border-radius:5px;padding:0 5px}
+.ex-range{display:flex;align-items:center;gap:6px;color:var(--fg-3)}
+.ex .ex-range .inp{flex:1 1 0;min-width:0;text-align:center;font-family:var(--mono)}
+.ex-range .unit{width:auto;flex:none}
+.ex .ex-note{margin-top:-6px}
+
+/* Галочки — как в списке классов журнала приложения */
+.ex-chk{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--fg-2);cursor:pointer}
+.ex-chk input{appearance:none;width:15px;height:15px;flex:0 0 15px;margin:0;border:1px solid var(--line-hi);border-radius:4px;background:var(--input);position:relative;cursor:pointer;transition:var(--tr-ui)}
+.ex-chk input:hover{border-color:var(--acc-dim)}
+.ex-chk input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ex-chk input:checked{background:var(--acc);border-color:var(--acc)}
+.ex-chk input:checked::after{content:'';position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #08101f;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.ex-multi{display:flex;flex-direction:column;max-height:264px}
+.ex-multi .ex-chk{flex:none;min-height:32px;padding:0 10px;border-radius:6px;font-size:12.5px;white-space:nowrap}
+.ex-multi .ex-chk:hover{background:rgba(var(--acc-rgb),.14);color:var(--fg)}
+.ex-multi .ex-chk:first-child{margin-bottom:4px;box-shadow:0 5px 0 -4px var(--line)}
+
+/* Кадр как в файле: рамка и подписи масштабируются вместе с кадром */
+.ex-frame{position:relative;display:block;overflow:hidden;border-radius:6px;background:var(--bg);container-type:inline-size}
+.ex-frame img{display:block;width:100%;height:auto}
+.ex-frame.is-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;aspect-ratio:832/310;border:1px dashed var(--line-hi);background:none;color:var(--fg-3);font-size:12.5px}
+.ex-frame .sm-frame-label{font-size:max(9px,2.1cqw);line-height:1.45}
+.ex-burn{position:absolute;left:1.6%;right:1.6%;bottom:4%;display:flex;justify-content:space-between;gap:8px;color:#fff;font:500 max(9px,2cqw)/1.35 var(--mono)}
+.ex-burn span{padding:1px 6px;border-radius:3px;background:rgba(0,0,0,.66)}
+.ex-meta{display:flex;align-items:center;gap:8px;margin-top:-6px}
+.ex-file{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px var(--mono);color:var(--fg-3)}
+.ex-nav{display:flex;align-items:center;gap:4px;font:12px var(--mono);color:var(--fg-2)}
+.ex-nav .num{min-width:62px;text-align:center}
+.ex-nav .icon-btn{width:28px;height:28px}
+.ex-back{transform:rotate(180deg)}
+.ex-marks{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:3px 0 2px}
+.ex .sw{font-size:13px}
+
+/* Таблица: первые строки CSV */
+.ex-csv{width:100%;table-layout:fixed;border-collapse:collapse;font:11.5px/1.3 var(--mono);color:var(--fg-2)}
+.ex-csv th{padding:0 8px 7px;border-bottom:1px solid var(--line-hi);text-align:left;font-weight:600;color:var(--fg-3)}
+.ex-csv td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ex-csv :is(th,td):first-child{width:18%;padding-left:0}
+.ex-csv :is(th,td):nth-child(2){width:27%}
+.ex-csv :is(th,td):nth-child(4){width:10%}
+.ex-csv :is(th,td):nth-child(5){width:22%;padding-right:0}
+.ex-csv tfoot td{border:0;padding:9px 0 0;color:var(--fg-3)}
+
+/* Состав файла: имя, размер, что внутри */
+.ex-tree{display:flex;flex-direction:column;gap:6px;margin-top:auto;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--input);font:12px var(--mono);color:var(--fg-2)}
+.ex-tree div{display:flex;align-items:center;gap:8px;min-width:0}
+.ex-tree b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--fg)}
+.ex-tree span{margin-left:auto;padding-left:12px;white-space:nowrap;color:var(--fg-3)}
+.ex-tree i{padding-left:5px;font-style:normal;color:var(--line-hi)}
+.ex-tree svg{flex:none;color:var(--acc)}
+
+/* Подвал: итог слева, действия справа */
+.ex .modal-f{min-height:68px}
+.ex .modal-f>.spacer{flex:1}
+.ex-total{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ex-total b{font-size:13px;font-weight:600;color:var(--fg)}
+.ex-total .hint{margin-top:0}
+.sm-warn.ex-total{flex-direction:row;align-items:center;gap:10px}
+.sm-warn.ex-total b{color:inherit}

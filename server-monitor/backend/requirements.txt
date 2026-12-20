@@ -5,3 +5,4 @@ bcrypt==4.0.1
 cryptography==50.0.2
 websockets==12.0
 httpx==0.26.0
+pillow==11.0.0

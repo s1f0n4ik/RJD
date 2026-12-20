@@ -6,13 +6,13 @@ import re
 import time
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
-from monitor import audit, auth, ca, maps, ssh
+from monitor import audit, auth, ca, export, maps, ssh
 from monitor.config import MACHINE_COOKIE, PORTAL_PREFIX, SESSION_COOKIE, Settings
 from monitor.db import Database
 from monitor.fleet import Fleet, FleetError
@@ -358,6 +358,39 @@ def create_app(settings: Settings, db: Database, fleet: Optional[Fleet] = None, 
         # Журнал парка (C3): новые сверху; before_* — последняя показанная запись, следующая страница после неё
         before = (before_at, before_machine, before_id) if None not in (before_at, before_machine, before_id) else None
         return fleet.journal(machine, start, end, cls or None, zone or None, before, limit)
+
+    # Выгрузка журнала: фильтр окна выгрузки; несколько машин и классов — повтором параметра
+    def export_filter(machine: list[int] = Query(default=[]), cls: list[str] = Query(default=[]),
+                      zone: str = Query(default="", max_length=80), camera: str = Query(default="", max_length=80),
+                      verdict: Literal["", "true", "false", "unverified"] = "", start: Optional[int] = None, end: Optional[int] = None,
+                      cmin: int = Query(default=0, ge=0, le=100), cmax: int = Query(default=100, ge=0, le=100),
+                      gps: bool = False) -> export.Filter:
+        if len(machine) > 1000 or len(cls) > 500 or any(len(c) > 80 for c in cls):
+            raise HTTPException(400, "Too many filter values")
+        if cmin > cmax:
+            raise HTTPException(400, "cmin is greater than cmax")
+        return export.Filter(machine, cls, zone, camera, verdict, start, end, cmin, cmax, gps)
+
+    @router.get("/detections/export")
+    def export_preview(f: export.Filter = Depends(export_filter), admin: dict = Depends(current_admin)) -> dict:
+        return export.preview(db, f)
+
+    @router.get("/detections/export/file")
+    def export_file(f: export.Filter = Depends(export_filter), format: Literal["both", "jpg", "csv"] = "both",
+                    marks: str = Query(default=",".join(export.MARKS), max_length=40), tz: int = Query(default=0, ge=-840, le=840),
+                    admin: dict = Depends(current_admin)):
+        # Таблица — файлом CSV, картинки — архивом потоком; marks — что нанести на картинки, tz — пояс браузера в минутах
+        zone_ = export.zone_of(tz)
+        rows = export.select(db, f, frames_only=format == "jpg")
+        frames = sum(1 for r in rows if r["frame_path"])
+        audit.write(db, "detections_export", admin, None, format=format, rows=len(rows), frames=0 if format == "csv" else frames)
+        name = export.file_name(rows, format, zone_)
+        headers = {"Content-Disposition": f"attachment; filename=\"detections.{'csv' if format == 'csv' else 'zip'}\"; "
+                                          f"filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"}
+        if format == "csv":
+            return Response(export.table(rows, zone_), media_type="text/csv; charset=utf-8", headers=headers)
+        chosen = {m for m in marks.split(",") if m in export.MARKS}
+        return StreamingResponse(export.archive(rows, format, chosen, zone_), media_type="application/zip", headers=headers)
 
     @router.get("/detections/{machine_id}/{det_id}/{started_at}.jpg")
     async def detection_frame(machine_id: int, det_id: int, started_at: int, thumb: bool = False,

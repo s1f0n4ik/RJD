@@ -241,6 +241,23 @@ def machine_identity(row) -> dict:
     return {**load_identity(row["identity_json"]), "machine": server_card(row)}
 
 
+def journal_item(row, names: dict) -> dict:
+    # Запись журнала парка для портала из строки fleet_detections с полями машины; names — имена машин, уже посчитанные
+    if row["machine_id"] not in names:
+        names[row["machine_id"]] = display_name(machine_identity(row), row["host_name"])
+    return {
+        "machine_id": row["machine_id"], "machine": names[row["machine_id"]], "id": row["det_id"],
+        "started_at": row["started_at"], "ended_at": row["ended_at"], "class": row["class"], "superclass": row["superclass"],
+        "color": row["color"], "camera": row["camera"],
+        "zone": {"id": row["zone_id"], "name": row["zone_name"], "priority": row["zone_priority"], "color": row["zone_color"] or None}
+        if row["zone_id"] else None,
+        "lat": row["lat"], "lon": row["lon"], "verdict": row["verdict"], "verdict_note": row["verdict_note"],
+        "verdict_at": row["verdict_at"], "frame": row["frame"] == "have",
+        # Рамку рисует портал: картинка пришла без неё
+        "box": load_object(row["frame_box"]) if row["frame"] == "have" else None,
+    }
+
+
 def clean_identity(message) -> dict:
     # Сведения машины о себе: карточка машины (вид, номер, IMEI), положение, профиль, состав, имя хоста, версия
     message = _dict(message)
@@ -858,22 +875,8 @@ class Fleet:
         rows = self.db.query(
             f"SELECT d.*, m.identity_json, m.card_json, m.host_name FROM fleet_detections d JOIN machines m ON m.id = d.machine_id "
             f"{text} ORDER BY d.started_at DESC, d.machine_id DESC, d.det_id DESC LIMIT ?", (*args, max(1, min(limit, 500))))
-        names = {}
-        items = []
-        for row in rows:
-            if row["machine_id"] not in names:
-                names[row["machine_id"]] = display_name(machine_identity(row), row["host_name"])
-            items.append({
-                "machine_id": row["machine_id"], "machine": names[row["machine_id"]], "id": row["det_id"],
-                "started_at": row["started_at"], "ended_at": row["ended_at"], "class": row["class"], "superclass": row["superclass"],
-                "color": row["color"], "camera": row["camera"],
-                "zone": {"id": row["zone_id"], "name": row["zone_name"], "priority": row["zone_priority"], "color": row["zone_color"] or None}
-                if row["zone_id"] else None,
-                "lat": row["lat"], "lon": row["lon"], "verdict": row["verdict"], "verdict_note": row["verdict_note"],
-                "verdict_at": row["verdict_at"], "frame": row["frame"] == "have",
-                # Рамку рисует портал: картинка пришла без неё
-                "box": load_object(row["frame_box"]) if row["frame"] == "have" else None,
-            })
+        names: dict = {}
+        items = [journal_item(row, names) for row in rows]
         base = f"WHERE {' AND '.join(filters)}" if filters else ""
         filter_args = args[:len(filters)]
         total = self.db.one(f"SELECT COUNT(*) AS n FROM fleet_detections d {base}", tuple(filter_args))["n"]
