@@ -9,7 +9,7 @@ import { API, api, ApiError, uploadFile } from '../api';
 import { DeliveryCell, errorText, InstallModal, useCatalog } from './delivery';
 import { auditText } from '../audit-text';
 import { useFleet } from '../fleet';
-import { usePhone, useSmallScreen } from '../mobile/Phone';
+import { usePhone } from '../mobile/Phone';
 import { usePortal } from '../portal-state';
 import { CARD_LABELS, compareReleases, crd, date, deliveryText, dur, FRAME_SIZE_TEXT, isProgress, percent, PROFILE_MODES, sshCaName, sshCommand, systemAllowed, versionText, when, type AuditItem, type CardFields, type FleetDetection, type Machine, type SshPass } from '../model';
 import { FrameModal, FrameThumb } from './Detections';
@@ -336,8 +336,10 @@ type DirectKind = 'release' | 'profile' | 'weights';
 const DIRECT_LABEL: Record<DirectKind, string> = { release: 'Обновление', profile: 'Профиль', weights: 'Веса' };
 const DIRECT_ACCEPT: Record<DirectKind, string> = { release: '.tar', profile: '.varan,.zip', weights: '.rjdm' };
 
-// Залить вручную — одной полосой: что залито сейчас и кнопки выбора файла
+// Залить вручную — одной полосой: что залито сейчас и кнопки выбора файла. На телефоне — только залитое и «Снять»:
+// файлы заливают с компьютера
 function DirectStrip({ m }: { m: Machine }) {
+    const phone = usePhone();
     const { reload, updatedAt } = useFleet();
     const toast = useToast();
     const alive = useAlive();
@@ -394,7 +396,7 @@ function DirectStrip({ m }: { m: Machine }) {
     );
     return (
         <section className="sm-cp sm-strip wide" id="sec-direct">
-            <div className="sm-strip-t"><h3>Залить вручную</h3><small>файл с вашего компьютера — только на эту машину</small></div>
+            <div className="sm-strip-t"><h3>Залить вручную</h3><small>{phone ? 'файлы заливаются с компьютера' : 'файл с вашего компьютера'} — только на эту машину</small></div>
             <div className="sm-strip-now">
                 {view?.release ? <span className="it"><Icon name="up" size={14} />{versionText(view.release.tag, view.release.version)}{' '}
                     {d?.release && d.release.tag === view.release.tag ? <DeliveryCell what="release" d={d.release} /> : <span className="muted">ждёт машину</span>}
@@ -406,15 +408,15 @@ function DirectStrip({ m }: { m: Machine }) {
                 {view && !view.release && !view.profile ? <span className="muted">Ничего не залито</span> : null}
                 {m.install === false ? <span className="sm-warn">установка с сервера на машине запрещена</span> : null}
             </div>
-            {view?.base && described.length > 1 ? (
+            {!phone && view?.base && described.length > 1 ? (
                 <Select value={chosen} options={described.map(c => ({ value: c.key, label: c.key, hint: c.file }))} onChange={setConfig} className="sm-prof-sel sm-strip-sel" />
             ) : null}
-            <div className="sm-strip-btns">
+            {!phone ? <div className="sm-strip-btns">
                 {button('release')}
                 {button('profile')}
                 {button('weights', view ? weightsOff : 'Загрузка…')}
                 <input ref={input} type="file" hidden accept={DIRECT_ACCEPT[kind]} onChange={e => void send(e.target.files?.[0])} />
-            </div>
+            </div> : null}
         </section>
     );
 }
@@ -442,7 +444,7 @@ function ReleasePanel({ m }: { m: Machine }) {
     const d = m.api.delivery?.release;
     const offer = m.api.release;
     const v = m.api.version;
-    const prev = useSmallScreen() ? null : v?.prev ?? null;
+    const prev = v?.prev ?? null;
     const auto = !!m.api.auto_update;
     const ready = !!d && d.state === 'delivered' && m.state === 'on' && !!m.install;
     const newer = offer && compareReleases(m.ver, offer.tag) < 0 ? offer : null;
@@ -828,7 +830,6 @@ export function Card() {
     const { machines, loaded, error, stale, updatedAt, reload } = useFleet();
     const params = useParams();
     const phone = usePhone();
-    const small = useSmallScreen();
     const [search, setSearch] = useSearchParams();
     const navigate = useNavigate();
     const toast = useToast();
@@ -894,7 +895,7 @@ export function Card() {
                             ))}
                         </nav>
                         {tab === 'state' ? <StateTab m={m} />
-                            : tab === 'soft' ? <div className="sm-cgrid is-2"><ReleasePanel m={m} /><ProfilePanel m={m} />{!small && <DirectStrip m={m} />}</div>
+                            : tab === 'soft' ? <div className="sm-cgrid is-2"><ReleasePanel m={m} /><ProfilePanel m={m} /><DirectStrip m={m} /></div>
                                 : tab === 'passport' ? <PassportTab m={m} onEdit={() => setSearch({ edit: '1' }, { replace: true })} />
                                     : <LogTab m={m} log={log} />}
                     </div>
